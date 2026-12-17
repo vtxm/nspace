@@ -1,0 +1,419 @@
+"""Core: housekeeping (TTL cleanup, log rotation) and the MCP tools every agent needs."""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+
+from nspace import logs
+from nspace.agent.claude import new_session_url, open_url
+from nspace.agent.sessions import format_inbox
+from nspace.config import expand
+from nspace.core.store import ENTITIES
+
+NAME = "core"
+DESCRIPTION = "housekeeping and the agent's core MCP tools"
+MODES = ("full", "collector")
+DEFAULTS = {"cleanup": "every 1h", "where": "any"}
+GUIDE = Path(__file__).resolve().parent.parent / "agent_guide.md"
+
+PLUGIN_TEMPLATE = '''"""{description}"""
+NAME = "{name}"
+DESCRIPTION = "{description}"
+MODES = ("full",)            # add "collector" if it must collect on the user's machine
+DEFAULTS = {{"interval": "every 30m"}}   # [plugins.{name}] in the config overrides these
+
+
+def setup(ctx):
+    @ctx.schedule("poll", ctx.config["interval"])
+    async def poll(ev):
+        # collect something; store it with ctx.store (entities / records / props / blobs)
+        await ctx.store.put_record("sample", "last-poll", {{"ts": ev["ts"]}}, ttl=7 * 86400)
+        await ctx.emit("{name}.polled", {{"missed": ev["data"].get("missed")}})
+
+    @ctx.tool("{name}_status", "What {name} collected last", {{}})
+    async def status(args, call):
+        return await ctx.store.get_record("sample", "last-poll")
+'''
+
+
+PACKAGE_BACKEND = '''"""{description}"""
+NAME = "{name}"
+DESCRIPTION = "{description}"
+MODES = ("full",)
+DEFAULTS = {{}}                # [plugins.{name}] in the config overrides these
+
+
+def setup(ctx):
+    state = {{"clicks": 0}}
+
+    @ctx.rpc("hello")                      # the window calls it: await ide.backend.call("hello", {{...}})
+    async def hello(args, call):
+        state["clicks"] += 1
+        await ctx.ui.emit("count", state["clicks"])      # -> ide.backend.on("count", fn) in every window
+        return {{"text": f"Hello, {{args.get('who', 'world')}}!", "clicks": state["clicks"]}}
+
+    @ctx.tool("{name}_status", "What {name} knows", {{}})
+    async def status(args, call):
+        return state
+'''
+
+PACKAGE_UI = '''// {description}
+// The window part of the plugin {name}. Everything registered through `ide` is removed on reload.
+// API: the tool plugin_api (nspace/plugin_api.md).
+
+export function activate(ide) {{
+  ide.views.register('{name}.main', {{
+    title: '{title}', area: 'right',
+    create(el) {{
+      el.innerHTML = `<div class="pl-pad"><button class="btn" data-act>Say hello</button><pre data-out></pre></div>`;
+      const out = el.querySelector('[data-out]');
+      el.querySelector('[data-act]').onclick = async () => {{
+        const r = await ide.backend.call('hello', {{ who: ide.project()?.name || 'nspace' }});
+        out.textContent = JSON.stringify(r, null, 2);
+      }};
+      const off = ide.backend.on('count', (n) => ide.ui.status(`{name}: ${{n}} clicks`));
+      return {{ dispose: off }};
+    }},
+  }});
+  ide.commands.register({{
+    id: '{name}.show', title: '{title}: Show', menu: 'Tools',
+    run: () => ide.views.show('{name}.main'),
+  }});
+}}
+'''
+
+PACKAGE_SKILL = '''---
+name: {name}
+description: {description}. Use when the user asks about {title}.
+---
+
+# {title}
+
+Tools: `{name}_status`; the plugin's backend methods with `plugin_call(plugin="{name}", method=..., args=...)`;
+its window with `ide_command(id="{name}.show")`.
+'''
+
+
+def _session(args, call) -> str | None:
+    return call.session_id or args.get("session")
+
+
+def setup(ctx):
+    s = ctx.service
+    full = s.db is not None
+
+    # ------------------------------------------------------------------ housekeeping
+    @ctx.schedule("cleanup", ctx.config["cleanup"], always=True)
+    async def cleanup(ev):
+        out = {}
+        if full:
+            out = await asyncio.to_thread(s.store.cleanup_sync)
+        out["log_files"] = await asyncio.to_thread(logs.sweep, s.config.log_dir, s.config.get("logs.keep_days", 30))
+        if s.threads is not None:
+            out["threads"] = await s.threads.gc(s.config.get("ttl.threads_days", 0))
+        ctx.log.info("cleanup: %s", out)
+        return out
+
+    @ctx.tool("nspace_help", "How to work with nspace: concepts, message formats, tools, extending it with plugins", {})
+    async def help_(args, call):
+        return GUIDE.read_text(encoding="utf-8")
+
+    @ctx.tool("nspace_status", "Service status: mode, plugins, schedules, listeners", {})
+    async def status(args, call):
+        out = s.status()
+        out["schedules"] = await s.scheduler.rows()
+        out["plugins"] = s.plugins.info()
+        return out
+
+    @ctx.tool("logs_tail", "Last lines of the service log (warnings and errors include full tracebacks)",
+              {"lines": {"type": "integer", "default": 100}, "level": {"type": "string", "enum": ["INFO", "WARNING", "ERROR"]}})
+    async def logs_tail(args, call):
+        files = sorted(s.config.log_dir.glob("*.log"), key=lambda p: p.stat().st_mtime)
+        if not files:
+            return "no logs"
+        lines = (await asyncio.to_thread(files[-1].read_text, encoding="utf-8", errors="replace")).splitlines()
+        lvl = args.get("level")
+        if lvl:
+            order = ["INFO", "WARNING", "ERROR"]
+            keep = set(order[order.index(lvl):])
+            lines = [l for l in lines if any(f" {k} " in l[:40] or f" {k:<7} " in l[:40] for k in keep) or l.startswith((" ", "\t", "Traceback"))]
+        return "\n".join(lines[-int(args.get("lines", 100)):])
+
+    @ctx.tool("plugins_list", "Loaded plugins with their tools, schedules and jobs (and load errors)", {})
+    async def plugins_list(args, call):
+        return s.plugins.info()
+
+    @ctx.tool("plugin_reload", "Reload a plugin after editing its code (picks up a new plugin file too)",
+              {"name": {"type": "string"}}, required=["name"])
+    async def plugin_reload(args, call):
+        return await s.plugins.reload(args["name"])
+
+    @ctx.tool("plugin_scaffold", "Create a working plugin in the first user plugin directory and load it. "
+                                 "parts: backend (Python: tools, rpc, events, jobs), ui (a window part for the IDE: "
+                                 "commands, views), skill (an agent skill shipped with it). Without parts: a one-file "
+                                 "backend plugin. Then edit the files: a saved change reloads the plugin; "
+                                 "plugin_check and plugin_logs show what went wrong. API: plugin_api",
+              {"name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "description": {"type": "string"},
+               "title": {"type": "string"},
+               "parts": {"type": "array", "items": {"type": "string", "enum": ["backend", "ui", "skill"]}}},
+              required=["name"])
+    async def plugin_scaffold(args, call):
+        dirs = s.config.get("plugins.dirs", [])
+        if not dirs:
+            raise ValueError("no plugins.dirs configured")
+        d = expand(dirs[0])
+        d.mkdir(parents=True, exist_ok=True)
+        name, parts = args["name"], args.get("parts") or []
+        desc = args.get("description") or name
+        if name in s.plugins.loaded or (d / name).exists() or (d / f"{name}.py").exists():
+            raise ValueError(f"a plugin {name} exists")
+        if not parts:
+            p = d / f"{name}.py"
+            p.write_text(PLUGIN_TEMPLATE.format(name=name, description=desc), encoding="utf-8")
+            files = [p]
+        else:
+            title = args.get("title") or name.replace("_", " ").title()
+            pd = d / name
+            pd.mkdir()
+            fmt = {"name": name, "description": desc, "title": title}
+            (pd / "plugin.toml").write_text(f'name = "{name}"\ntitle = "{title}"\ndescription = "{desc}"\nversion = "0.1.0"\n',
+                                            encoding="utf-8")
+            files = [pd / "plugin.toml"]
+            if "backend" in parts:
+                (pd / "__init__.py").write_text(PACKAGE_BACKEND.format(**fmt), encoding="utf-8")
+                files.append(pd / "__init__.py")
+            if "ui" in parts:
+                (pd / "ui.js").write_text(PACKAGE_UI.format(**fmt), encoding="utf-8")
+                files.append(pd / "ui.js")
+            if "skill" in parts:
+                (pd / "skills" / name).mkdir(parents=True)
+                (pd / "skills" / name / "SKILL.md").write_text(PACKAGE_SKILL.format(**fmt), encoding="utf-8")
+                files.append(pd / "skills" / name / "SKILL.md")
+        res = await s.plugins.reload(name)
+        return {"files": [str(f) for f in files], "loaded": res["loaded"], "error": res.get("error"),
+                "next": "edit the files (a save reloads the plugin), then plugin_check(name) and plugin_logs(name)"}
+
+    @ctx.tool("job_kinds", "Job kinds that can be submitted", {})
+    async def job_kinds(args, call):
+        return [{"kind": k.kind, "lane": k.lane, "owner": k.owner, "description": k.description} for k in s.jobs.kinds.values()]
+
+    @ctx.tool("job_submit", "Start an asynchronous job; returns its id at once. Completion: job_status or the job.* events",
+              {"kind": {"type": "string"}, "params": {"type": "object"}}, required=["kind"])
+    async def job_submit(args, call):
+        job = await s.jobs.submit(args["kind"], args.get("params"), owner=_session(args, call) or "agent")
+        return {"id": job["id"], "status": job["status"]}
+
+    @ctx.tool("job_status", "Status, stages and result of a job", {"id": {"type": "string"}}, required=["id"])
+    async def job_status(args, call):
+        return await s.jobs.get(args["id"])
+
+    @ctx.tool("schedules_list", "Schedules with their last run, status and error", {})
+    async def schedules_list(args, call):
+        return await s.scheduler.rows()
+
+    @ctx.tool("schedule_run", "Run a schedule now", {"name": {"type": "string"}}, required=["name"])
+    async def schedule_run(args, call):
+        await s.scheduler.run_now(args["name"])
+        return "started"
+
+    @ctx.tool("emit_event", "Emit an event on the nspace bus (frontends and plugins may react)",
+              {"topic": {"type": "string"}, "data": {"type": "object"}}, required=["topic"])
+    async def emit_event(args, call):
+        ev = await s.bus.emit(args["topic"], args.get("data"), source="agent", session_id=call.session_id)
+        return {"id": ev["id"]}
+
+    if not full:
+        return
+
+    # ------------------------------------------------------------------ data (backend only)
+    @ctx.tool("query", "List core entities: tickets, prs, builds, people, teams, components, sessions. "
+                       "`where` filters by columns (e.g. {\"status\": \"Open\"}); props=true adds plugin properties",
+              {"entity": {"type": "string", "enum": sorted(ENTITIES)}, "where": {"type": "object"},
+               "limit": {"type": "integer", "default": 50}, "props": {"type": "boolean"}}, required=["entity"])
+    async def query(args, call):
+        ent = args["entity"]
+        rows = await s.store.list(ent, args.get("where"), int(args.get("limit", 50)))
+        if args.get("props") and rows:
+            pk = ENTITIES[ent][0]
+            props = await s.store.props_many(ent, [str(r[pk]) for r in rows])
+            for r in rows:
+                r["props"] = props.get(str(r[pk]), {})
+        return rows
+
+    @ctx.tool("get", "One entity with its properties, records, and for a ticket its PRs and agent sessions",
+              {"entity": {"type": "string", "enum": sorted(ENTITIES)}, "key": {"type": "string"}}, required=["entity", "key"])
+    async def get(args, call):
+        row = await s.store.get(args["entity"], args["key"])
+        if not row:
+            return None
+        row["props"] = await s.store.props(args["entity"], args["key"])
+        row["records"] = await s.store.records(ref=(args["entity"], args["key"]), limit=30)
+        if args["entity"] == "tickets":
+            row["prs"] = await s.store.list("prs", {"ticket_key": args["key"]})
+            row["sessions"] = [{"id": x["id"], "name": x["name"], "last_seen": x["last_seen"]}
+                               for x in await s.sessions.list(ticket=args["key"])]
+        return row
+
+    @ctx.tool("sql", "Read-only SQL over the nspace database (SELECT only). Tables: tickets, prs, builds, people, teams, "
+                     "components, sessions, ticket_sessions, records, props, blobs, events, jobs, schedules, inbox",
+              {"query": {"type": "string"}, "limit": {"type": "integer", "default": 200}}, required=["query"])
+    async def sql(args, call):
+        q = args["query"].strip().rstrip(";")
+        if not q.lower().startswith(("select", "with")) or ";" in q:
+            raise ValueError("only a single SELECT is allowed")
+
+        def run(c):
+            c.execute("PRAGMA query_only = ON")
+            try:
+                cur = c.execute(q)
+                cols = [d[0] for d in cur.description or []]
+                return [dict(zip(cols, r)) for r in cur.fetchmany(int(args.get("limit", 200)))]
+            finally:
+                c.execute("PRAGMA query_only = OFF")
+        return await s.db.aread(run)
+
+    @ctx.tool("records_query", "Plugin records (documents) by plugin/kind or by the entity they refer to",
+              {"plugin": {"type": "string"}, "kind": {"type": "string"}, "ref_entity": {"type": "string"},
+               "ref_id": {"type": "string"}, "limit": {"type": "integer", "default": 50}})
+    async def records_query(args, call):
+        ref = (args["ref_entity"], args["ref_id"]) if args.get("ref_entity") else None
+        return await s.store.records(args.get("plugin"), args.get("kind"), ref, int(args.get("limit", 50)))
+
+    @ctx.tool("note_put", "Store a note/document of the agent (plugin 'agent'); optional TTL and link to an entity",
+              {"kind": {"type": "string"}, "key": {"type": "string"}, "data": {}, "ttl_days": {"type": "number"},
+               "ref_entity": {"type": "string"}, "ref_id": {"type": "string"}}, required=["kind", "key", "data"])
+    async def note_put(args, call):
+        ref = (args["ref_entity"], args["ref_id"]) if args.get("ref_entity") else None
+        ttl = args["ttl_days"] * 86400 if args.get("ttl_days") else None
+        return {"changed": await s.store.put_record("agent", args["kind"], args["key"], args["data"], ttl, ref)}
+
+    @ctx.tool("prop_set", "Set a property of any object (stored as plugin 'agent')",
+              {"entity": {"type": "string"}, "id": {"type": "string"}, "name": {"type": "string"}, "value": {},
+               "ttl_days": {"type": "number"}}, required=["entity", "id", "name"])
+    async def prop_set(args, call):
+        ttl = args["ttl_days"] * 86400 if args.get("ttl_days") else None
+        await s.store.set_prop("agent", args["entity"], args["id"], args["name"], args.get("value"), ttl)
+        return "ok"
+
+    @ctx.tool("blob_read", "Read a stored file (e.g. a build log); tail_bytes reads only its end",
+              {"id": {"type": "string"}, "tail_bytes": {"type": "integer", "default": 20000}}, required=["id"])
+    async def blob_read(args, call):
+        b = await s.store.blob(args["id"])
+        if not b:
+            return None
+        n = int(args.get("tail_bytes", 20000))
+
+        def read():
+            with open(b["abspath"], "rb") as f:
+                f.seek(max(0, b["size"] - n))
+                return f.read().decode("utf-8", "replace")
+        return {"size": b["size"], "path": b["abspath"], "text": await asyncio.to_thread(read)}
+
+    @ctx.tool("events_recent", "Recent events on the bus (pattern: glob over topics)",
+              {"pattern": {"type": "string", "default": "*"}, "limit": {"type": "integer", "default": 50}})
+    async def events_recent(args, call):
+        return await s.bus.recent(args.get("pattern", "*"), int(args.get("limit", 50)))
+
+    # ------------------------------------------------------------------ sessions
+    @ctx.tool("session_bind", "Bind this MCP connection to your agent session (id from the SessionStart hook). "
+                              "Registers the session if nspace has not seen it", {"session": {"type": "string"},
+                                                                                   "name": {"type": "string"},
+                                                                                   "cwd": {"type": "string"}},
+              required=["session"])
+    async def session_bind(args, call):
+        sess = await s.sessions.resolve(args["session"])
+        if not sess:
+            sess = await s.sessions.register(args["session"], name=args.get("name"), cwd=args.get("cwd"))
+        return {"id": sess["id"], "name": sess["name"], "tickets": await s.sessions.tickets_of(sess["id"])}
+
+    @ctx.tool("session_info", "A session (default: yours): name, tickets, pending messages, whether it listens",
+              {"session": {"type": "string"}})
+    async def session_info(args, call):
+        sess = await s.sessions.resolve(_session(args, call) or "")
+        if not sess:
+            return None
+        sess["tickets"] = await s.sessions.tickets_of(sess["id"])
+        sess["pending"] = await s.sessions.pending_count(sess["id"])
+        sess["listening"] = bool(s.bus.listeners(sess["id"]))
+        return sess
+
+    @ctx.tool("sessions_list", "Agent sessions, most recent first", {"active_hours": {"type": "number"},
+                                                                       "ticket": {"type": "string"},
+                                                                       "limit": {"type": "integer", "default": 30}})
+    async def sessions_list(args, call):
+        aw = args["active_hours"] * 3600 if args.get("active_hours") else None
+        rows = await s.sessions.list(int(args.get("limit", 30)), aw, args.get("ticket"))
+        return [{k: r.get(k) for k in ("id", "name", "cwd", "branch", "status", "last_seen", "host")} for r in rows]
+
+    @ctx.tool("session_rename", "Record a new name of a session (default: yours). Old names keep working as addresses",
+              {"name": {"type": "string"}, "session": {"type": "string"}}, required=["name"])
+    async def session_rename(args, call):
+        return await s.sessions.rename(_session(args, call), args["name"])
+
+    @ctx.tool("session_link_ticket", "Link a session (default: yours) with a ticket",
+              {"ticket": {"type": "string"}, "session": {"type": "string"}, "role": {"type": "string"}}, required=["ticket"])
+    async def session_link_ticket(args, call):
+        await s.store.link_ticket_session(args["ticket"], _session(args, call), args.get("role"))
+        return "ok"
+
+    @ctx.tool("session_send", "Send a message to another agent session (by id, name, former name or ticket key)",
+              {"to": {"type": "string"}, "text": {"type": "string"}, "kind": {"type": "string", "default": "message"},
+               "channel": {"type": "string", "enum": ["auto", "mcp", "listen", "hook", "pipe"]}}, required=["to", "text"])
+    async def session_send(args, call):
+        m = await s.sessions.send(args["to"], args["text"], args.get("kind", "message"),
+                                  {"from": call.session_id}, args.get("channel", "auto"), source=call.session_id or "agent")
+        return {"id": m["id"], "session": m["session_id"]}
+
+    @ctx.tool("session_new", "Make a link that opens a new Claude Code session (Desktop, or CLI with cli=true); "
+                             "open=true opens it on the service machine, frontends get the agent.open_url event",
+              {"prompt": {"type": "string"}, "folder": {"type": "string"}, "ticket": {"type": "string"},
+               "cli": {"type": "boolean"}, "open": {"type": "boolean"}})
+    async def session_new(args, call):
+        tmpl = s.config.get("agent.new_cli_session_url" if args.get("cli") else "agent.new_session_url")
+        prompt = args.get("prompt", "")
+        if args.get("ticket"):
+            prompt = f"{args['ticket']}: {prompt}".strip()
+        url = new_session_url(tmpl, prompt, args.get("folder", ""))
+        opened = open_url(url) if args.get("open") else False
+        await s.bus.emit("agent.open_url", {"url": url, "ticket": args.get("ticket"), "opened_by_service": opened},
+                         source="agent", session_id=call.session_id)
+        return {"url": url, "opened": opened}
+
+    @ctx.tool("inbox_read", "Take your pending messages from nspace; wait_seconds > 0 long-polls until one arrives",
+              {"session": {"type": "string"}, "wait_seconds": {"type": "number", "default": 0}})
+    async def inbox_read(args, call):
+        sid = _session(args, call)
+        if not sid:
+            raise ValueError("no session: call session_bind first or pass session")
+        rows = await s.sessions.wait_and_take(sid, "mcp", min(float(args.get("wait_seconds", 0)), 300))
+        return format_inbox(rows) if rows else "no messages"
+
+    @ctx.tool("inbox_ack", "Confirm messages were handled", {"ids": {"type": "array", "items": {"type": "integer"}}},
+              required=["ids"])
+    async def inbox_ack(args, call):
+        await s.sessions.ack([int(i) for i in args["ids"]])
+        return "ok"
+
+    # ------------------------------------------------------------------ threads
+    @ctx.tool("reply_threads", "Answer the threads of a code discussion batch: one reply per thread",
+              {"batch_id": {"type": "string"},
+               "replies": {"type": "array", "items": {"type": "object", "properties": {
+                   "thread_id": {"type": "string"}, "text": {"type": "string"},
+                   "status": {"type": "string", "enum": ["open", "resolved"]}, "meta": {"type": "object"}},
+                   "required": ["thread_id", "text"]}}},
+              required=["replies"])
+    async def reply_threads(args, call):
+        return await s.threads.reply(args["replies"], args.get("batch_id"), call.session_id)
+
+    @ctx.tool("threads_list", "Discussion threads (default: of your session)", {"session": {"type": "string"},
+                                                                                  "file": {"type": "string"},
+                                                                                  "status": {"type": "string"}})
+    async def threads_list(args, call):
+        rows = await s.threads.list(_session(args, call), args.get("file"), args.get("status"))
+        return [{k: r.get(k) for k in ("id", "title", "anchor", "status", "branch", "updated_at")} for r in rows]
+
+    @ctx.tool("thread_get", "A thread with all its messages", {"id": {"type": "string"}}, required=["id"])
+    async def thread_get(args, call):
+        return await s.threads.get(args["id"])

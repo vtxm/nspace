@@ -1,0 +1,30 @@
+/* Execution Graph view (analysis plugin) */
+.xg { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--edit); }
+.xg-bar { display: flex; align-items: center; gap: 4px; padding: 3px 6px; border-bottom: 1px solid var(--border); background: var(--panel); flex-wrap: wrap; }
+.xg-bar .grow { flex: 1; }
+.xg-bar .mut { color: var(--mut); font-size: calc(var(--ui-size) - 1px); margin-left: 6px; }
+.xg-title { color: var(--fg2); font-size: calc(var(--ui-size) - 1px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.xg-depth { min-width: 12px; text-align: center; color: var(--fg); font-size: calc(var(--ui-size) - 1px); }
+.xg-kinds { display: flex; gap: 6px; }
+.xg-kind { display: flex; align-items: center; gap: 3px; font-size: calc(var(--ui-size) - 2px); color: var(--c); cursor: pointer; user-select: none; }
+.xg-kind input { accent-color: var(--c); margin: 0; }
+.xg-canvas { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+.xg-foot { padding: 2px 8px; font-size: calc(var(--ui-size) - 2px); color: var(--mut); border-top: 1px solid var(--border); }
+.xg-svg { display: block; cursor: grab; user-select: none; }
+.xg-svg.panning { cursor: grabbing; }
+.xg-node { cursor: pointer; }
+.xg-node rect { fill: var(--bg2); stroke: var(--border); stroke-width: 1.2; }
+.xg-node text { fill: var(--fg); font: 12px var(--ui-font, system-ui, sans-serif); pointer-events: none; }
+.xg-node:hover rect { stroke: var(--acc); }
+.xg-n-lambda rect { fill: var(--bg); stroke-dasharray: 3 2; }
+.xg-n-external rect { fill: transparent; stroke-dasharray: 2 3; }
+.xg-n-external text { fill: var(--mut); }
+.xg-abstract text { font-style: italic; }
+.xg-root rect { stroke: var(--acc); stroke-width: 2; }
+.xg-sel rect { fill: var(--sel); stroke: var(--acc); }
+.xg-sel text { fill: var(--selfg, #fff); }
+.xg-here rect { stroke: #e0a85a; stroke-width: 2.2; }
+.xg-edge { cursor: pointer; }
+.xg-edge .xg-hit { stroke: transparent; stroke-width: 10; fill: none; }
+.xg-edge:hover path:not(.xg-hit), .xg-edge.xg-near path:not(.xg-hit) { stroke-width: 2.6; }
+.xg-elabel { font: 10px var(--ui-font, system-ui, sans-serif); text-anchor: middle; paint-order: stroke; stroke: var(--edit); stroke-width: 3px; pointer-events: none; }

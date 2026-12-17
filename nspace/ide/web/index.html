@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" data-theme="darcula">
+<head>
+<meta charset="utf-8">
+<title>nspace</title>
+<link rel="stylesheet" href="/assets/app.css">
+<link rel="modulepreload" href="/assets/dist/editor.js">
+<script>
+  // the color scheme is known before anything paints (no flash of the wrong theme)
+  try { document.documentElement.dataset.theme = localStorage.getItem('nspace-theme') || 'darcula'; } catch (e) {}
+  // and so are the fonts (app.js owns them; this is only the first paint)
+  try {
+    var a = JSON.parse(localStorage.getItem('nspace-appearance') || 'null'), st = document.documentElement.style;
+    var q = function (n) { return '"' + String(n).replace(/["\\;{}]/g, '') + '", '; };
+    if (a) {
+      st.setProperty('--ed-font', q(a.editorFont) + 'Consolas, "Cascadia Mono", Menlo, monospace');
+      st.setProperty('--ed-size', a.editorSize + 'px'); st.setProperty('--ed-lh', String(a.lineHeight));
+      st.setProperty('--ui-font', q(a.uiFont) + '-apple-system, "Segoe UI", system-ui, sans-serif');
+      st.setProperty('--ui-size', a.uiSize + 'px');
+    }
+  } catch (e) {}
+</script>
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <nav id="menubar"></nav>
+    <div id="projects"></div>
+    <div id="branch" class="mut"></div>
+    <div class="grow"></div>
+    <div id="service" class="mut" title="nspace service"></div>
+  </header>
+  <aside id="left">
+    <div class="panel-head"><span id="left-title">Project</span><span class="grow"></span>
+      <button class="tb" data-mode="project" title="Project (Alt+1)">Project</button>
+      <button class="tb" data-mode="commit" title="Commit (Ctrl+K)">Commit</button>
+      <button class="tb" id="left-min" title="Collapse the panel (Ctrl+Alt+Shift+Left)">▁</button></div>
+    <div id="left-body" tabindex="0"></div>
+    <div id="left-views" class="hidden"></div>
+  </aside>
+  <div id="split-left" class="splitter v"></div>
+  <main id="center">
+    <div id="tabs"></div>
+    <div id="editors">
+      <div id="welcome">
+        <div class="logo">nspace</div>
+        <table class="keys">
+          <tr><td>Ctrl+Shift+A</td><td>Find action (every command, with its keys)</td></tr>
+          <tr><td>Ctrl+N / Ctrl+Shift+N</td><td>Class / file by name</td></tr>
+          <tr><td>Ctrl+Shift+F</td><td>Find in files</td></tr>
+          <tr><td>Ctrl+E, Ctrl+Tab</td><td>Recent files</td></tr>
+          <tr><td>Ctrl+Alt+H</td><td>Git history</td></tr>
+          <tr><td>Alt+Shift+P</td><td>Switch project</td></tr>
+          <tr><td>Ctrl+Alt+Space</td><td>Talk to the agent (press again to send)</td></tr>
+        </table>
+        <div class="welcome-actions">
+          <button class="btn pri" data-act="open-folder">Open Folder…</button>
+          <button class="btn" data-act="open-file">Open File…</button>
+        </div>
+        <div id="welcome-recent"></div>
+      </div>
+    </div>
+  </main>
+  <div id="split-right" class="splitter v hidden"></div>
+  <aside id="right" class="hidden"></aside>
+  <div id="split-bottom" class="splitter h hidden"></div>
+  <section id="bottom" class="hidden"></section>
+  <footer id="status">
+    <span id="st-areas"></span>
+    <span id="st-msg" class="grow"></span>
+    <span id="st-voice" class="mut voice">🎤</span>
+    <span id="st-diag"></span>
+    <span id="st-index" class="mut"></span>
+    <span id="st-lang" class="mut"></span>
+    <span id="st-pos"></span>
+  </footer>
+</div>
+<div id="overlay" class="hidden"></div>
+<script type="module" src="/assets/app.js"></script>
+</body>
+</html>

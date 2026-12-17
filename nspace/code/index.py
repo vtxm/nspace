@@ -1,0 +1,701 @@
+"""Shared, incremental code index of one repository (all its worktrees), in its own SQLite database.
+
+Model
+- Content-addressed: a blob (git object id of a file's bytes) is parsed once: its text goes to a trigram FTS table
+  (substring search), its symbols to `symbols`. Every worktree reuses what is already indexed.
+- Baseline: the snapshot of the main branch (`main`/`master`, `origin/HEAD`, or `[code] baseline`): path -> blob,
+  read with `git ls-tree` (no file reads). When the branch moves, the new snapshot is built from the old one plus
+  `git diff-tree`, written under the new commit, then switched to in one short transaction.
+- Delta of a worktree: paths whose content differs from the baseline: the commits of its HEAD (`git diff-tree
+  <base> HEAD`) overridden by uncommitted and untracked files (`git status`, content hashed here). A worktree on
+  an old commit has a big delta; other worktrees are not affected.
+- Invalidation is exact because content never changes under an id: only the path -> blob mapping changes. A file
+  edit replaces one delta row; a baseline move rewrites the snapshot and recomputes every delta.
+- Garbage: worktrees that no longer exist lose their delta; blobs nobody references are deleted (`gc`).
+
+Concurrency: syncs of one repository are serialized (asyncio lock); every write is a short transaction; the
+parsing runs in worker processes; queries are reads in worker threads.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from nspace.code import git as G
+from nspace.code.treesitter import hierarchy as ts_hierarchy, usage_kind
+from nspace.db import Database
+from nspace.db.migrate import migrate
+
+log = logging.getLogger("nspace.code.index")
+MAX_FILE = 2 * 1024 * 1024
+LIMIT = 1500
+SCAN_BATCH = 64
+# folders that are never indexed nor watched (build output, caches, tools' state)
+SKIP_DIRS = (".git", "node_modules", "build", "target", ".gradle", ".idea", "out", ".nspace", "__pycache__", ".venv",
+             "venv", ".mypy_cache", ".pytest_cache", ".tox", ".svn", ".hg")
+PLAIN_MAX_FILES = 200_000
+
+
+def scan_folder(root: str, max_files: int = PLAIN_MAX_FILES) -> tuple[list[str], bool]:
+    """Every regular file under `root` (relative, '/'-separated), skipping SKIP_DIRS. True when cut at max_files."""
+    out: list[str] = []
+    stack = [""]
+    while stack:
+        rel = stack.pop()
+        try:
+            it = os.scandir(os.path.join(root, rel) if rel else root)
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                r = f"{rel}/{e.name}" if rel else e.name
+                try:
+                    if e.is_symlink():
+                        continue
+                    if e.is_dir():
+                        if e.name not in SKIP_DIRS:
+                            stack.append(r)
+                    elif e.is_file():
+                        out.append(r)
+                        if len(out) >= max_files:
+                            return out, True
+                except OSError:
+                    continue
+    return out, False
+
+
+def _q(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _glob(s: str) -> str:
+    return re.sub(r"([*?\[])", r"[\1]", s)
+
+
+def _utf16(s: str) -> int:
+    return sum(2 if ord(c) > 0xFFFF else 1 for c in s)
+
+
+def _decode(data: bytes) -> tuple[str, str | None]:
+    """(state, text)"""
+    if len(data) > MAX_FILE:
+        return "large", None
+    if b"\0" in data[:8192]:
+        return "binary", None
+    return "text", data.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+class RepoIndex:
+    def __init__(self, common_dir: str, db_path: Path, parse: Callable, on_event: Callable, baseline: str | None = None):
+        self.common_dir = common_dir
+        self.db = Database(db_path)
+        self.parse = parse                      # async (items) -> [(oid, symbols, error)]
+        self.on_event = on_event                # async (topic, data)
+        self.baseline_cfg = baseline
+        self.lock = asyncio.Lock()              # serializes syncs of this repository
+        self.cat: G.CatFile | None = None
+        self.fresh: dict[str, bytes] = {}       # content of working-tree files hashed during a sync, until indexed
+        self.overlays: dict[tuple[int, str], tuple[str, list[dict]]] = {}
+        self.object_format = "sha1"
+        self._index_task: asyncio.Task | None = None
+        self._index_again = False
+        self.indexed_total = 0
+        self._ref_cache: tuple[str | None, float] | None = None
+        self.plain = False                      # a folder without git: no baseline, files read from disk
+        self.max_files = PLAIN_MAX_FILES
+        self.roots: set[str] = set()            # worktree roots: where a blob not in git is read from
+        self._stat: dict[tuple[str, str], tuple[int, int, str]] = {}   # (root, path) -> (size, mtime_ns, oid)
+
+    async def open(self) -> None:
+        await asyncio.to_thread(migrate, self.db, "nspace.code.patches")
+
+    async def check_parsers(self, signature: str) -> None:
+        """Symbols depend on the grammars that were installed when a blob was parsed. When that set changes (e.g.
+        tree-sitter installed after the first indexing), the parsed blobs are dropped and parsed again (their text
+        stays; content comes back from git or the disk)."""
+        if await self.meta("parsers") == signature:
+            return
+
+        def w(c):
+            n = c.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
+            c.execute("DELETE FROM symbols")
+            c.execute("DELETE FROM blobs")
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('parsers', ?)", (signature,))
+            return n
+        n = await self.db.awrite(w)
+        if n:
+            log.info("%s: parsers changed, %d files will be parsed again", self.common_dir, n)
+
+    async def close(self) -> None:
+        if self._index_task:
+            self._index_task.cancel()
+        if self.cat:
+            await self.cat.close()
+        self.db.close()
+
+    # ------------------------------------------------------------------ meta
+    def _meta(self, c, key: str) -> str | None:
+        r = c.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return r[0] if r else None
+
+    async def meta(self, key: str) -> str | None:
+        return await self.db.aread(lambda c: self._meta(c, key))
+
+    # ------------------------------------------------------------------ worktrees
+    async def add_worktree(self, info: G.WorktreeInfo) -> int:
+        self.object_format = info.object_format
+        self.plain = info.plain
+        self.roots.add(info.root)
+        if self.cat is None and not info.plain:
+            self.cat = G.CatFile(info.root)
+        now = time.time()
+
+        def w(c):
+            c.execute("INSERT INTO worktrees (path, git_dir, opened_at, last_used) VALUES (?,?,?,?)"
+                      " ON CONFLICT(path) DO UPDATE SET git_dir = excluded.git_dir, last_used = excluded.last_used",
+                      (info.root, info.git_dir, now, now))
+            return c.execute("SELECT id FROM worktrees WHERE path = ?", (info.root,)).fetchone()[0]
+        return await self.db.awrite(w)
+
+    async def worktrees(self) -> list[dict]:
+        return await self.db.aquery("SELECT * FROM worktrees ORDER BY id")
+
+    async def worktree(self, wt: int) -> dict | None:
+        return await self.db.aone("SELECT * FROM worktrees WHERE id = ?", (wt,))
+
+    # ------------------------------------------------------------------ baseline
+    async def sync_base(self, cwd: str) -> bool:
+        """Follow the baseline branch. Returns True when the snapshot changed (every delta must be recomputed)."""
+        now = time.time()
+        if self._ref_cache and now - self._ref_cache[1] < 60:
+            ref = self._ref_cache[0]
+        else:
+            ref = await G.baseline_ref(cwd, self.baseline_cfg)
+            self._ref_cache = (ref, now)
+        commit = await G.rev(cwd, ref) if ref else None
+        old = await self.meta("base_commit")
+        if commit is None:
+            commit = "none"
+        if commit == old:
+            return False
+        if commit == "none":
+            files: dict[str, str] = {}
+        elif old and old != "none":
+            changes = await G.diff_tree(cwd, old, commit)
+            await self.db.awrite(lambda c: c.execute(
+                "INSERT OR IGNORE INTO base_files (commit_id, path, oid) SELECT ?, path, oid FROM base_files WHERE commit_id = ?",
+                (commit, old)))
+            await self._apply_base_changes(commit, changes)
+            files = None  # type: ignore
+        else:
+            files = await G.ls_tree(cwd, commit)
+        if files is not None:
+            items = list(files.items())
+            for i in range(0, len(items), 5000):
+                part = items[i:i + 5000]
+                await self.db.awrite(lambda c, part=part: c.executemany(
+                    "INSERT OR REPLACE INTO base_files (commit_id, path, oid) VALUES (?,?,?)", [(commit, p, o) for p, o in part]))
+
+        def switch(c):
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('base_commit', ?)", (commit,))
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('base_ref', ?)", (ref or "",))
+        await self.db.awrite(switch)
+        # the old snapshot goes in chunks
+        if old:
+            while await self.db.awrite(lambda c: c.execute(
+                    "DELETE FROM base_files WHERE rowid IN (SELECT rowid FROM base_files WHERE commit_id = ? LIMIT 5000)",
+                    (old,)).rowcount):
+                pass
+        log.info("%s: baseline %s -> %s (%s)", self.common_dir, (old or "-")[:10], commit[:10], ref)
+        await self.on_event("code.baseline.changed", {"repo": self.common_dir, "ref": ref, "commit": commit, "old": old})
+        return True
+
+    async def _apply_base_changes(self, commit: str, changes: dict[str, str | None]) -> None:
+        items = list(changes.items())
+        for i in range(0, len(items), 2000):
+            part = items[i:i + 2000]
+
+            def w(c, part=part):
+                for p, o in part:
+                    if o is None:
+                        c.execute("DELETE FROM base_files WHERE commit_id = ? AND path = ?", (commit, p))
+                    else:
+                        c.execute("INSERT OR REPLACE INTO base_files (commit_id, path, oid) VALUES (?,?,?)", (commit, p, o))
+            await self.db.awrite(w)
+
+    # ------------------------------------------------------------------ worktree delta
+    async def _hash_files(self, root: str, paths: list[str]) -> dict[str, str | None]:
+        def run():
+            out = {}
+            for p in paths:
+                f = Path(root) / p
+                try:
+                    if not f.is_file() or f.is_symlink():
+                        out[p] = None
+                        self._stat.pop((root, p), None)
+                        continue
+                    st = f.stat()
+                    known = self._stat.get((root, p))
+                    if known and known[0] == st.st_size and known[1] == st.st_mtime_ns:
+                        out[p] = known[2]              # unchanged since the last look: not read again
+                        continue
+                    if st.st_size > MAX_FILE:
+                        data = b"\0large:" + str(st.st_mtime_ns).encode()   # not indexed: a unique id is enough
+                    else:
+                        data = f.read_bytes()
+                except OSError:
+                    out[p] = None
+                    continue
+                oid = G.blob_id(data, self.object_format)
+                out[p] = oid
+                self._stat[(root, p)] = (st.st_size, st.st_mtime_ns, oid)
+                if len(self.fresh) < 5000:
+                    self.fresh[oid] = data
+            return out
+        return await asyncio.to_thread(run)
+
+    async def sync_worktree(self, wt: int, paths: list[str] | None = None, force: bool = False) -> dict:
+        """Recompute the worktree's delta (all paths, or only `paths`). Returns {changed: [...], head, ...}."""
+        async with self.lock:
+            row = await self.worktree(wt)
+            if not row:
+                raise KeyError(f"no worktree {wt}")
+            root = row["path"]
+            if self.plain:                      # no git: every file is "untracked", the delta is the whole folder
+                base_changed, base, head, branch = False, "none", None, None
+                if paths is None:
+                    files, cut = await asyncio.to_thread(scan_folder, root, self.max_files)
+                    if cut:
+                        log.warning("%s: more than %d files, the rest is not indexed", root, self.max_files)
+                    st = dict.fromkeys(files, "untracked")
+                else:
+                    st = {p: "untracked" if os.path.isfile(os.path.join(root, p)) else "deleted" for p in paths}
+            else:
+                base_changed = await self.sync_base(root) if paths is None else False
+                base = await self.meta("base_commit") or "none"
+                head = await G.rev(root, "HEAD")
+                branch = await G.current_branch(root)
+                st = await G.status(root, paths)
+            sig = await asyncio.to_thread(_status_sig, root, st)
+            if paths is None and not force and not base_changed and row["head"] == head and row["base_commit"] == base \
+                    and row["status_sig"] == sig:
+                self.schedule_indexing()        # nothing changed, but an earlier run may have stopped half-way
+                return {"worktree": wt, "root": root, "head": head, "branch": branch, "base": base, "changed": [],
+                        "base_changed": False, "delta": None, "unchanged": True}
+            if head and base != "none":
+                committed = await G.diff_tree(root, base, head) if paths is None else \
+                    await self._diff_paths(root, base, head, paths)
+            elif head:
+                committed = {p: o for p, o in (await G.ls_tree(root, head)).items() if paths is None or p in paths}
+            else:
+                committed = {}
+            dirty_paths = list(st)
+            hashed = await self._hash_files(root, dirty_paths)
+            delta: dict[str, tuple[str | None, str]] = {p: (o, "commit") for p, o in committed.items()}
+            for p in dirty_paths:
+                delta[p] = (None if st[p] == "deleted" else hashed.get(p), "untracked" if st[p] == "untracked" else "dirty")
+            if paths is not None:
+                for p in paths:
+                    delta.setdefault(p, (None, "_same") if p not in committed else delta[p])
+
+            def w(c):
+                base_oids = {}
+                keys = list(delta)
+                for i in range(0, len(keys), 500):
+                    part = keys[i:i + 500]
+                    for p, o in c.execute(f"SELECT path, oid FROM base_files WHERE commit_id = ? AND path IN ({','.join('?' * len(part))})",
+                                          (base, *part)):
+                        base_oids[p] = o
+                if paths is None:
+                    old = {p: o for p, o in c.execute("SELECT path, oid FROM delta WHERE worktree_id = ?", (wt,))}
+                    c.execute("DELETE FROM delta WHERE worktree_id = ?", (wt,))
+                else:
+                    old = {}
+                    for i in range(0, len(paths), 500):
+                        part = paths[i:i + 500]
+                        old.update({p: o for p, o in c.execute(
+                            f"SELECT path, oid FROM delta WHERE worktree_id = ? AND path IN ({','.join('?' * len(part))})", (wt, *part))})
+                        c.execute(f"DELETE FROM delta WHERE worktree_id = ? AND path IN ({','.join('?' * len(part))})", (wt, *part))
+                rows = []
+                for p, (o, src) in delta.items():
+                    if src == "_same":
+                        continue                       # clean and equal to HEAD == base for this path
+                    if o == base_oids.get(p) or (o is None and p not in base_oids):
+                        continue                       # same as the baseline: no delta
+                    rows.append((wt, p, o, src))
+                c.executemany("INSERT INTO delta (worktree_id, path, oid, source) VALUES (?,?,?,?)", rows)
+                new = {r[1]: r[2] for r in rows}
+                c.execute("UPDATE worktrees SET head = ?, branch = ?, base_commit = ?, status_sig = ?, synced_at = ?,"
+                          " last_used = ? WHERE id = ?", (head, branch, base, sig if paths is None else None,
+                                                          time.time(), time.time(), wt))
+                changed = sorted(p for p in set(old) | set(new) if old.get(p) != new.get(p)
+                                 and (paths is None or p in paths))
+                return changed, len(new) if paths is None else None
+            changed, size = await self.db.awrite(w)
+        result = {"worktree": wt, "root": root, "head": head, "branch": branch, "base": base, "changed": changed,
+                  "base_changed": base_changed, "delta": size}
+        if changed or base_changed:
+            await self.on_event("code.worktree.synced", {k: v for k, v in result.items() if k != "changed"} |
+                                {"changed": changed[:200], "nchanged": len(changed)})
+        self.schedule_indexing()
+        return result
+
+    async def _diff_paths(self, root: str, base: str, head: str, paths: list[str]) -> dict[str, str | None]:
+        if base == head:
+            return {}
+        out = await G.git(root, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", base, head, "--", *paths)
+        res: dict[str, str | None] = {}
+        parts = out.split(b"\0")
+        for i in range(0, len(parts) - 1, 2):
+            meta = parts[i]
+            if not meta.startswith(b":"):
+                continue
+            f = meta[1:].split(b" ")
+            res[parts[i + 1].decode()] = None if f[4].startswith(b"D") else f[3].decode()
+        return res
+
+    async def remove_worktree(self, wt: int) -> None:
+        await self.db.aexecute("DELETE FROM worktrees WHERE id = ?", (wt,))
+        self.overlays = {k: v for k, v in self.overlays.items() if k[0] != wt}
+
+    # ------------------------------------------------------------------ indexing blobs
+    def schedule_indexing(self) -> None:
+        if self._index_task and not self._index_task.done():
+            self._index_again = True
+            return
+        self._index_task = asyncio.create_task(self._index_loop(), name=f"index:{self.common_dir}")
+
+    async def wait_indexed(self, timeout: float = 60) -> bool:
+        end = time.time() + timeout
+        while time.time() < end:
+            if (self._index_task is None or self._index_task.done()) and not self._index_again:
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    def _missing(self, c, limit: int) -> list[tuple[str, str]]:
+        base = self._meta(c, "base_commit") or "none"
+        # deltas first: they are what the user works on now
+        rows = c.execute("SELECT d.oid, MIN(d.path) FROM delta d LEFT JOIN blobs b ON b.oid = d.oid"
+                         " WHERE d.oid IS NOT NULL AND b.oid IS NULL GROUP BY d.oid LIMIT ?", (limit,)).fetchall()
+        if len(rows) < limit:
+            rows += c.execute("SELECT f.oid, MIN(f.path) FROM base_files f LEFT JOIN blobs b ON b.oid = f.oid"
+                              " WHERE f.commit_id = ? AND b.oid IS NULL GROUP BY f.oid LIMIT ?",
+                              (base, limit - len(rows))).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
+    async def _index_loop(self) -> None:
+        try:
+            while True:
+                self._index_again = False
+                todo = await self.db.aread(lambda c: self._missing(c, 400))
+                if not todo:
+                    if self._index_again:
+                        continue
+                    await self.on_event("code.index.idle", {"repo": self.common_dir, "indexed": self.indexed_total})
+                    return
+                for i in range(0, len(todo), SCAN_BATCH):
+                    await self._index_batch(todo[i:i + SCAN_BATCH])
+                await self.on_event("code.index.progress", {"repo": self.common_dir, "indexed": self.indexed_total})
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("indexing %s", self.common_dir)
+
+    async def _index_batch(self, batch: list[tuple[str, str]]) -> None:
+        contents: dict[str, bytes | None] = {}
+        need = []
+        for oid, path in batch:
+            if oid in self.fresh:
+                contents[oid] = self.fresh.pop(oid)
+            else:
+                need.append(oid)
+        if need and self.cat:
+            contents.update(await self.cat.read(need, MAX_FILE))
+        lost = [(oid, path) for oid, path in batch if contents.get(oid) is None]
+        if lost:                                # not in git (untracked, a plain folder): read it from the worktrees
+            contents.update(await asyncio.to_thread(self._from_disk, lost))
+        rows, texts, items = [], [], []
+        now = time.time()
+        for oid, path in batch:
+            data = contents.get(oid)
+            if data is None:
+                rows.append((oid, path, None, "missing", 0, None, now))
+                continue
+            if data.startswith(b"\0large:"):
+                rows.append((oid, path, None, "large", 0, None, now))
+                continue
+            state, text = _decode(data)
+            rows.append((oid, path, len(data), state, 0, None, now))
+            if text is not None:
+                texts.append((oid, text))
+                items.append((oid, path, text))
+        parsed = {oid: (syms, err) for oid, syms, err in (await self.parse(items) if items else [])}
+        sym_rows = []
+        final = []
+        for r in rows:
+            oid = r[0]
+            syms, err = parsed.get(oid, ([], None))
+            syms = syms or []
+            final.append((r[0], r[1], r[2], "error" if err else r[3], len(syms), err, r[6]))
+            for s in syms:
+                sym_rows.append((oid, s["name"], s.get("qualified"), s["kind"], s["line"], s["col"], s.get("begin"),
+                                 s.get("end"), s.get("depth", 0), s.get("owner", ""), s.get("container", ""),
+                                 json.dumps(s.get("bases") or []), json.dumps(s.get("types") or [])))
+
+        def w(c):
+            c.executemany("INSERT OR IGNORE INTO blobs (oid, path_hint, size, state, nsymbols, error, indexed_at) VALUES (?,?,?,?,?,?,?)", final)
+            c.executemany("INSERT OR IGNORE INTO blob_text (oid, text) VALUES (?,?)", texts)
+            c.executemany("INSERT INTO symbols (oid, name, qualified, kind, line, col, begin_line, end_line, depth, owner,"
+                          " container, bases, types) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", sym_rows)
+        await self.db.awrite(w)
+        self.indexed_total += len(batch)
+
+    def _from_disk(self, items: list[tuple[str, str]]) -> dict[str, bytes]:
+        out = {}
+        for oid, path in items:
+            for root in self.roots:
+                f = os.path.join(root, path)
+                try:
+                    if os.path.getsize(f) > MAX_FILE:
+                        continue
+                    with open(f, "rb") as fh:
+                        data = fh.read()
+                except OSError:
+                    continue
+                if G.blob_id(data, self.object_format) == oid:
+                    out[oid] = data
+                    break
+        return out
+
+    # ------------------------------------------------------------------ garbage
+    async def gc(self, live_worktrees: set[str] | None = None, grace: float = 3600) -> dict:
+        removed_wt = 0
+        for row in await self.worktrees():
+            gone = not os.path.isdir(row["path"]) or (live_worktrees is not None and row["path"] not in live_worktrees)
+            if gone:
+                await self.remove_worktree(row["id"])
+                removed_wt += 1
+        cutoff = time.time() - grace
+        total = 0
+        while True:
+            def w(c):
+                base = self._meta(c, "base_commit") or "none"
+                oids = [r[0] for r in c.execute(
+                    "SELECT b.oid FROM blobs b WHERE b.indexed_at < ?"
+                    " AND NOT EXISTS (SELECT 1 FROM base_files f WHERE f.oid = b.oid AND f.commit_id = ?)"
+                    " AND NOT EXISTS (SELECT 1 FROM delta d WHERE d.oid = b.oid) LIMIT 300", (cutoff, base))]
+                for o in oids:
+                    c.execute("DELETE FROM symbols WHERE oid = ?", (o,))
+                    c.execute("DELETE FROM blob_text WHERE oid = ?", (o,))
+                    c.execute("DELETE FROM blobs WHERE oid = ?", (o,))
+                return len(oids)
+            n = await self.db.awrite(w)
+            total += n
+            if n < 300:
+                break
+        return {"worktrees": removed_wt, "blobs": total}
+
+    # ------------------------------------------------------------------ views and readiness
+    @staticmethod
+    def view_cte() -> str:
+        """`view(path, oid)`: the files of worktree :wt (parameters: wt, base, wt)."""
+        return ("WITH view(path, oid) AS ("
+                " SELECT path, oid FROM delta WHERE worktree_id = ? AND oid IS NOT NULL"
+                " UNION ALL"
+                " SELECT f.path, f.oid FROM base_files f WHERE f.commit_id = ?"
+                " AND NOT EXISTS (SELECT 1 FROM delta d WHERE d.worktree_id = ? AND d.path = f.path)) ")
+
+    def _vargs(self, c, wt: int) -> tuple:
+        return (wt, self._meta(c, "base_commit") or "none", wt)
+
+    async def status(self, wt: int) -> dict:
+        def q(c):
+            va = self._vargs(c, wt)
+            total = c.execute(self.view_cte() + "SELECT COUNT(*) FROM view", va).fetchone()[0]
+            pending = c.execute(self.view_cte() + "SELECT COUNT(*) FROM view v LEFT JOIN blobs b ON b.oid = v.oid"
+                                " WHERE b.oid IS NULL", va).fetchone()[0]
+            delta = c.execute("SELECT COUNT(*) FROM delta WHERE worktree_id = ?", (wt,)).fetchone()[0]
+            blobs = c.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
+            synced = c.execute("SELECT synced_at FROM worktrees WHERE id = ?", (wt,)).fetchone()
+            ready = pending == 0 and bool(synced and synced[0])
+            return {"files": total, "pending": pending, "ready": ready, "delta": delta, "blobs": blobs,
+                    "base_commit": self._meta(c, "base_commit"), "base_ref": self._meta(c, "base_ref")}
+        return await self.db.aread(q)
+
+    # ------------------------------------------------------------------ overlays (unsaved editor buffers)
+    def set_overlay(self, wt: int, path: str, text: str | None, symbols: list[dict] | None = None) -> None:
+        if text is None:
+            self.overlays.pop((wt, path), None)
+        else:
+            self.overlays[(wt, path)] = (text.replace("\r\n", "\n"), symbols or [])
+
+    def _overlays(self, wt: int) -> dict[str, tuple[str, list[dict]]]:
+        return {p: v for (w, p), v in self.overlays.items() if w == wt}
+
+    # ------------------------------------------------------------------ queries (reads, in worker threads)
+    async def files(self, wt: int, needle: str, limit: int = LIMIT) -> list[dict]:
+        n = needle.lower()
+
+        def q(c):
+            rows = c.execute(self.view_cte() + "SELECT path FROM view WHERE path LIKE ? ESCAPE '\\' LIMIT ?",
+                             (*self._vargs(c, wt), f"%{_q(n)}%", limit * 4)).fetchall()
+            out = [r[0] for r in rows]
+            out.sort(key=lambda p: (n not in p.rsplit("/", 1)[-1].lower(), not p.rsplit("/", 1)[-1].lower().startswith(n), len(p), p))
+            return [{"path": p, "line": 1, "col": 1} for p in out[:limit]]
+        return await self.db.aread(q)
+
+    def _sym_row(self, r) -> dict:
+        d = dict(r)
+        d["begin"], d["end"] = d.pop("begin_line"), d.pop("end_line")
+        d["bases"] = json.loads(d["bases"] or "[]")
+        d["types"] = json.loads(d["types"] or "[]")
+        d.pop("oid", None)
+        return d
+
+    async def symbols(self, wt: int, needle: str, kinds: tuple[str, ...] | None = None, exact: bool = False,
+                      limit: int = LIMIT) -> list[dict]:
+        n = needle
+
+        def q(c):
+            cond = "s.name = ?" if exact else "s.name LIKE ? ESCAPE '\\'"
+            arg = n if exact else f"%{_q(n)}%"
+            sql = self.view_cte() + "SELECT v.path, s.* FROM symbols s JOIN view v ON v.oid = s.oid WHERE " + cond
+            args = [*self._vargs(c, wt), arg]
+            if kinds:
+                sql += f" AND s.kind IN ({','.join('?' * len(kinds))})"
+                args += list(kinds)
+            rows = [self._sym_row(r) for r in c.execute(sql + " LIMIT ?", (*args, limit * 4))]
+            low = n.lower()
+            rows.sort(key=lambda r: (r["name"].lower() != low, not r["name"].lower().startswith(low), r["name"].lower(), r["path"]))
+            return rows[:limit]
+        rows = await self.db.aread(q)
+        for path, (_, syms) in self._overlays(wt).items():
+            rows = [r for r in rows if r["path"] != path]
+            rows += [dict(s, path=path) for s in syms if (s["name"] == n if exact else n.lower() in s["name"].lower())
+                     and (not kinds or s["kind"] in kinds)]
+        return rows
+
+    async def file_symbols(self, wt: int, path: str) -> list[dict] | None:
+        ov = self.overlays.get((wt, path))
+        if ov:
+            return [dict(s, path=path) for s in ov[1]]
+
+        def q(c):
+            r = c.execute(self.view_cte() + "SELECT oid FROM view WHERE path = ?", (*self._vargs(c, wt), path)).fetchone()
+            if not r:
+                return None
+            if not c.execute("SELECT 1 FROM blobs WHERE oid = ?", (r[0],)).fetchone():
+                return None                     # not indexed yet
+            return [dict(self._sym_row(x), path=path) for x in
+                    c.execute("SELECT * FROM symbols WHERE oid = ? ORDER BY line, col", (r[0],))]
+        return await self.db.aread(q)
+
+    async def file_oid(self, wt: int, path: str) -> str | None:
+        r = await self.db.aread(lambda c: c.execute(self.view_cte() + "SELECT oid FROM view WHERE path = ?",
+                                                    (*self._vargs(c, wt), path)).fetchone())
+        return r[0] if r else None
+
+    async def text(self, wt: int, query: str, case_sensitive: bool = False, word: bool = False,
+                   limit: int = LIMIT) -> tuple[list[dict], bool]:
+        """Substring (or whole word) search over the worktree's files. Returns (rows, limited)."""
+        if not query:
+            return [], False
+        flags = 0 if case_sensitive else re.I
+        pat = re.compile((r"(?<![\w$])" + re.escape(query) + r"(?![\w$])") if word else re.escape(query), flags)
+        overlays = self._overlays(wt)
+
+        def q(c):
+            va = self._vargs(c, wt)
+            if len(query) >= 3:
+                cond = "t.id IN (SELECT rowid FROM blob_fts WHERE text GLOB ?)" if case_sensitive else \
+                       "t.id IN (SELECT rowid FROM blob_fts WHERE text LIKE ? ESCAPE '\\')"
+                arg = f"*{_glob(query)}*" if case_sensitive else f"%{_q(query)}%"
+                cur = c.execute(self.view_cte() + "SELECT v.path, t.text, t.oid FROM view v JOIN blob_text t ON t.oid = v.oid"
+                                " WHERE " + cond + " ORDER BY v.path", (*va, arg))
+            else:
+                cur = c.execute(self.view_cte() + "SELECT v.path, t.text, t.oid FROM view v JOIN blob_text t ON t.oid = v.oid"
+                                " ORDER BY v.path", va)
+            out = []
+            for path, text, oid in cur:
+                if path in overlays:
+                    continue
+                if _scan(path, text, pat, out, limit):
+                    return out, True
+            return out, False
+        rows, limited = await self.db.aread(q)
+        for path, (text, _) in sorted(overlays.items()):
+            if limited:
+                break
+            limited = _scan(path, text, pat, rows, limit)
+        return rows, limited
+
+    async def usages(self, wt: int, name: str, limit: int = LIMIT) -> tuple[list[dict], bool]:
+        rows, limited = await self.text(wt, name, case_sensitive=True, word=True, limit=limit)
+        return await self.classify(wt, rows, name), limited
+
+    async def classify(self, wt: int, rows: list[dict], name: str | None = None) -> list[dict]:
+        """Usage categories and containing symbols for locations (from the index or from LSP references)."""
+        by_path: dict[str, list[dict]] = {}
+        for r in rows:
+            by_path.setdefault(r["path"], []).append(r)
+        for path, items in by_path.items():
+            syms = await self.file_symbols(wt, path) or []
+            decl = {(s["line"], s["col"]) for s in syms}
+            scopes = [s for s in syms if s["kind"] in ("type", "method")]
+            for r in items:
+                line = r.get("text_full") or r.get("text", "")
+                word = name or r.get("name") or ""
+                start = max(0, r["col"] - 1)
+                r["container"] = next((s["qualified"] for s in reversed(scopes) if s["begin"] <= r["line"] <= s["end"]), "")
+                r["category"] = "Declaration" if (r["line"], r["col"]) in decl else usage_kind(line, start, start + len(word))
+                r.pop("text_full", None)
+        return rows
+
+    async def hierarchy(self, wt: int, kind: str, path: str, line: int, word: str) -> list[dict]:
+        local = await self.file_symbols(wt, path) or []
+
+        def q(c):
+            va = self._vargs(c, wt)
+            types = [self._sym_row(r) | {"path": r["path"]} for r in c.execute(
+                self.view_cte() + "SELECT v.path, s.* FROM symbols s JOIN view v ON v.oid = s.oid WHERE s.kind = 'type'", va)]
+            return types
+        types = await self.db.aread(q)
+        target_names = {word} | {s["name"] for s in local if s["kind"] == "method" and s["begin"] <= line <= s["end"]}
+        methods = []
+        for n in target_names:
+            methods += [m for m in await self.symbols(wt, n, ("method",), exact=True)]
+        return ts_hierarchy(types, methods, [dict(s, path=path) for s in local], kind, line, word)
+
+
+def _status_sig(root: str, st: dict[str, str]) -> str:
+    """Changes of the working tree: the status plus size and mtime of every changed file (an edit of a file that was
+    already modified does not change the status)."""
+    h = hashlib.sha1()
+    for p in sorted(st):
+        try:
+            f = os.stat(os.path.join(root, p))
+            h.update(f"{p}\0{st[p]}\0{f.st_size}\0{f.st_mtime_ns}\n".encode())
+        except OSError:
+            h.update(f"{p}\0gone\n".encode())
+    return h.hexdigest()
+
+
+def _scan(path: str, text: str, pat: re.Pattern, out: list, limit: int) -> bool:
+    """Append matches of `pat` in `text`; True when the limit was reached."""
+    if not pat.search(text):
+        return False
+    for number, line in enumerate(text.split("\n"), 1):
+        for m in pat.finditer(line):
+            out.append({"path": path, "line": number, "col": _utf16(line[:m.start()]) + 1,
+                        "end_col": _utf16(line[:m.end()]) + 1, "text": line.strip(), "text_full": line})
+            if len(out) >= limit:
+                return True
+    return False

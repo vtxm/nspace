@@ -1,0 +1,633 @@
+// The plugin host of the nspace IDE window: plugins (ui.js of a plugin folder, served by the nspace service) get an
+// `ide` object: commands, keys, menus, views (windows) in a dock layout, the editor, their backend, the agent.
+// Everything a plugin registers is owned by it and removed when it is reloaded or unloaded; its errors are caught,
+// shown in the status line and sent to plugin_logs(name) for the agent. The reference: nspace/plugin_api.md.
+
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const AREAS = ['left', 'right', 'bottom', 'float'];
+
+// ------------------------------------------------------------------------------------------- dock
+// Views live in areas: right and bottom are tabbed panels, left shares the side panel with Project / Commit,
+// float are free windows. A tab is dragged to another area (or onto the editor to float); the layout is kept.
+export class Dock {
+  constructor(deps) {
+    this.d = deps;                       // {app, $, saveLayout(layout), leftShow(id|null), onError(owner, e)}
+    this.views = new Map();              // id -> view
+    this.areas = { right: { ids: [], active: null }, bottom: { ids: [], active: null }, left: { ids: [], active: null } };
+    this.saved = { views: {}, sizes: {} };
+    this.z = 50;
+    this.results = null;                 // the built-in results view of the bottom area (usages, search, history)
+  }
+
+  restore(layout) {
+    this.saved = { views: {}, sizes: {}, collapsed: {}, ...(layout || {}) };
+    for (const [k, v] of Object.entries(this.saved.sizes || {})) if (v) this.d.app.style.setProperty(k, v);
+    const c = this.saved.collapsed || {};
+    this.d.app.classList.toggle('no-left', !!c.left);
+    for (const a of ['right', 'bottom']) this.areas[a].collapsed = !!c[a];
+    this._areasChanged();
+  }
+
+  // ----------------------------------------------------------------- collapse an area (its tabs stay), like the tool window stripes
+  // An area is empty (no open views), shown, or collapsed. A collapsed area keeps its views alive (iframes keep their state);
+  // showing a view in it expands it.
+  isCollapsed(area) { return area === 'left' ? this.d.app.classList.contains('no-left') : !!this.areas[area]?.collapsed; }
+  isEmpty(area) { return area === 'left' ? false : !this.areas[area]?.ids.length; }
+  collapse(area, on = true) {
+    if (!['left', 'right', 'bottom'].includes(area)) throw new Error(`no area ${area} (left, right, bottom)`);
+    if (area === 'left') this.d.app.classList.toggle('no-left', !!on);
+    else { this.areas[area].collapsed = !!on; this._render(area); }
+    if (!on) this._hidAll = null;
+    this._areasChanged();
+    this.save();
+    return this.areaState();
+  }
+  toggleArea(area) { return this.collapse(area, !this.isCollapsed(area)); }
+  // hide every panel; the second press brings back the ones it hid
+  hideAll() {
+    const open = ['left', 'right', 'bottom'].filter((a) => !this.isEmpty(a) && !this.isCollapsed(a));
+    if (open.length) { for (const a of open) this.collapse(a, true); this._hidAll = open; }
+    else for (const a of (this._hidAll || ['left', 'right', 'bottom'])) this.collapse(a, false);
+    return this.areaState();
+  }
+  areaState() {
+    const st = {};
+    for (const a of ['left', 'right', 'bottom']) {
+      st[a] = { collapsed: this.isCollapsed(a), empty: this.isEmpty(a),
+                views: a === 'left' ? this.areas.left.ids.slice() : this.areas[a].ids.slice(), active: this.areas[a].active };
+    }
+    return st;
+  }
+  _areasChanged() { try { this.d.onAreas?.(this.areaState()); } catch (e) { console.error(e); } }
+
+  layout() {
+    const views = { ...this.saved.views };
+    for (const v of this.views.values()) {
+      if (v.transient) continue;
+      views[v.id] = { area: v.area, open: v.open, float: v.float || null };
+    }
+    const st = this.d.app.style;
+    const sizes = {};
+    for (const k of ['--right-w', '--bottom-h', '--left-w']) { const x = st.getPropertyValue(k); if (x && x !== '0px') sizes[k] = x; }
+    return { views, sizes, collapsed: { left: this.isCollapsed('left'), right: !!this.areas.right.collapsed, bottom: !!this.areas.bottom.collapsed } };
+  }
+  save() { clearTimeout(this._t); this._t = setTimeout(() => this.d.saveLayout(this.layout()), 400); }
+
+  register(id, spec, owner) {
+    if (this.views.has(id)) this.unregister(id);
+    const saved = this.saved.views[id] || {};
+    const area = AREAS.includes(saved.area) ? saved.area : (AREAS.includes(spec.area) ? spec.area : 'right');
+    const v = { id, owner, spec, title: spec.title || id, area, open: false, el: null, inst: null,
+                float: saved.float || null, transient: !!spec.transient };
+    this.views.set(id, v);
+    if (saved.open && !spec.transient) setTimeout(() => this.views.get(id) === v && this.show(id, { focus: false }), 0);
+    return v;
+  }
+
+  unregister(id) {
+    const v = this.views.get(id);
+    if (!v) return;
+    if (v.open) this._detach(v);
+    this._dispose(v);
+    this.views.delete(id);
+  }
+
+  _dispose(v) {
+    try { v.inst?.dispose?.(); } catch (e) { this.d.onError(v.owner, e); }
+    v.inst = null;
+    v.el?.remove();
+    v.el = null;
+  }
+
+  _container(v) {
+    if (!v.el) {
+      v.el = document.createElement('div');
+      v.el.className = 'view';
+      v.el.dataset.view = v.id;
+      v.el.tabIndex = -1;
+    }
+    return v.el;
+  }
+
+  _create(v) {
+    if (v.inst) return;
+    const el = this._container(v);
+    try {
+      const r = v.spec.create ? v.spec.create(el, this._handle(v)) : null;
+      v.inst = r && typeof r === 'object' ? r : (typeof r === 'function' ? { dispose: r } : {});
+    } catch (e) {
+      v.inst = {};
+      el.innerHTML = `<div class="view-error">${esc(v.title)} failed: ${esc(e.message || e)}</div>`;
+      this.d.onError(v.owner, e);
+    }
+  }
+
+  _handle(v) {
+    return {
+      id: v.id,
+      setTitle: (t) => { v.title = t; this._render(v.area); if (v.fw) v.fw.querySelector('.fw-title').textContent = t; },
+      show: () => this.show(v.id), hide: () => this.hide(v.id), area: () => v.area,
+    };
+  }
+
+  isOpen(id) { return !!this.views.get(id)?.open; }
+
+  show(id, opts = {}) {
+    const v = this.views.get(id);
+    if (!v) throw new Error(`no view ${id}`);
+    if (opts.area && opts.area !== v.area) { this.move(id, opts.area); return v; }
+    this._create(v);
+    if (!v.open) { v.open = true; this._attach(v); }
+    if (v.area === 'float') { v.fw.style.zIndex = String(++this.z); }
+    else {
+      this.areas[v.area].active = id;
+      if (this.isCollapsed(v.area)) {
+        if (v.area === 'left') this.d.app.classList.remove('no-left'); else this.areas[v.area].collapsed = false;
+        this._areasChanged();
+      }
+      this._render(v.area);
+    }
+    if (opts.focus !== false) {
+      try { v.inst?.focus ? v.inst.focus() : v.el.focus({ preventScroll: true }); } catch (e) { /* */ }
+    }
+    try { v.inst?.shown?.(); } catch (e) { this.d.onError(v.owner, e); }
+    if (!v.transient) this.save();
+    return v;
+  }
+
+  hide(id) {
+    const v = this.views.get(id);
+    if (!v || !v.open) return;
+    v.open = false;
+    this._detach(v);
+    try { v.inst?.hidden?.(); } catch (e) { this.d.onError(v.owner, e); }
+    if (!v.transient) this.save();
+    if (v.spec.disposeOnHide) this._dispose(v);
+  }
+
+  toggle(id) { this.isOpen(id) && this._visible(this.views.get(id)) ? this.hide(id) : this.show(id); }
+  _visible(v) { return v.area === 'float' || (this.areas[v.area].active === v.id && !this.isCollapsed(v.area)); }
+
+  move(id, area) {
+    const v = this.views.get(id);
+    if (!v || !AREAS.includes(area)) throw new Error(`no view ${id} or area ${area}`);
+    const was = v.open;
+    if (was) { v.open = false; this._detach(v); }
+    v.area = area;
+    this.show(id);
+    this.save();
+  }
+
+  _attach(v) {
+    if (v.area === 'float') return this._float(v);
+    const a = this.areas[v.area];
+    if (!a.ids.includes(v.id)) a.ids.push(v.id);
+    a.active = v.id;
+    this._render(v.area);
+  }
+
+  _detach(v) {
+    if (v.fw) { v.fw.remove(); v.fw = null; }
+    for (const [name, a] of Object.entries(this.areas)) {
+      const i = a.ids.indexOf(v.id);
+      if (i < 0) continue;
+      a.ids.splice(i, 1);
+      if (a.active === v.id) a.active = a.ids[Math.min(i, a.ids.length - 1)] || null;
+      this._render(name);
+    }
+    v.el?.remove();
+  }
+
+  // ----------------------------------------------------------------- the right and bottom panels, the left one
+  _render(area) {
+    const { $, app } = this.d;
+    if (area === 'left') return this._renderLeft();
+    const a = this.areas[area];
+    const root = $(`#${area}`), split = $(`#split-${area}`);
+    this._areasChanged();
+    if (a.ids.length && a.collapsed) {          // collapsed: hidden, but the views stay in the DOM
+      const k = area === 'right' ? '--right-w' : '--bottom-h';
+      const cur = app.style.getPropertyValue(k);
+      if (cur && cur !== '0px') this[`_${area}Size`] = cur;
+      app.style.setProperty(k, '0px');
+      root.classList.add('hidden'); split.classList.add('hidden');
+      return;
+    }
+    if (!a.ids.length) {
+      root.classList.add('hidden'); split.classList.add('hidden');
+      const k = area === 'right' ? '--right-w' : '--bottom-h';
+      const cur = app.style.getPropertyValue(k);
+      if (cur && cur !== '0px') this[`_${area}Size`] = cur;
+      app.style.setProperty(k, '0px');
+      root.innerHTML = '';
+      return;
+    }
+    if (!root.querySelector(':scope > .dock-head')) {
+      root.innerHTML = `<div class="panel-head dock-head"><div class="dock-tabs"></div><span class="grow"></span>`
+        + `<button class="tb" data-a="menu" title="Move, close">⋯</button><button class="tb" data-a="min" title="Collapse the panel (its tabs stay)">▁</button>`
+        + `<button class="tb" data-a="close" title="Close the view (Shift+Esc)">✕</button></div>`
+        + `<div class="dock-body"></div>`;
+      root.querySelector('[data-a=close]').onclick = () => a.active && this.hide(a.active);
+      root.querySelector('[data-a=min]').onclick = () => this.collapse(area, true);
+      root.querySelector('[data-a=menu]').onclick = (e) => a.active && this.viewMenu(a.active, e.currentTarget);
+      this._dropTarget(root, area);
+    }
+    const wasHidden = root.classList.contains('hidden') || root.style.display === 'none';
+    root.classList.remove('hidden'); split.classList.remove('hidden');
+    const k = area === 'right' ? '--right-w' : '--bottom-h';
+    const cur = app.style.getPropertyValue(k);
+    if (wasHidden || !cur || cur === '0px') app.style.setProperty(k, this[`_${area}Size`] || this.saved.sizes?.[k] || (area === 'right' ? '42vw' : '34vh'));
+    const tabs = root.querySelector('.dock-tabs');
+    tabs.innerHTML = a.ids.map((id) => {
+      const v = this.views.get(id);
+      return `<span class="dock-tab ${id === a.active ? 'on' : ''}" draggable="true" data-id="${esc(id)}" title="${esc(v.spec.description || v.title)}">${esc(v.title)}<i data-x>✕</i></span>`;
+    }).join('');
+    tabs.onclick = (e) => {
+      const t = e.target.closest('.dock-tab'); if (!t) return;
+      if (e.target.closest('[data-x]')) this.hide(t.dataset.id); else this.show(t.dataset.id);
+    };
+    tabs.oncontextmenu = (e) => { const t = e.target.closest('.dock-tab'); if (t) { e.preventDefault(); this.viewMenu(t.dataset.id, t); } };
+    tabs.onauxclick = (e) => { const t = e.target.closest('.dock-tab'); if (t && e.button === 1) this.hide(t.dataset.id); };
+    for (const t of tabs.querySelectorAll('.dock-tab')) this._dragSource(t, t.dataset.id);
+    const body = root.querySelector('.dock-body');
+    for (const id of a.ids) {
+      const el = this._container(this.views.get(id));
+      if (el.parentElement !== body) body.appendChild(el);
+      el.classList.toggle('hidden', id !== a.active);
+    }
+  }
+
+  _renderLeft() {
+    const a = this.areas.left;
+    this.d.leftViews(a.ids.map((id) => this.views.get(id)), a.active, (id) => { a.active = id; this._render('left'); });
+  }
+
+  leftActivate(id) { this.areas.left.active = id; }
+
+  // ----------------------------------------------------------------- floating windows
+  _float(v) {
+    const fw = document.createElement('div');
+    fw.className = 'float-win';
+    const f = v.float || { x: Math.round(innerWidth * 0.3), y: Math.round(innerHeight * 0.15), w: Math.round(innerWidth * 0.4), h: Math.round(innerHeight * 0.55) };
+    f.x = Math.max(0, Math.min(f.x, innerWidth - 120)); f.y = Math.max(0, Math.min(f.y, innerHeight - 60));
+    Object.assign(fw.style, { left: `${f.x}px`, top: `${f.y}px`, width: `${f.w}px`, height: `${f.h}px`, zIndex: String(++this.z) });
+    fw.innerHTML = `<div class="panel-head fw-head"><span class="fw-title">${esc(v.title)}</span><span class="grow"></span>`
+      + `<button class="tb" data-a="menu" title="Dock, close">⋯</button><button class="tb" data-a="close" title="Close">✕</button></div><div class="dock-body"></div>`;
+    fw.querySelector('.dock-body').appendChild(this._container(v));
+    v.el.classList.remove('hidden');
+    fw.querySelector('[data-a=close]').onclick = () => this.hide(v.id);
+    fw.querySelector('[data-a=menu]').onclick = (e) => this.viewMenu(v.id, e.currentTarget);
+    fw.addEventListener('mousedown', () => { fw.style.zIndex = String(++this.z); }, true);
+    const head = fw.querySelector('.fw-head');
+    head.draggable = false;
+    head.onmousedown = (e) => {
+      if (e.target.closest('button')) return;
+      e.preventDefault();
+      const sx = e.clientX - fw.offsetLeft, sy = e.clientY - fw.offsetTop;
+      document.body.classList.add('dragging');
+      const move = (m) => { fw.style.left = `${Math.max(0, m.clientX - sx)}px`; fw.style.top = `${Math.max(0, m.clientY - sy)}px`; this._dockHint(m); };
+      const up = (m) => {
+        removeEventListener('mousemove', move); removeEventListener('mouseup', up);
+        document.body.classList.remove('dragging');
+        const target = this._dockHint(m, true);
+        if (target) return this.move(v.id, target);
+        this._keepFloat(v, fw);
+      };
+      addEventListener('mousemove', move); addEventListener('mouseup', up);
+    };
+    new ResizeObserver(() => { if (v.fw === fw) this._keepFloat(v, fw); }).observe(fw);
+    document.body.appendChild(fw);
+    v.fw = fw;
+  }
+
+  _keepFloat(v, fw) {
+    v.float = { x: fw.offsetLeft, y: fw.offsetTop, w: fw.offsetWidth, h: fw.offsetHeight };
+    this.save();
+  }
+
+  // a floating window dragged to an edge of the window docks there
+  _dockHint(m, done) {
+    const edge = 40;
+    const t = m.clientX > innerWidth - edge ? 'right' : m.clientY > innerHeight - edge ? 'bottom' : m.clientX < edge ? 'left' : null;
+    let hint = document.getElementById('dock-hint');
+    if (done || !t) { hint?.remove(); return done ? t : null; }
+    if (!hint) { hint = document.createElement('div'); hint.id = 'dock-hint'; document.body.appendChild(hint); }
+    hint.className = `dock-hint-${t}`;
+    return t;
+  }
+
+  // ----------------------------------------------------------------- drag a tab to another area
+  _dragSource(el, id) {
+    el.ondragstart = (e) => {
+      e.dataTransfer.setData('application/x-nspace-view', id);
+      e.dataTransfer.effectAllowed = 'move';
+      this._dragging = id;
+      setTimeout(() => this._zones(true), 0);
+    };
+    el.ondragend = () => { this._dragging = null; this._zones(false); };
+  }
+
+  _zones(on) {
+    document.getElementById('dock-zones')?.remove();
+    if (!on) return;
+    const z = document.createElement('div');
+    z.id = 'dock-zones';
+    z.innerHTML = ['left', 'right', 'bottom', 'float'].map((a) => `<div class="dz dz-${a}" data-area="${a}">${a === 'float' ? 'float' : a}</div>`).join('');
+    for (const el of z.querySelectorAll('.dz')) {
+      el.ondragover = (e) => { e.preventDefault(); el.classList.add('on'); };
+      el.ondragleave = () => el.classList.remove('on');
+      el.ondrop = (e) => {
+        e.preventDefault();
+        const id = e.dataTransfer.getData('application/x-nspace-view') || this._dragging;
+        const area = el.dataset.area;
+        this._zones(false);
+        if (!id) return;
+        const v = this.views.get(id);
+        if (area === 'float') v.float = { x: Math.max(0, e.clientX - 200), y: Math.max(0, e.clientY - 20), w: Math.round(innerWidth * 0.4), h: Math.round(innerHeight * 0.5) };
+        this.move(id, area);
+      };
+    }
+    document.body.appendChild(z);
+  }
+
+  _dropTarget() { /* the zones overlay takes the drops */ }
+
+  viewMenu(id, anchor) {
+    const v = this.views.get(id);
+    if (!v) return;
+    const items = [
+      ...['left', 'right', 'bottom', 'float'].filter((a) => a !== v.area).map((a) => ({ title: a === 'float' ? 'Float' : `Move to ${a[0].toUpperCase()}${a.slice(1)}`, run: () => this.move(id, a) })),
+      { title: 'Close', run: () => this.hide(id) },
+    ];
+    this.d.contextMenu(items, anchor);
+  }
+
+  // ----------------------------------------------------------------- the built-in results view (bottom)
+  showResults(title, el) {
+    if (!this.views.has('results')) {
+      this.register('results', { title, area: 'bottom', transient: true, create: () => ({}) }, 'ide');
+    }
+    const v = this.views.get('results');
+    v.title = title;
+    const c = this._container(v);
+    c.innerHTML = '';
+    c.classList.add('results');
+    if (el) c.appendChild(el);
+    v.inst = v.inst || {};
+    this.show('results', { focus: false });
+    this._render(v.area === 'float' ? 'bottom' : v.area);
+    return c;
+  }
+
+  list() {
+    return [...this.views.values()].map((v) => ({ id: v.id, title: v.title, owner: v.owner, area: v.area, open: v.open,
+                                                  visible: v.open && this._visible(v) }));
+  }
+}
+
+// ------------------------------------------------------------------------------------------- the plugin host
+export class PluginHost {
+  constructor(deps) {
+    this.d = deps;   // {call, actions, menus, dock, ui:{toast,status,pick,input,confirm,contextMenu}, editor, project, fire}
+    this.plugins = new Map();        // name -> {name, version, mod, owned: [dispose fns], error, registered}
+    this.listeners = new Map();      // event -> Set(fn) (IDE events: tab, cursor, save, project)
+    this.backendOn = new Map();      // "plugin\0topic" -> Set(fn)
+    this.loading = null;
+    addEventListener('error', (e) => this._stray(e.error || e.message, e.filename));
+    addEventListener('unhandledrejection', (e) => this._stray(e.reason));
+  }
+
+  // errors thrown from a plugin's own code outside of the host's wrappers (timers, its event listeners)
+  _stray(err, file) {
+    const stack = `${file || ''}\n${err?.stack || ''}`;
+    const m = /\/plugins\/([a-z0-9_]+)@/i.exec(stack);
+    if (m) this.report(m[1], err);
+  }
+
+  report(name, err, where = 'window') {
+    const msg = err?.message || String(err);
+    console.error(`[plugin ${name}]`, err);
+    this.d.ui.status(`Plugin ${name}: ${msg}`);
+    const p = this.plugins.get(name);
+    if (p) p.errors = [...(p.errors || []).slice(-19), msg];
+    this.d.call('plugin_log', { plugin: name, message: msg, stack: err?.stack || '', level: 'error', where }).catch(() => {});
+  }
+
+  guard(name, fn) {
+    return (...a) => {
+      try {
+        const r = fn(...a);
+        if (r && typeof r.then === 'function') return r.catch((e) => { this.report(name, e); throw e; });
+        return r;
+      } catch (e) { this.report(name, e); throw e; }
+    };
+  }
+
+  async loadAll() {
+    let list = [];
+    try { list = await this.d.call('plugin_ui'); } catch (e) { return; }
+    const names = new Set(list.map((p) => p.name));
+    for (const name of [...this.plugins.keys()]) if (!names.has(name)) this.unload(name);
+    for (const p of list) {
+      const cur = this.plugins.get(p.name);
+      if (!cur || cur.version !== p.version) await this.load(p.name, p.version, p);
+    }
+  }
+
+  async load(name, version, info = {}) {
+    this.unload(name);
+    const p = { name, version, info, mod: null, owned: [], error: null, errors: [], registered: { commands: [], views: [], menus: [], keys: [] } };
+    this.plugins.set(name, p);
+    const ide = this.api(p);
+    try {
+      p.mod = await import(`/plugins/${encodeURIComponent(name)}@${version}/ui.js`);
+      if (typeof p.mod.activate !== 'function') throw new Error('ui.js has no exported activate(ide)');
+      await p.mod.activate(ide);
+    } catch (e) {
+      p.error = e?.message || String(e);
+      this.report(name, e, 'activate');
+      this._disposeOwned(p);
+    }
+    return { loaded: !p.error, error: p.error, version, registered: p.registered };
+  }
+
+  unload(name) {
+    const p = this.plugins.get(name);
+    if (!p) return;
+    try { p.mod?.deactivate?.(); } catch (e) { this.report(name, e); }
+    this._disposeOwned(p);
+    this.plugins.delete(name);
+  }
+
+  _disposeOwned(p) {
+    for (const f of p.owned.splice(0).reverse()) { try { f(); } catch (e) { console.error(e); } }
+  }
+
+  // events from the service: plugin.reloaded, ui.<plugin>.<topic>
+  async onServiceEvent(ev) {
+    if (ev.topic === 'plugin.reloaded') {
+      const d = ev.data || {};
+      if (!d.loaded || !d.ui) { this.unload(d.name); return; }
+      const r = await this.load(d.name, d.version);
+      this.d.ui.status(r.loaded ? `Plugin ${d.name} reloaded` : `Plugin ${d.name}: ${r.error}`);
+      return;
+    }
+    if (ev.topic.startsWith('ui.')) {
+      const { plugin, topic, data } = ev.data || {};
+      for (const fn of this.backendOn.get(`${plugin}\0${topic}`) || []) fn(data);
+      for (const fn of this.backendOn.get(`${plugin}\0*`) || []) fn(data, topic);
+    }
+  }
+
+  fire(event, data) {
+    for (const fn of this.listeners.get(event) || []) fn(data);
+  }
+
+  // ----------------------------------------------------------------- the `ide` object of one plugin
+  api(p) {
+    const name = p.name, d = this.d, host = this;
+    const own = (f) => { p.owned.push(f); return f; };
+    const g = (fn) => this.guard(name, fn);
+    const on = (map, key, fn) => {
+      const set = map.get(key) || new Set(); map.set(key, set);
+      const w = g(fn); set.add(w);
+      return own(() => set.delete(w));
+    };
+    const store = (prefix) => ({
+      get(k, dflt = null) { try { const v = localStorage.getItem(`${prefix}${k}`); return v == null ? dflt : JSON.parse(v); } catch (e) { return dflt; } },
+      set(k, v) { localStorage.setItem(`${prefix}${k}`, JSON.stringify(v)); },
+      remove(k) { localStorage.removeItem(`${prefix}${k}`); },
+    });
+    return {
+      name, version: p.version,
+      asset: (path) => `/plugins/${encodeURIComponent(name)}@${p.version}/${String(path).replace(/^\/+/, '')}`,
+      onDispose: (fn) => own(g(fn)),
+      log: (...a) => console.log(`[${name}]`, ...a),
+      error: (e) => host.report(name, e instanceof Error ? e : new Error(String(e))),
+
+      commands: {
+        register(spec) {
+          if (!spec?.id || typeof spec.run !== 'function') throw new Error('commands.register needs {id, run}');
+          const a = { id: spec.id, title: spec.title || spec.id, keys: spec.keys || [], owner: name,
+                      description: spec.description || '', run: g(spec.run) };
+          d.actions.add(a);
+          p.registered.commands.push(a.id);
+          if (spec.menu) { d.menus.add(spec.menu, a.id); own(() => d.menus.remove(spec.menu, a.id)); }
+          return own(() => d.actions.remove(a.id, name));
+        },
+        run: (id, args) => d.actions.run(id, args),
+        list: () => d.actions.list(),
+      },
+      keymap: {
+        bind(keys, commandId) { d.actions.bind(keys, commandId); p.registered.keys.push(keys); return own(() => d.actions.unbind(keys, commandId)); },
+      },
+      menus: {
+        add(menu, commandId) { d.menus.add(menu, commandId); p.registered.menus.push(`${menu}/${commandId}`); return own(() => d.menus.remove(menu, commandId)); },
+      },
+      views: {
+        register(id, spec) {
+          const s = { ...spec, create: spec.create ? g(spec.create) : null };
+          d.dock.register(id, s, name);
+          p.registered.views.push(id);
+          return own(() => d.dock.unregister(id));
+        },
+        show: (id, opts) => d.dock.show(id, opts),
+        hide: (id) => d.dock.hide(id),
+        toggle: (id) => d.dock.toggle(id),
+        move: (id, area) => d.dock.move(id, area),
+        isOpen: (id) => d.dock.isOpen(id),
+        list: () => d.dock.list(),
+        // panels: 'left' | 'right' | 'bottom'
+        collapse: (area, on = true) => d.dock.collapse(area, on),
+        toggleArea: (area) => d.dock.toggleArea(area),
+        hideAll: () => d.dock.hideAll(),
+        areas: () => d.dock.areaState(),
+      },
+      // fonts and the color scheme; the page also has them as CSS variables: --ed-font --ed-size --ed-lh (text windows),
+      // --ui-font --ui-size (everything else) and the scheme's colors (--bg --fg --acc ...)
+      appearance: {
+        get: () => d.appearance.get(),
+        set: (patch) => d.appearance.set(patch),
+        themes: () => d.appearance.themes(),
+        on: (fn) => on(host.listeners, 'appearance', fn),
+      },
+      ui: {
+        toast: (m) => d.ui.toast(m),
+        status: (m, sticky) => d.ui.status(m, sticky),
+        pick: (opts) => d.ui.pick(opts),
+        input: (title, value, placeholder) => d.ui.input(title, value, placeholder),
+        confirm: (text, yes, no) => d.ui.confirm(text, yes, no),
+        menu: (items, anchor) => d.ui.contextMenu(items, anchor),
+      },
+      editor: {
+        open: (path, at) => d.editor.open(path, at),
+        active: () => d.editor.active(),
+        highlight: (id, range, message, kind) => d.editor.highlight(id, range, message, kind),
+        clear: (id) => d.editor.clear(id),
+      },
+      project: () => d.project(),
+      projects: () => d.projects(),
+      backend: {
+        call: (method, args) => d.call('plugin_rpc', { plugin: name, method, args: args || {} }),
+        callOf: (plugin, method, args) => d.call('plugin_rpc', { plugin, method, args: args || {} }),
+        on: (topic, fn) => on(host.backendOn, `${name}\0${topic}`, fn),
+        onOf: (plugin, topic, fn) => on(host.backendOn, `${plugin}\0${topic}`, fn),
+        tool: (tool, args) => d.call('tool_call', { name: tool, args: args || {} }),
+      },
+      agent: {
+        send: (text, meta) => d.call('agent_send', { text, meta: { plugin: name, ...(meta || {}) } }),
+        skill: (skill, args, text) => d.call('agent_send', {
+          text: `/${skill}${args && Object.keys(args).length ? ` ${JSON.stringify(args)}` : ''}${text ? `\n\n${text}` : ''}`,
+          meta: { plugin: name, skill } }),
+      },
+      events: {
+        on: (event, fn) => on(host.listeners, event, fn),
+        emit: (event, data) => host.fire(`${name}.${event}`, data),
+      },
+      storage: Object.assign(store(`nspace.pl.${name}.`), {
+        project: () => store(`nspace.pl.${name}.${d.project()?.root || '-'}.`),
+      }),
+    };
+  }
+
+  // ----------------------------------------------------------------- the agent drives the window (ide_* tools)
+  async agentCommand(command, args = {}) {
+    const d = this.d;
+    if (command === 'ide.commands') return d.actions.list();
+    if (command === 'ide.command') {
+      if (!d.actions.has(args.id)) throw new Error(`no command ${args.id} (ide_commands lists them)`);
+      const r = await d.actions.run(args.id, args.args || {});
+      return r === undefined ? { done: true } : r;
+    }
+    if (command === 'ide.views') return d.dock.list();
+    if (command === 'ide.layout') {
+      const a = args.action || 'state';
+      if (a === 'collapse' || a === 'expand') d.dock.collapse(args.area, a === 'collapse');
+      else if (a === 'toggle') d.dock.toggleArea(args.area);
+      else if (a === 'hide_all') d.dock.hideAll();
+      return d.dock.areaState();
+    }
+    if (command === 'ide.appearance') {
+      if (args.set && Object.keys(args.set).length) d.appearance.set(args.set);
+      return { ...d.appearance.get(), themes: d.appearance.themes() };
+    }
+    if (command === 'ide.view') {
+      const a = args.action || 'show';
+      if (a === 'move') d.dock.move(args.id, args.area);
+      else if (a === 'hide') d.dock.hide(args.id);
+      else if (a === 'toggle') d.dock.toggle(args.id);
+      else d.dock.show(args.id, { area: args.area });
+      const v = d.dock.list().find((x) => x.id === args.id);
+      return v || { id: args.id, open: false };
+    }
+    if (command === 'ide.plugin.load') {
+      return this.load(args.name, args.version || Date.now().toString(16));
+    }
+    if (command === 'ide.state') {
+      return { project: d.project(), editor: d.editor.active(), views: d.dock.list().filter((v) => v.open),
+               plugins: [...this.plugins.values()].map((p) => ({ name: p.name, version: p.version, error: p.error,
+                                                                 errors: p.errors.slice(-5), registered: p.registered })) };
+    }
+    throw new Error(`unknown command ${command}`);
+  }
+}

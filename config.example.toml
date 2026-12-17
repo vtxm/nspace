@@ -1,0 +1,42 @@
+# nspace config. Copy to %APPDATA%\nspace\config.toml on Windows, ~/.config/nspace/config.toml on Linux
+# (`python -m nspace paths` shows the place), or point NSPACE_CONFIG at it. Tokens live here: never commit it.
+
+[service]
+mode = "full"            # full: backend with the database; collector: local service that forwards to backend_url
+host = "127.0.0.1"
+port = 8770
+# data_dir = ""           # empty: the OS per-user data folder; set it to keep everything in one folder
+# backend_url = "https://nspace.example.com"   # collector mode
+# token = "..."          # required when the backend is reachable from the network
+
+[logs]
+level = "INFO"
+keep_days = 30
+
+[ttl]
+events_days = 7
+jobs_days = 7
+inbox_days = 14
+
+[agent]
+claude_bin = "claude"
+projects_dir = "~/.claude/projects"
+new_session_url = "claude://code/new?q={q}&folder={folder}"
+new_cli_session_url = "claude-cli://open?q={q}&cwd={folder}"
+pipe_fallback_seconds = 0      # > 0: push messages nobody took for this long with `claude -p --resume`
+
+[plugins]
+# dirs = []                    # empty: <config folder>/plugins (your and the agent's plugins)
+disabled = []
+
+[plugins.visualizer]
+viewer = "E:/projects/exec-visualizer/viewer"
+
+[speech]
+enabled = false          # true on the machine with the microphone (after scripts/setup_speech.py)
+stt = "faster-whisper"   # or "vosk", or "package.module:Class"
+stt_model = "small"
+tts_ru = "silero"        # or "system", or "package.module:Class"
+tts_en = "silero"
+silero_ru_speaker = "kseniya"
+silero_en_speaker = "en_0"

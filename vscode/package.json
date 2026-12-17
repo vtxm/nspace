@@ -1,0 +1,58 @@
+{
+  "name": "nspace",
+  "displayName": "nspace: agent workspace",
+  "description": "Discuss code with AI agent sessions in comment threads, talk to them by voice, show exec-visualizer scenarios",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "scripts": { "test": "node --test test/*.test.js" },
+  "contributes": {
+    "commands": [
+      { "command": "nspace.reply", "title": "Add to batch", "category": "nspace" },
+      { "command": "nspace.sendBatch", "title": "Send batch to the agent", "category": "nspace" },
+      { "command": "nspace.chooseSession", "title": "Choose agent session", "category": "nspace" },
+      { "command": "nspace.newSession", "title": "New Claude session", "category": "nspace" },
+      { "command": "nspace.resolve", "title": "Resolve", "category": "nspace", "icon": "$(check)" },
+      { "command": "nspace.reopen", "title": "Reopen", "category": "nspace", "icon": "$(debug-restart)" },
+      { "command": "nspace.deleteDraft", "title": "Delete draft", "category": "nspace", "icon": "$(trash)" },
+      { "command": "nspace.talk", "title": "Talk (push to talk)", "category": "nspace" },
+      { "command": "nspace.showVisualization", "title": "Show visualization", "category": "nspace" },
+      { "command": "nspace.reconnect", "title": "Reconnect to the service", "category": "nspace" }
+    ],
+    "menus": {
+      "comments/commentThread/context": [
+        { "command": "nspace.reply", "group": "inline", "when": "commentController == nspace" }
+      ],
+      "comments/commentThread/title": [
+        { "command": "nspace.resolve", "group": "navigation", "when": "commentController == nspace && commentThread == open" },
+        { "command": "nspace.reopen", "group": "navigation", "when": "commentController == nspace && commentThread == resolved" }
+      ],
+      "comments/comment/title": [
+        { "command": "nspace.deleteDraft", "group": "inline", "when": "commentController == nspace && comment == draft" }
+      ],
+      "commandPalette": [
+        { "command": "nspace.reply", "when": "false" },
+        { "command": "nspace.resolve", "when": "false" },
+        { "command": "nspace.reopen", "when": "false" },
+        { "command": "nspace.deleteDraft", "when": "false" }
+      ]
+    },
+    "keybindings": [
+      { "command": "nspace.talk", "key": "ctrl+alt+space", "mac": "cmd+alt+space" },
+      { "command": "nspace.sendBatch", "key": "ctrl+alt+enter", "mac": "cmd+alt+enter" }
+    ],
+    "configuration": {
+      "title": "nspace",
+      "properties": {
+        "nspace.url": { "type": "string", "default": "http://127.0.0.1:8770", "description": "The nspace service (the local one: full or collector)" },
+        "nspace.token": { "type": "string", "default": "", "description": "API token, if the service requires one" },
+        "nspace.session": { "type": "string", "default": "", "description": "Default agent session (id, name or ticket key); empty: ask" },
+        "nspace.viewerPath": { "type": "string", "default": "", "description": "exec-visualizer viewer folder (with index.html)" }
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nspace"
+version = "0.1.0"
+description = "Workspace service for an engineer working with many AI agent sessions"
+requires-python = ">=3.11"
+dependencies = ["aiohttp>=3.9", "watchfiles"]
+
+[project.optional-dependencies]
+# Local speech service. torch is expected to be installed already; scripts/setup_speech.py installs the rest.
+# Code navigation: symbols (tree-sitter) and instant reaction to file changes (watchfiles). ripgrep and git are
+# external programs; language servers: scripts/setup_lsp.py.
+code = ["tree-sitter>=0.25,<0.27", "tree-sitter-java>=0.23,<0.24", "tree-sitter-kotlin>=1.1,<2", "watchfiles"]
+# The IDE: the window uses the system webview through pywebview (else Edge / Chrome in app mode); the terminal view
+# uses Textual. The editor bundle (nspace/ide/web/dist) is prebuilt: no Node.js needed.
+ide = ["pywebview", "textual>=0.80"]
+speech = ["numpy", "sounddevice", "soundfile", "faster-whisper", "omegaconf"]
+
+[project.scripts]
+nspace = "nspace.cli:main"
+
+[project.gui-scripts]
+nspace-ide = "nspace.ide.launch:gui_main"
+
+[tool.setuptools.packages.find]
+include = ["nspace*"]
+
+[tool.setuptools.package-data]
+"nspace" = ["agent_guide.md", "plugin_api.md"]
+"nspace.plugins" = ["*/ui.js", "*/*.js", "*/*.css", "*/*.java", "*/plugin.toml", "*/assets/*", "*/skills/*/*"]
+"nspace.web" = ["static/*"]
+"nspace.ide" = ["web/icon.png", "web/icon.ico", "web/*.html", "web/*.css", "web/*.js", "web/dist/*.js", "web/dist/chunks/*.js"]
+"nspace.speech" = ["it-lexicon.txt"]

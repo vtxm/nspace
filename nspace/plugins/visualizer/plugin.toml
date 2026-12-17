@@ -1,0 +1,4 @@
+name = "visualizer"
+title = "Visualization"
+description = "exec-visualizer: the scenario player in an IDE window, its steps mapped to code"
+version = "1.0.0"

@@ -1,0 +1,1043 @@
+"""The terminal view of the nspace IDE (Textual): the same core and the same keys as the window, drawn in a
+terminal (Windows Terminal, SSH). `nspace ide --tui [paths]`.
+
+Terminals do not deliver every key combination (Ctrl+Shift+letter usually arrives as Ctrl+letter, Ctrl+H as
+Backspace, Ctrl+Tab as Tab). Every action therefore also has a function-key fallback, the same as in vimconf:
+F1 actions, F2 find in files, F3 usages, F4 jump to source, F5 structure, F6/F7 differences, F8 select in the tree,
+F9/F10 previous/next method, F11 tree, F12 commit view, Alt+F2 hierarchy.
+"""
+from __future__ import annotations
+
+import asyncio
+import difflib
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from rich.text import Text
+from textual import events, on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import ContentSwitcher, Input, OptionList, Static, TextArea, Tree
+from textual.widgets.option_list import Option
+from textual.widgets.text_area import Selection
+
+from nspace.ide.core import IdeCore
+
+TS_LANG = {"java": "java", "python": "python", "javascript": "javascript", "typescript": "javascript", "json": "json",
+           "markdown": "markdown", "toml": "toml", "yaml": "yaml", "xml": "xml", "html": "html", "css": "css",
+           "sql": "sql", "shell": "bash", "rust": "rust", "go": "go", "kotlin": "kotlin"}
+STATUS_STYLE = {"untracked": "red", "added": "green", "modified": "#6c9ef8", "deleted": "grey50 strike", "conflict": "yellow"}
+
+# Kotlin: tree-sitter-kotlin ships no highlight query; these patterns are tried one by one and the ones the
+# installed grammar does not know are dropped (node names differ between grammar versions).
+KOTLIN_PATTERNS = [
+    '["fun" "val" "var" "class" "object" "interface" "if" "else" "when" "for" "while" "do" "return" "import" '
+    '"package" "try" "catch" "finally" "throw" "is" "as" "in" "by" "where" "typealias" "constructor" "init"] @keyword',
+    '(class_modifier) @keyword', '(member_modifier) @keyword', '(visibility_modifier) @keyword',
+    '(inheritance_modifier) @keyword', '(function_modifier) @keyword', '(modifiers (annotation) @attribute)',
+    '(annotation) @attribute', '(string_literal) @string', '(character_literal) @string',
+    '(line_comment) @comment', '(multiline_comment) @comment', '(block_comment) @comment',
+    '(integer_literal) @number', '(long_literal) @number', '(real_literal) @number', '(float_literal) @number',
+    '(hex_literal) @number', '(boolean_literal) @boolean', '"null" @constant.builtin', '"this" @variable.builtin',
+    '(type_identifier) @type', '(user_type (identifier) @type)',
+    '(function_declaration (simple_identifier) @function)', '(function_declaration (identifier) @function)',
+    '(call_expression (simple_identifier) @function.call)', '(call_expression (identifier) @function.call)',
+    '(class_declaration (type_identifier) @type)',
+]
+
+
+def _register_kotlin(ta: TextArea) -> bool:
+    try:
+        import tree_sitter_kotlin
+        from tree_sitter import Language, Query
+    except ImportError:
+        return False
+    lang = Language(tree_sitter_kotlin.language())
+    ok = []
+    for p in KOTLIN_PATTERNS:
+        try:
+            Query(lang, p)
+            ok.append(p)
+        except Exception:  # noqa: BLE001 - this grammar version names the node differently
+            pass
+    ta.register_language("kotlin", lang, "\n".join(ok))
+    return True
+
+
+@dataclass
+class TabView:
+    path: str
+    name: str
+    language: str
+    kind: str = "file"
+    widget: object = None
+    version: str | None = None
+    eol: str = "\n"
+    dirty: bool = False
+    hunks: list[int] = field(default_factory=list)
+    source: str | None = None
+
+
+# ------------------------------------------------------------------------------------------- screens
+class Picker(ModalScreen):
+    """A searchable list with an optional preview (quick open, find in files, structure...)."""
+    BINDINGS = [Binding("escape", "dismiss(None)", show=False), Binding("down", "move(1)", show=False, priority=True),
+                Binding("up", "move(-1)", show=False, priority=True), Binding("pagedown", "move(15)", show=False, priority=True),
+                Binding("pageup", "move(-15)", show=False, priority=True)]
+    DEFAULT_CSS = """
+    Picker { align: center top; background: $background 30%; }
+    Picker > Vertical { width: 90%; max-width: 140; height: auto; max-height: 85%; margin-top: 2; border: round $accent; background: $panel; }
+    Picker.wide > Vertical { height: 85%; }
+    Picker #title { padding: 0 1; color: $text; text-style: bold; }
+    Picker Input { margin: 0 1; }
+    Picker OptionList { height: auto; max-height: 20; border: none; }
+    Picker.wide OptionList { height: 40%; max-height: 40%; }
+    Picker #preview { height: 1fr; border-top: solid $panel-lighten-2; }
+    Picker #info { color: $text-muted; padding: 0 1; height: 1; }
+    """
+
+    def __init__(self, title, source, render, value="", preview=None, initial=0, allow_empty=False):
+        super().__init__(classes="wide" if preview else "")
+        self.title_, self.source, self.render_row, self.value = title, source, render, value
+        self.preview, self.initial, self.allow_empty = preview, initial, allow_empty
+        self.rows: list = []
+        self.gen = 0
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static(self.title_, id="title")
+            yield Input(value=self.value, placeholder="type to search")
+            yield OptionList()
+            if self.preview:
+                yield TextArea("", read_only=True, id="preview", show_line_numbers=True)
+            yield Static("", id="info")
+
+    def on_mount(self):
+        self.query_one(Input).focus()
+        if self.value or self.allow_empty:
+            self.reload()
+
+    @on(Input.Changed)
+    def changed(self):
+        self.reload()
+
+    @work(exclusive=True, group="picker")
+    async def reload(self):
+        self.gen += 1
+        my = self.gen
+        await asyncio.sleep(0.08)
+        q = self.query_one(Input).value
+        if not q and not self.allow_empty:
+            self.rows = []
+        else:
+            try:
+                res = await self.source(q)
+            except Exception as e:  # noqa: BLE001
+                self.query_one("#info", Static).update(str(e))
+                return
+            if my != self.gen:
+                return
+            info = ""
+            if isinstance(res, dict):
+                info, res = res.get("info", ""), res.get("rows", [])
+            self.rows = list(res)
+            self.query_one("#info", Static).update(info or f"{len(self.rows)}")
+        ol = self.query_one(OptionList)
+        ol.clear_options()
+        ol.add_options([Option(self.render_row(r, q)) for r in self.rows])
+        if self.rows:
+            ol.highlighted = min(self.initial, len(self.rows) - 1)
+            self.initial = 0
+            self.show_preview()
+
+    def action_move(self, d: int):
+        ol = self.query_one(OptionList)
+        if not self.rows:
+            return
+        ol.highlighted = max(0, min(len(self.rows) - 1, (ol.highlighted or 0) + d))
+        self.show_preview()
+
+    @on(OptionList.OptionHighlighted)
+    def highlighted(self):
+        self.show_preview()
+
+    @work(exclusive=True, group="preview")
+    async def show_preview(self):
+        if not self.preview:
+            return
+        ol = self.query_one(OptionList)
+        if ol.highlighted is None or ol.highlighted >= len(self.rows):
+            return
+        p = self.preview(self.rows[ol.highlighted])
+        if not p or not p.get("path"):
+            return
+        f = await self.app.core.read_file(p["path"])
+        ta = self.query_one("#preview", TextArea)
+        self.app.set_language(ta, f["language"])
+        ta.load_text(f.get("text", ""))
+        line = min(max(0, (p.get("line") or 1) - 1), max(0, ta.document.line_count - 1))
+        end = (p.get("end_col") or len(ta.document.get_line(line)) + 1) - 1
+        ta.selection = Selection((line, max(0, (p.get("col") or 1) - 1)), (line, end))
+        ta.scroll_cursor_visible(center=True)
+
+    @on(Input.Submitted)
+    @on(OptionList.OptionSelected)
+    def accept(self):
+        ol = self.query_one(OptionList)
+        if self.rows and ol.highlighted is not None:
+            self.dismiss(self.rows[ol.highlighted])
+
+
+class Prompt(ModalScreen):
+    BINDINGS = [Binding("escape", "dismiss(None)", show=False)]
+    DEFAULT_CSS = """
+    Prompt { align: center top; background: $background 30%; }
+    Prompt > Vertical { width: 70; height: auto; margin-top: 3; border: round $accent; background: $panel; padding: 0 1; }
+    """
+
+    def __init__(self, title, value=""):
+        super().__init__()
+        self.title_, self.value = title, value
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static(self.title_)
+            yield Input(value=self.value)
+
+    def on_mount(self):
+        self.query_one(Input).focus()
+
+    @on(Input.Submitted)
+    def done(self, ev):
+        self.dismiss(ev.value)
+
+
+# ------------------------------------------------------------------------------------------- the app
+class IdeTui(App):
+    TITLE = "nspace"
+    CSS = """
+    Screen { layout: vertical; }
+    #top { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
+    #main { height: 1fr; }
+    #left { width: 34; border-right: solid $panel-lighten-2; }
+    #left.hidden, #bottom.hidden { display: none; }
+    #left-title { height: 1; background: $panel; padding: 0 1; text-style: bold; }
+    #tree { height: 1fr; }
+    #center { width: 1fr; }
+    #tabs { height: 1; background: $panel; }
+    #editors { height: 1fr; }
+    #bottom { height: 14; border-top: solid $panel-lighten-2; }
+    #bottom-title { height: 1; background: $panel; padding: 0 1; text-style: bold; }
+    #bottom-tree { height: 1fr; }
+    #status { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
+    TextArea { border: none; padding: 0; }
+    .diff { padding: 0 1; }
+    #welcome { padding: 2 4; color: $text-muted; }
+    """
+    BINDINGS = [
+        Binding("ctrl+q", "quit", "Quit", priority=True),
+        Binding("f1,ctrl+shift+a", "find_action", "Actions", priority=True),
+        Binding("ctrl+n", "classes", "Class", priority=True),
+        Binding("ctrl+shift+n,alt+n", "files", "File", priority=True),
+        Binding("ctrl+alt+shift+n,alt+s", "symbols", "Symbol", priority=True, show=False),
+        Binding("ctrl+shift+f,f2", "find_text", "Find", priority=True),
+        Binding("ctrl+e", "recent", "Recent", priority=True),
+        Binding("ctrl+b", "definition", "Declaration", priority=True),
+        Binding("ctrl+alt+b", "implementation", show=False, priority=True),
+        Binding("ctrl+u", "super", show=False, priority=True),
+        Binding("ctrl+h,alt+f2", "hierarchy", show=False, priority=True),
+        Binding("ctrl+alt+h", "calls", show=False, priority=True),
+        Binding("alt+f7,f3", "usages", "Usages", priority=True),
+        Binding("ctrl+f12,f5", "structure", "Structure", priority=True),
+        Binding("alt+up,f9", "adjacent('previous')", show=False, priority=True),
+        Binding("alt+down,f10", "adjacent('next')", show=False, priority=True),
+        Binding("alt+left", "navigate(-1)", show=False, priority=True),
+        Binding("alt+right", "navigate(1)", show=False, priority=True),
+        Binding("ctrl+g", "goto_line", show=False, priority=True),
+        Binding("alt+f1,f8", "reveal", show=False, priority=True),
+        Binding("alt+1,f11", "toggle_tree('project')", show=False, priority=True),
+        Binding("ctrl+k,f12", "toggle_tree('commit')", show=False, priority=True),
+        Binding("ctrl+shift+h,alt+h", "git_history", "History", priority=True),
+        Binding("ctrl+s", "save", "Save", priority=True),
+        Binding("ctrl+f4", "close_tab", show=False, priority=True),
+        Binding("alt+shift+right,ctrl+pagedown", "cycle_tab(1)", show=False, priority=True),
+        Binding("alt+shift+left,ctrl+pageup", "cycle_tab(-1)", show=False, priority=True),
+        Binding("alt+shift+p", "projects", show=False, priority=True),
+        Binding("f7", "next_change", show=False, priority=True),
+        Binding("f6,shift+f7", "prev_change", show=False, priority=True),
+        Binding("f4", "diff_source", show=False, priority=True),
+        Binding("ctrl+alt+space,alt+t", "voice", "Talk", priority=True),
+        Binding("alt+shift+a", "voice_session", show=False, priority=True),
+        Binding("escape", "hide_bottom", show=False),
+        Binding("ctrl+d", "duplicate_line", show=False, priority=True),
+        Binding("ctrl+y", "delete_line", show=False, priority=True),
+    ]
+
+    def __init__(self, core: IdeCore, paths: list[str] | None = None, connect: bool = True):
+        super().__init__()
+        self.connect = connect
+        self.ready_at = None
+        self.core = core
+        self.paths = paths or []
+        self.tabs: dict[str, TabView] = {}
+        self.order: list[str] = []
+        self.active: str | None = None
+        self.project: str | None = None
+        self.left_mode = "project"
+        self.bottom_rows: list = []
+        self._kotlin = None
+        self.diags: dict[str, list] = {}
+        self._voice_timer = None
+
+    # ------------------------------------------------------------------ layout
+    def compose(self) -> ComposeResult:
+        yield Static("", id="top")
+        with Horizontal(id="main"):
+            with Vertical(id="left"):
+                yield Static("Project", id="left-title")
+                yield Tree("", id="tree")
+            with Vertical(id="center"):
+                yield Static("", id="tabs")
+                with ContentSwitcher(id="editors", initial="welcome"):
+                    yield Static("nspace — F1 actions · Ctrl+N class · Alt+N file · F2 find · Ctrl+E recent · Alt+H history", id="welcome")
+        with Vertical(id="bottom", classes="hidden"):
+            yield Static("", id="bottom-title")
+            yield Tree("", id="bottom-tree")
+        yield Static("", id="status")
+
+    async def on_mount(self):
+        self.theme = self.core.state.get("settings", {}).get("tui_theme", "textual-dark")
+        self.core.listen(self.on_core)
+        snap = self.core.restore()
+        if self.paths:
+            snap = await self.core.open_paths(self.paths)
+        self.project = snap["active_project"]
+        self.query_one("#tree", Tree).show_root = False
+        self.query_one("#bottom-tree", Tree).show_root = False
+        for t in snap["tabs"]:
+            self.ensure_tab(t["path"], t["language"])
+        self.render_top()
+        if snap.get("active_tab") in self.tabs:
+            await self.show_tab(snap["active_tab"])
+        self.render_tabs()
+        await self.render_left()
+        self.ready_at = asyncio.get_running_loop().time()
+        if self.connect:
+            self.core.connect_service()
+
+    # ------------------------------------------------------------------ core events
+    def on_core(self, ev: str, data):
+        if ev == "tab.open":
+            self.call_later(self._open_event, data)
+        elif ev == "tab.closed":
+            self.drop_tab(data["path"])
+        elif ev == "agent.command":
+            self.call_later(self._agent, data)
+        elif ev in ("service", "voice", "speech"):
+            self.render_status()
+        elif ev == "diagnostics":
+            self.diags[data["path"]] = data["items"]
+            if data["path"] == self.active:
+                self.render_status()
+        elif ev == "tree.changed":
+            self.call_later(self.render_left)
+
+    async def _open_event(self, ev):
+        info = next((t for t in ev["tabs"] if t["path"] == ev["path"]), {"language": "text"})
+        self.ensure_tab(ev["path"], info.get("language", "text"))
+        await self.show_tab(ev["path"], ev)
+
+    # ------------------------------------------------------------------ tabs
+    def ensure_tab(self, path, language="text", kind="file", name=None):
+        if path not in self.tabs:
+            self.tabs[path] = TabView(path, name or os.path.basename(path), language, kind)
+            self.order.append(path)
+        return self.tabs[path]
+
+    def set_language(self, ta: TextArea, lang: str):
+        name = TS_LANG.get(lang)
+        if name == "kotlin" and "kotlin" not in ta.available_languages:
+            if not _register_kotlin(ta):
+                name = None
+        try:
+            ta.language = name if name in ta.available_languages else None
+        except Exception:  # noqa: BLE001 - the grammar is not installed: plain text
+            ta.language = None
+
+    async def show_tab(self, path, reveal=None):
+        t = self.tabs.get(path)
+        if not t:
+            return
+        sw = self.query_one("#editors", ContentSwitcher)
+        if t.widget is None and t.kind == "file":
+            f = await self.core.read_file(path)
+            t.version, t.eol, t.language = f.get("version"), f.get("eol", "\n"), f["language"]
+            if f.get("binary") or f.get("too_large"):
+                t.widget = Static("binary file" if f.get("binary") else "too large", id=f"t{len(sw.children)}")
+            else:
+                ta = TextArea.code_editor(f.get("text", ""), id=f"t{len(sw.children)}", soft_wrap=False,
+                                          read_only=bool(f.get("readonly")), tab_behavior="indent")
+                self.set_language(ta, f["language"])
+                t.widget = ta
+            await sw.mount(t.widget)
+        sw.current = t.widget.id
+        self.active = path
+        p = self.core.project_for(path) if t.kind == "file" else None
+        if p and p.id != self.project:
+            self.project = p.id
+            self.render_top()
+            await self.render_left()
+        if isinstance(t.widget, TextArea):
+            if reveal and reveal.get("line"):
+                self.reveal(t.widget, reveal)
+            t.widget.focus()
+            if not reveal:
+                self.core.activate_tab(path)
+        elif t.widget is not None:
+            t.widget.focus()
+        self.render_tabs()
+        self.render_status()
+
+    def reveal(self, ta: TextArea, r: dict):
+        line = max(0, min(ta.document.line_count - 1, (r.get("line") or 1) - 1))
+        col = max(0, (r.get("col") or 1) - 1)
+        if r.get("end_line") and r.get("select"):
+            el = max(0, min(ta.document.line_count - 1, r["end_line"] - 1))
+            ec = (r.get("end_col") or len(ta.document.get_line(el)) + 1) - 1
+            ta.selection = Selection((line, col), (el, ec))
+        else:
+            ta.selection = Selection((line, col), (line, col))
+        ta.scroll_cursor_visible(center=True)
+
+    def render_tabs(self):
+        out = Text()
+        for p in self.order:
+            t = self.tabs[p]
+            proj = self.core.project_for(p)
+            if proj and self.project and proj.id != self.project:
+                continue                    # each project shows its own tabs
+            style = "reverse bold" if p == self.active else ""
+            out.append(f" {t.name}{' •' if t.dirty else ''}{' (diff)' if t.kind == 'diff' else ''} ", style=style)
+            out.append("│", style="dim")
+        self.query_one("#tabs", Static).update(out)
+
+    def drop_tab(self, path):
+        t = self.tabs.pop(path, None)
+        if t and t.widget is not None:
+            t.widget.remove()
+        if path in self.order:
+            self.order.remove(path)
+
+    def active_editor(self) -> TextArea | None:
+        t = self.tabs.get(self.active or "")
+        return t.widget if t and isinstance(t.widget, TextArea) else None
+
+    @on(TextArea.Changed)
+    def text_changed(self, ev):
+        for t in self.tabs.values():
+            if t.widget is ev.text_area and not t.dirty and t.kind == "file":
+                t.dirty = True
+                self.render_tabs()
+
+    @on(TextArea.SelectionChanged)
+    def selection_changed(self, ev):
+        self.render_status()
+        ta = ev.text_area
+        if self.active and ta is self.active_editor():
+            (r, c) = ta.cursor_location
+            sel = ta.selected_text
+            self.core.set_view_state({"file": self.active, "line": r + 1, "col": c + 1,
+                                      "selection": {"text": sel[:4000]} if sel else None,
+                                      "visible": [ta.scroll_offset.y + 1, ta.scroll_offset.y + ta.size.height]})
+
+    # ------------------------------------------------------------------ top, status
+    def render_top(self):
+        snap = self.core.snapshot()
+        out = Text()
+        for p in snap["projects"]:
+            out.append(f" {p['name']} ", style="reverse" if p["id"] == self.project else "")
+        self.query_one("#top", Static).update(out)
+
+    def render_status(self, msg: str = ""):
+        ta = self.active_editor()
+        pos = ""
+        if ta:
+            r, c = ta.cursor_location
+            pos = f"{r + 1}:{c + 1}"
+        svc = self.core.service.status()["state"] if self.core.service else "off"
+        t = self.tabs.get(self.active or "")
+        out = Text(f"{msg}  ")
+        v = self.core.voice_status()
+        if v["state"] == "recording":
+            s = int(v.get("seconds") or 0)
+            out.append(f" ● REC {s // 60}:{s % 60:02d} → {v['session'].get('name', '')} ", style="bold white on red")
+            out.append("  ")
+        elif v["state"] in ("sending", "transcribing"):
+            out.append("… recognizing  ", style="italic")
+        elif v.get("heard"):
+            out.append(f"🎤 “{v['heard'][:40]}”  ", style="dim")
+        d = self.diags.get(self.active or "") or []
+        e, w = sum(x["severity"] == "error" for x in d), sum(x["severity"] == "warning" for x in d)
+        if e or w:
+            out.append(f"⛔{e} ⚠{w}  ", style="yellow")
+        out.append(f"{'●' if svc == 'connected' else '○'} nspace   {t.language if t else ''}   {pos}")
+        self.query_one("#status", Static).update(out)
+
+    # ------------------------------------------------------------------ tree
+    async def render_left(self):
+        tree = self.query_one("#tree", Tree)
+        tree.clear()
+        if not self.project:
+            return
+        p = self.core.project(self.project)
+        if self.left_mode == "commit":
+            self.query_one("#left-title", Static).update(f"Commit — {p.name}  (space: stage)")
+            r = await self.core.commit_tree(self.project)
+            staged = set(r["staged"])
+
+            def add(node, items):
+                for it in items:
+                    label = Text(("☑ " if it["rel"] in staged else "☐ ") if not it["dir"] else "", style="dim")
+                    label.append(it["name"], style=STATUS_STYLE.get(it.get("status"), ""))
+                    if it["dir"]:
+                        n = node.add(label, data=it, expand=True)
+                        add(n, it.get("children", []))
+                    else:
+                        node.add_leaf(label, data=it)
+            add(tree.root, r["tree"])
+            tree.cursor_line = 0
+            return
+        self.query_one("#left-title", Static).update(p.name)
+        await self._fill(tree.root, "")
+        tree.cursor_line = 0
+        st = await self.core.tree_status(self.project)
+        self._paint(tree.root, st["status"])
+
+    async def _fill(self, node, rel):
+        node.remove_children()
+        for it in await self.core.list_dir(self.project, rel):
+            label = Text(it["name"])
+            if it["dir"]:
+                n = node.add(label, data=it, allow_expand=True)
+                n.add_leaf("…")                 # a placeholder: the folder is listed when it is opened
+            else:
+                node.add_leaf(label, data=it)
+
+    def _paint(self, node, status):
+        dirs = {}
+        for path, s in status.items():
+            parts = path.split("/")
+            for i in range(1, len(parts)):
+                dirs.setdefault("/".join(parts[:i]), s)
+        for ch in node.children:
+            if isinstance(ch.data, dict):
+                s = (dirs if ch.data["dir"] else status).get(ch.data["rel"])
+                ch.set_label(Text(ch.data["name"], style=STATUS_STYLE.get(s, "")))
+                self._paint(ch, status)
+
+    @on(Tree.NodeExpanded, "#tree")
+    async def expanded(self, ev):
+        d = ev.node.data
+        if self.left_mode == "project" and isinstance(d, dict) and d["dir"] and ev.node.children and ev.node.children[0].data is None:
+            await self._fill(ev.node, d["rel"])
+            p = self.core.project(self.project)
+            if p._status:
+                self._paint(ev.node, p._status[1])
+
+    @on(Tree.NodeSelected, "#tree")
+    async def tree_open(self, ev):
+        d = ev.node.data
+        if not isinstance(d, dict) or d["dir"]:
+            return
+        p = self.core.project(self.project)
+        if self.left_mode == "commit":
+            await self.open_diff(d["rel"])
+        else:
+            await self.core.open_tab(p.abs(d["rel"]))
+
+    async def on_key(self, ev: events.Key):
+        tree = self.query_one("#tree", Tree)
+        if self.focused is tree and tree.cursor_node is not None:
+            n = tree.cursor_node
+            if ev.key == "right" and n.allow_expand:
+                if not n.is_expanded:
+                    n.expand()
+                elif n.children:
+                    tree.move_cursor(n.children[0])
+                ev.stop()
+            elif ev.key == "left":
+                if n.allow_expand and n.is_expanded:
+                    n.collapse()
+                elif n.parent is not None and n.parent is not tree.root:
+                    tree.move_cursor(n.parent)
+                ev.stop()
+            elif ev.key == "space" and self.left_mode == "commit" and isinstance(n.data, dict) and not n.data["dir"]:
+                r = await self.core.commit_tree(self.project)
+                await self.core.git_stage(self.project, [n.data["rel"]], n.data["rel"] not in r["staged"])
+                await self.render_left()
+                ev.stop()
+            elif ev.key == "c" and self.left_mode == "commit":
+                self.push_screen(Prompt("Commit message"), self._commit)
+                ev.stop()
+            elif ev.key == "tab":
+                ed = self.active_editor()
+                if ed:
+                    ed.focus()
+                ev.stop()
+
+    async def _commit(self, msg):
+        if not msg:
+            return
+        try:
+            await self.core.git_commit(self.project, msg)
+            self.notify("Committed")
+        except Exception as e:  # noqa: BLE001
+            self.notify(str(e), severity="error")
+        await self.render_left()
+
+    def action_toggle_tree(self, mode):
+        left = self.query_one("#left")
+        tree = self.query_one("#tree", Tree)
+        if self.left_mode == mode and "hidden" not in left.classes and self.focused is tree:
+            left.add_class("hidden")
+            ed = self.active_editor()
+            if ed:
+                ed.focus()
+            return
+        left.remove_class("hidden")
+        self.left_mode = mode
+        self.call_later(self._show_tree)
+
+    async def _show_tree(self):
+        await self.render_left()
+        self.query_one("#tree", Tree).focus()
+
+    async def action_reveal(self):
+        if not self.active or not self.project:
+            return
+        p = self.core.project(self.project)
+        rel = p.rel(self.active)
+        self.left_mode = "project"
+        self.query_one("#left").remove_class("hidden")
+        await self.render_left()
+        tree = self.query_one("#tree", Tree)
+        node = tree.root
+        for i, part in enumerate(rel.split("/")):
+            nxt = next((c for c in node.children if isinstance(c.data, dict) and c.data["name"] == part), None)
+            if nxt is None:
+                break
+            node = nxt
+            if node.data["dir"]:
+                await self._fill(node, node.data["rel"])
+                node.expand()
+        tree.move_cursor(node)
+        tree.focus()
+
+    # ------------------------------------------------------------------ pickers
+    def _here(self):
+        ta = self.active_editor()
+        if not ta:
+            return None
+        r, c = ta.cursor_location
+        return {"file": self.active, "line": r + 1, "col": c + 1}
+
+    def _goto(self, row):
+        if row and (row.get("abs_path") or row.get("path")):
+            self.call_later(self.core.open_tab, row.get("abs_path") or row["path"], row.get("line"), row.get("col"))
+
+    def _pick(self, title, source, render, accept, **kw):
+        self.push_screen(Picker(title, source, render, **kw), lambda r: r is not None and accept(r))
+
+    def action_classes(self, kind="classes", title="Class"):
+        async def src(q):
+            r = await self.core.code({"kind": kind, "query": q, "project": self.project, "limit": 200})
+            return {"rows": r.get("rows", []), "info": f"{len(r.get('rows', []))} · {r.get('source', '')}"}
+
+        def render(r, q):
+            if r.get("name"):
+                return Text.assemble((r["name"], "bold"), ("  " + (r.get("container") or "") + "  " + r["path"], "dim"))
+            return Text.assemble((os.path.basename(r["path"]), "bold"), ("  " + r["path"], "dim"))
+        self._pick(title, src, render, self._goto, preview=lambda r: {"path": r.get("abs_path"), "line": r.get("line"), "col": r.get("col")})
+
+    def action_files(self):
+        self.action_classes("files", "File")
+
+    def action_symbols(self):
+        self.action_classes("symbols", "Symbol")
+
+    def action_find_text(self):
+        async def src(q):
+            r = await self.core.code({"kind": "text", "query": q, "project": self.project, "limit": 1000})
+            return {"rows": r.get("rows", []), "info": f"{len(r.get('rows', []))}{'+' if r.get('limited') else ''} · {r.get('source', '')}"}
+        ta = self.active_editor()
+        sel = ta.selected_text if ta else ""
+        self._pick("Find in Files", src, lambda r, q: Text.assemble((r.get("text", ""), ""), (f"  {os.path.basename(r['path'])}:{r['line']}", "dim")),
+                   lambda r: self.call_later(self.core.open_tab, r["abs_path"], r["line"], r["col"], end_line=r["line"],
+                                             end_col=r.get("end_col"), select=True),
+                   value=sel if sel and "\n" not in sel else "",
+                   preview=lambda r: {"path": r.get("abs_path"), "line": r.get("line"), "col": r.get("col"), "end_col": r.get("end_col")})
+
+    def action_recent(self):
+        async def src(q):
+            return [r for r in self.core.recent() if not q or q.lower() in r["rel"].lower()]
+        self._pick("Recent Files", src, lambda r, q: Text.assemble((r["name"], "bold"), (f"  {r['project'] or ''} {r['rel']}", "dim")),
+                   lambda r: self.call_later(self.core.open_tab, r["path"]), allow_empty=True, initial=1)
+
+    def action_find_action(self):
+        acts = [(b.description or b.action, b.key, b.action) for b in self.BINDINGS if b.action not in ("quit",)]
+        acts += [(f"Theme: {t}", "", f"theme('{t}')") for t in ("textual-dark", "nord", "gruvbox", "monokai", "dracula", "tokyo-night", "textual-light")]
+
+        async def src(q):
+            return [a for a in acts if not q or q.lower() in f"{a[0]} {a[2]}".lower()]
+        self._pick("Actions", src, lambda a, q: Text.assemble((a[0] if a[0] != a[2] else a[2].replace("_", " "), "bold"), (f"  {a[1]}", "dim")),
+                   lambda a: self.call_later(self.run_action, a[2]), allow_empty=True)
+
+    def action_theme(self, name):
+        self.theme = name
+        self.core.state["settings"]["tui_theme"] = name
+        self.core.save_soon()
+
+    def action_projects(self):
+        snap = self.core.snapshot()
+
+        async def src(q):
+            return [p for p in snap["projects"] if not q or q.lower() in p["root"].lower()]
+        self._pick("Projects", src, lambda p, q: Text.assemble((p["name"], "bold"), (f"  {p['root']}", "dim")),
+                   lambda p: self.call_later(self._switch_project, p["id"]), allow_empty=True)
+
+    async def _switch_project(self, pid):
+        snap = self.core.set_active_project(pid)
+        self.project = pid
+        self.render_top()
+        await self.render_left()
+        if snap.get("active_tab") in self.tabs:
+            await self.show_tab(snap["active_tab"])
+        self.render_tabs()
+
+    # ------------------------------------------------------------------ navigation
+    async def _code(self, kind):
+        h = self._here()
+        if not h:
+            return None, []
+        self.render_status(f"{kind}…")
+        r = await self.core.code({"kind": kind, **h, "project": self.project})
+        self.render_status(f"{kind}: {len(r.get('rows', []))} · {r.get('source', '')}")
+        if r.get("error") and not r.get("rows"):
+            self.notify(r["error"], severity="warning")
+        return r, [x for x in r.get("rows", []) if x.get("abs_path") or x.get("path")]
+
+    async def action_definition(self, kind="definition"):
+        r, rows = await self._code(kind)
+        if not rows:
+            return self.notify(f"No {kind}")
+        if len(rows) == 1:
+            return self._goto(rows[0])
+        self._choose(f"{kind} of {r.get('query', '')}", rows)
+
+    def _choose(self, title, rows):
+        async def src(q):
+            return [x for x in rows if not q or q.lower() in f"{x.get('name', '')} {x.get('path', '')}".lower()]
+        arrow = {"Parents": "↑ ", "Children": "↓ ", "Incoming": "← ", "Outgoing": "→ "}
+        self._pick(title, src, lambda x, q: Text.assemble((arrow.get(x.get("direction"), "") + (x.get("name") or x.get("text") or ""), "bold"),
+                                                          (f"  {x.get('path')}:{x.get('line')}", "dim")),
+                   self._goto, allow_empty=True, preview=lambda x: {"path": x.get("abs_path"), "line": x.get("line"), "col": x.get("col")})
+
+    async def action_implementation(self):
+        await self.action_definition("implementation")
+
+    async def action_super(self):
+        r, rows = await self._code("parent")
+        if len(rows) == 1:
+            return self._goto(rows[0])
+        if rows:
+            self._choose("Super", rows)
+
+    async def action_hierarchy(self, kind="hierarchy"):
+        r, rows = await self._code(kind)
+        if rows:
+            self._choose(f"{kind} of {r.get('query', '')}", rows)
+        else:
+            self.notify(f"No {kind}")
+
+    async def action_calls(self):
+        await self.action_hierarchy("calls")
+
+    async def action_structure(self):
+        r, rows = await self._code("structure")
+        h = self._here()
+        near = max([i for i, x in enumerate(rows) if x["line"] <= h["line"]] or [0])
+
+        async def src(q):
+            return [x for x in rows if not q or q.lower() in x["name"].lower()]
+        icon = {"type": "C ", "method": "m ", "field": "f ", "heading": "# "}
+        self._pick("Structure", src, lambda x, q: Text.assemble(("  " * x.get("depth", 0) + icon.get(x.get("kind"), "· "), "dim"),
+                                                                (x["name"], "bold"), (f"  {x['line']}", "dim")),
+                   lambda x: self.call_later(self.core.open_tab, self.active, x["line"], x.get("col")), allow_empty=True, initial=near)
+
+    async def action_adjacent(self, kind):
+        r, rows = await self._code(kind)
+        ta = self.active_editor()
+        if rows and ta:
+            self.reveal(ta, {"line": rows[0]["line"], "col": rows[0].get("col")})
+
+    async def action_navigate(self, d):
+        await self.core.navigate(d)
+
+    def action_goto_line(self):
+        ta = self.active_editor()
+        if not ta:
+            return
+        r, c = ta.cursor_location
+
+        def done(v):
+            try:
+                parts = (v or "").split(":")
+                self.call_later(self.core.open_tab, self.active, int(parts[0]), int(parts[1]) if len(parts) > 1 else 1)
+            except ValueError:
+                pass
+        self.push_screen(Prompt("Go to line[:column]", f"{r + 1}:{c + 1}"), done)
+
+    async def action_usages(self):
+        r, rows = await self._code("usages")
+        groups = r.get("groups") if r else None
+        bt = self.query_one("#bottom-tree", Tree)
+        bt.clear()
+        total = 0
+        for g in groups or []:
+            gn = bt.root.add(Text.assemble((g["category"], "bold"), (f"  {g['count']}", "dim")), expand=True)
+            total += g["count"]
+            for f in g["files"]:
+                fn = gn.add(Text.assemble((os.path.basename(f["path"]), ""), (f"  {f['path']}", "dim")), expand=True)
+                for c in f["containers"]:
+                    cn = fn.add(Text(c["container"], style="italic"), expand=True) if c["container"] else fn
+                    for row in c["rows"]:
+                        cn.add_leaf(Text.assemble((f"{row['line']:>5}  ", "dim"), (row.get("text", ""), "")), data=row)
+        self.query_one("#bottom-title", Static).update(f"Usages of {r.get('query', '') if r else ''} — {total} · {r.get('source', '') if r else ''}")
+        self.query_one("#bottom").remove_class("hidden")
+        bt.focus()
+
+    @on(Tree.NodeSelected, "#bottom-tree")
+    def bottom_open(self, ev):
+        if isinstance(ev.node.data, dict):
+            self._goto(ev.node.data)
+
+    # ------------------------------------------------------------------ voice: press to talk, press again to send
+    async def action_voice(self):
+        ctx = None
+        h = self._here()
+        if h:
+            ta = self.active_editor()
+            ctx = {**h, "selection": {"text": ta.selected_text} if ta.selected_text else None}
+        try:
+            v = await self.core.voice_toggle(ctx)
+        except Exception as e:  # noqa: BLE001
+            self.render_status(str(e))
+            if "no agent session" in str(e):
+                await self.action_voice_session()
+            return
+        if v["state"] == "recording" and not self._voice_timer:
+            self._voice_timer = self.set_interval(0.5, self._voice_tick)
+
+    def _voice_tick(self):
+        self.render_status()
+        if self.core.voice.get("state") != "recording" and self._voice_timer:
+            self._voice_timer.stop()
+            self._voice_timer = None
+
+    async def action_voice_session(self):
+        try:
+            rows = await self.core.agent_sessions()
+        except Exception as e:  # noqa: BLE001
+            self.render_status(str(e))
+            return
+
+        async def src(q):
+            return [r for r in rows if not q or q.lower() in f"{r.get('name') or ''} {r['id']} {r.get('cwd') or ''}".lower()]
+        self._pick("Agent session for voice", src,
+                   lambda r, q: Text.assemble((r.get("name") or r["id"][:8], "bold"),
+                                              (f"  {r.get('cwd') or ''}{' · this project' if r['in_project'] else ''}", "dim")),
+                   lambda r: (self.core.set_agent_session(r["id"]), self.render_status(f"voice → {r.get('name') or r['id'][:8]}")),
+                   allow_empty=True)
+
+    def action_hide_bottom(self):
+        if self.core.voice.get("state") == "recording":
+            self.call_later(self.core.voice_cancel)
+            self.render_status("recording cancelled")
+            return
+        self.query_one("#bottom").add_class("hidden")
+        ed = self.active_editor()
+        if ed:
+            ed.focus()
+
+    # ------------------------------------------------------------------ git history and diffs
+    def action_git_history(self):
+        if not self.project:
+            return
+
+        async def src(q):
+            rows = await self.core.git_log(self.project, q, limit=300)
+            return {"rows": rows, "info": f"{len(rows)} commits"}
+
+        def chosen(c):
+            async def files(q):
+                fs = await self.core.git_commit_files(self.project, c["hash"])
+                return [f for f in fs if not q or q.lower() in f["rel"].lower()]
+            self._pick(f"{c['short']} {c['subject']}", files, lambda f, q: Text(f["rel"], style=STATUS_STYLE.get(f["status"], "")),
+                       lambda f: self.call_later(self.open_diff, f["rel"], c["hash"]), allow_empty=True)
+        import datetime as dt
+        self._pick("Git History (message, author, e-mail, hash)", src,
+                   lambda c, q: Text.assemble((c["subject"], "bold"), (f"  {c['author']}  {dt.datetime.fromtimestamp(c['time']):%y-%m-%d %H:%M}  {c['short']}", "dim")),
+                   chosen, allow_empty=True)
+
+    async def open_diff(self, rel, commit=None):
+        key = f"diff:{commit or 'work'}:{rel}"
+        d = await self.core.git_diff(self.project, rel, commit)
+        t = self.ensure_tab(key, d["language"], "diff", os.path.basename(rel))
+        t.source = d.get("path")
+        if t.widget is None:
+            text, hunks = render_diff(d["left"], d["right"], d["left_title"], d["right_title"])
+            t.hunks = hunks
+            sw = self.query_one("#editors", ContentSwitcher)
+            t.widget = VerticalScroll(Static(text, classes="diff"), id=f"t{len(sw.children)}")
+            await sw.mount(t.widget)
+        await self.show_tab(key)
+        self.action_next_change()
+
+    def _diff_tab(self):
+        t = self.tabs.get(self.active or "")
+        return t if t and t.kind == "diff" else None
+
+    def action_next_change(self, d=1):
+        t = self._diff_tab()
+        if not t or not t.hunks:
+            return
+        y = t.widget.scroll_offset.y
+        nxt = [h for h in t.hunks if (h > y + 1 if d > 0 else h < y - 1)]
+        if nxt:
+            t.widget.scroll_to(y=max(0, (nxt[0] if d > 0 else nxt[-1]) - 3), animate=False)
+
+    def action_prev_change(self):
+        self.action_next_change(-1)
+
+    async def action_diff_source(self):
+        t = self._diff_tab()
+        if t and t.source:
+            await self.core.open_tab(t.source)
+
+    # ------------------------------------------------------------------ editing
+    async def action_save(self):
+        t = self.tabs.get(self.active or "")
+        if not t or not isinstance(t.widget, TextArea) or not t.dirty:
+            return
+        r = await self.core.save_file(t.path, t.widget.text, t.version, t.eol)
+        if r.get("conflict"):
+            self.notify("Changed on disk by another program: Ctrl+S again to overwrite", severity="warning")
+            t.version = r["version"]
+            return
+        t.version, t.dirty = r["version"], False
+        self.render_tabs()
+        self.render_status("saved")
+
+    async def action_close_tab(self):
+        if not self.active:
+            return
+        path = self.active
+        if self.tabs[path].kind == "file":
+            self.core.close_tab(path)
+        i = self.order.index(path)
+        self.drop_tab(path)
+        self.active = None
+        if self.order:
+            await self.show_tab(self.order[min(i, len(self.order) - 1)])
+        else:
+            self.query_one("#editors", ContentSwitcher).current = "welcome"
+            self.render_tabs()
+
+    async def action_cycle_tab(self, d):
+        vis = [p for p in self.order if not self.core.project_for(p) or self.core.project_for(p).id == self.project or self.tabs[p].kind != "file"]
+        if vis:
+            i = vis.index(self.active) if self.active in vis else 0
+            await self.show_tab(vis[(i + d) % len(vis)])
+
+    def action_duplicate_line(self):
+        ta = self.active_editor()
+        if ta and not ta.read_only:
+            r, c = ta.cursor_location
+            line = ta.document.get_line(r)
+            ta.insert("\n" + line, (r, len(line)))
+            ta.move_cursor((r + 1, c))
+
+    def action_delete_line(self):
+        ta = self.active_editor()
+        if ta and not ta.read_only:
+            r, _ = ta.cursor_location
+            end = (r + 1, 0) if r + 1 < ta.document.line_count else (r, len(ta.document.get_line(r)))
+            ta.delete((r, 0), end)
+
+    # ------------------------------------------------------------------ the agent drives the editor
+    async def _agent(self, d):
+        result = None
+        a = d.get("args") or {}
+        if d["command"] == "editor.show":
+            t = self.tabs.get(a.get("file") or "")
+            if t:
+                await self.show_tab(t.path)
+                ta = self.active_editor()
+                if ta:
+                    self.reveal(ta, {**a, "select": True if a.get("highlight") or a.get("select") else False,
+                                     "end_line": a.get("end_line") or a.get("line")})
+                if a.get("message"):
+                    self.notify(a["message"], title="agent", timeout=8)
+                result = {"file": t.path, "line": a.get("line")}
+        elif d["command"] == "editor.clear":
+            result = {"cleared": True}
+        self.core.view_result(d["id"], result)
+
+    async def action_quit(self):
+        dirty = [t.name for t in self.tabs.values() if t.dirty]
+        if dirty and not getattr(self, "_quit_confirmed", False):
+            self._quit_confirmed = True
+            self.notify(f"Unsaved: {', '.join(dirty)}. Ctrl+Q again to quit without saving", severity="warning")
+            return
+        await self.core.close()
+        self.exit()
+
+
+def render_diff(left: str, right: str, lt: str, rt: str) -> tuple[Text, list[int]]:
+    """A unified diff with IDEA-like colors: added green, removed grey, changed lines blue. Returns the text and
+    the line numbers where changes start (F7 / F6 jump between them)."""
+    a, b = left.split("\n"), right.split("\n")
+    out = Text()
+    out.append(f"--- {lt}\n+++ {rt}\n", style="dim")
+    hunks, row = [], 2
+    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            lines = list(range(i1, i2))
+            keep = lines if len(lines) <= 8 else lines[:3] + [None] + lines[-3:]
+            for k in keep:
+                if k is None:
+                    out.append(f"{'':>5} {'':>5}   ⋯ {len(lines) - 6} unchanged lines\n", style="dim")
+                else:
+                    out.append(f"{k + 1:>5} {j1 + (k - i1) + 1:>5}   {a[k]}\n")
+                row += 1
+            continue
+        hunks.append(row)
+        if tag in ("replace", "delete"):
+            for k in range(i1, i2):
+                out.append(f"{k + 1:>5} {'':>5} - {a[k]}\n", style="on grey23" if tag == "delete" else "grey70 on #2a3550")
+                row += 1
+        if tag in ("replace", "insert"):
+            for k in range(j1, j2):
+                out.append(f"{'':>5} {k + 1:>5} + {b[k]}\n", style="on #1f3a22" if tag == "insert" else "on #263c66")
+                row += 1
+    return out, hunks
+
+
+def run(paths: list[str]) -> int:
+    core = IdeCore()
+    IdeTui(core, paths).run()
+    return 0

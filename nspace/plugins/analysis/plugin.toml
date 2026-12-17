@@ -1,0 +1,4 @@
+name = "analysis"
+title = "Execution Graphs"
+description = "execution graphs: calls, async tasks, future continuations, messages; anchored in the code; semantics rules per project"
+version = "0.1.0"

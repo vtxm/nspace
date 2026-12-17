@@ -1,0 +1,4 @@
+name = "analysis_java"
+title = "Java Execution Facts"
+description = "Java for execution graphs: WALA facts from compiled classes, java.util.concurrent semantics"
+version = "0.1.0"
