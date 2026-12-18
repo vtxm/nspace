@@ -608,8 +608,11 @@ def make_app(service) -> web.Application:
         streams.add(asyncio.current_task())
         await s.bus.emit("agent.listen.started", {"id": sid}, source="agent", session_id=sid, persist=False)
 
-        async def flush():
-            for m in await s.sessions.take(sid, via, app_id=app_id):
+        once = req.query.get("once") == "1"      # `nspace listen --once`: the messages there are, then the end
+
+        async def flush() -> int:
+            got = await s.sessions.take(sid, via, app_id=app_id)
+            for m in got:
                 if fmt == "channel":
                     line = json.dumps({"id": m["id"], "content": format_inbox([m]), "kind": m["kind"],
                                        "source": (m.get("meta") or {}).get("source") or ""}, ensure_ascii=False)
@@ -617,12 +620,15 @@ def make_app(service) -> web.Application:
                     line = format_inbox([m]).replace("\n", "\\n") if fmt == "text" else \
                     json.dumps({"id": m["id"], "kind": m["kind"], "text": m["text"], "meta": m.get("meta")}, ensure_ascii=False)
                 await resp.write((line + "\n").encode())
+            return len(got)
         try:
-            await flush()
+            if await flush() and once:
+                return resp
             while True:
                 try:
                     await asyncio.wait_for(listener.queue.get(), timeout=25)
-                    await flush()
+                    if await flush() and once:
+                        return resp
                 except asyncio.TimeoutError:
                     await resp.write(b"\n")       # keep-alive (an empty line)
         except (ConnectionResetError, asyncio.CancelledError):

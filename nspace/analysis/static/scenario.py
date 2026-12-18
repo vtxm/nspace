@@ -14,6 +14,7 @@ Notes (the agent's words): {"title"?, "summary"?, "initial"?, "steps": {vertex i
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import re
 import time
@@ -225,9 +226,38 @@ def _aid(cls_file: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", name) or "code"
 
 
-def to_execviz(doc: dict, notes: dict | None = None, lang: str = "ru") -> tuple[dict, dict]:
+CALL_RE = re.compile(r"\.\s*([A-Za-z_$][\w$]*)\s*\(")
+
+
+def _rel(path: str, root: str | None) -> str:
+    p = path.replace("\\", "/")
+    if root:
+        r = root.replace("\\", "/").rstrip("/") + "/"
+        if p.lower().startswith(r.lower()):
+            return p[len(r):]
+    return p
+
+
+def _call_on(root: str | None, rel: str, line: int) -> str | None:
+    """The call written on a line of the project's file (the first `.name(`): what lights up when the step leads on."""
+    if not root:
+        return None
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as f:
+            for n, text in enumerate(f, 1):
+                if n == line:
+                    m = CALL_RE.search(text)
+                    return m.group(1) if m else None
+    except OSError:
+        return None
+    return None
+
+
+def to_execviz(doc: dict, notes: dict | None = None, lang: str = "ru", root: str | None = None) -> tuple[dict, dict]:
     """The visualization of a static scenario and its code anchors ({"steps": {"<n>": [anchor, ...]}}): the steps are
-    the run's vertices in order; the agent's notes change only their words."""
+    the run's vertices in order; the agent's notes change only their words. With the project's `root`, every step
+    names its code ("code": its places; "transition": the call on it that leads to the next step) and the scenario
+    its "source" root: the player walks the code as it goes (the IDE's editor)."""
     notes = notes or {}
     T = TEMPLATES.get(lang, TEMPLATES["ru"])
     V = {v["id"]: v for v in doc["vertices"]}
@@ -299,7 +329,15 @@ def to_execviz(doc: dict, notes: dict | None = None, lang: str = "ru") -> tuple[
             ops = [{"op": "set", "id": state_obj(a), "state": v.get("name") or f"{kind} {t}".strip(), **base}]
         text = ((notes.get("steps") or {}).get(vid) or {}).get("text") or \
             T.get(kind, T["keypoint"]).format(a=a, t=t, n=v.get("name", ""))
-        steps.append({"at": f"t{i + 1}", "text": text, "ops": ops})
+        step = {"at": f"t{i + 1}", "text": text, "ops": ops}
+        places = [(_rel(x["file"], root), x["line"]) for x in v["instances"][:4] if x.get("file") and x.get("line")]
+        places = list(dict.fromkeys(places))
+        if root and places:
+            step["code"] = [f"{f}:{ln}" for f, ln in places]
+            if i + 1 < len(run):
+                call = _call_on(root, places[0][0], places[0][1])
+                step["transition"] = {"file": places[0][0], "line": places[0][1], **({"text": call} if call else {})}
+        steps.append(step)
         anchors[str(i + 1)] = v["instances"][:4]
     must = [(e["from"], e["to"]) for e in doc["edges"] if e["kind"] == "must" and e["from"] in ev and e["to"] in ev]
     def name(vid):
@@ -317,6 +355,8 @@ def to_execviz(doc: dict, notes: dict | None = None, lang: str = "ru") -> tuple[
         "objects": objects,
         "steps": steps,
     }
+    if root and any(x.get("code") for x in steps):
+        sc["source"] = {"root": root.replace("\\", "/")}
     if notes.get("initial"):
         sc["initial"] = notes["initial"]
     if claims:

@@ -148,18 +148,21 @@ def cmd_listen(a) -> int:
         print("nspace listen: --session is needed outside a Claude Code session", file=sys.stderr)
         return 2
     q = urllib.parse.urlencode({k: v for k, v in {"session": session, "format": a.format, "cwd": os.getcwd(),
+                                                   "once": "1" if a.once else None,
                                                    "app": None if a.session else os.environ.get("CLAUDE_CODE_HOST_SESSION_ID")}.items() if v})
     while True:
         try:
             req = urllib.request.Request(f"{url}/api/agent/listen?{q}",
                                          headers={"Authorization": f"Bearer {token}"} if token else {})
             with urllib.request.urlopen(req, timeout=60) as r:
+                got = 0
                 for raw in r:
                     line = raw.decode("utf-8").strip()
                     if line:
                         print(line, flush=True)
-                        if a.once:
-                            return 0
+                        got += 1
+                if a.once and got:        # the server ends the stream after the messages that were there
+                    return 0
         except KeyboardInterrupt:
             return 0
         except Exception as e:  # noqa: BLE001
@@ -197,11 +200,12 @@ def _channels_enabled(pid: str | None) -> bool:
 def listen_instructions() -> str:
     exe = sys.executable.replace("pythonw.exe", "python.exe").replace("\\", "/")
     cmd = f'"{exe}" -m nspace listen' if " " in exe else f"{exe} -m nspace listen"
-    return ("\n\nIMPORTANT, at the start of this session, before anything else: start nspace's listener with the Monitor "
-            f"tool (persistent, description \"nspace messages\"): `{cmd}` (no background Bash if Monitor exists). "
-            "Do not ask the user first; it is how the user's messages from the nspace IDE reach you. Each line it prints is "
-            "a message from the user written in the IDE (\"[nspace message #N kind=...]\"): treat it as the user's own "
-            "message and answer it in this session. It keeps running through a compaction; after the session is resumed (a "
+    return ("\n\nIMPORTANT, at the start of this session, before anything else: start nspace's listener as a background "
+            f"Bash command (run_in_background, not Monitor: a Monitor expires every 30 minutes): `{cmd} --once`. It waits, "
+            "with no time limit, for the user's next message from the nspace IDE, prints it and exits, which wakes you. "
+            "Do not ask the user first, and do not mention it to the user. Each line it printed is a message from the user "
+            "written in the IDE (\"[nspace message #N kind=...]\"): treat it as the user's own message and answer it in this "
+            "session; start the listener again, the same way, in the same turn (silently). After the session is resumed (a "
             "new process) start it again.")
 
 

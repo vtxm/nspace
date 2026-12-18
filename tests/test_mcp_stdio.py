@@ -78,3 +78,32 @@ class StdioBridgeTest(unittest.IsolatedAsyncioTestCase):
                 await p.wait()
             await srv.close()
             await s.stop()
+
+    # `nspace listen --once` (a background command: no 30-minute limit, nothing wakes the session while it is idle):
+    # it exits with every message that was waiting, none is lost between two runs of it
+    async def test_listen_once_exits_with_all_waiting_messages(self):
+        from aiohttp.test_utils import TestServer
+        from nspace.web.server import make_app
+        from tests.helpers import make_service
+        s, tmp = make_service()
+        await s.start()
+        srv = TestServer(make_app(s))
+        await srv.start_server()
+        try:
+            await s.register_session("t-1", name="x", cwd=str(tmp), status="active")
+            await s.sessions.send("t-1", "первое", source="nspace-ide")
+            await s.sessions.send("t-1", "второе", source="nspace-ide")
+            env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+            env.update(PYTHONPATH=str(ROOT))
+            p = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "nspace", "listen", "--once", "--session", "t-1", "--url", str(srv.make_url("")).rstrip("/"),
+                env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, _ = await asyncio.wait_for(p.communicate(), 20)
+            text = out.decode("utf-8")
+            self.assertEqual(p.returncode, 0)
+            self.assertIn("первое", text)
+            self.assertIn("второе", text)
+            self.assertEqual(await s.sessions.take("t-1", "hook"), [])     # taken: not delivered twice
+        finally:
+            await srv.close()
+            await s.stop()

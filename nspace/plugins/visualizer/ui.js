@@ -42,7 +42,7 @@ export function activate(ide) {
     const at = m.step ? ` (step ${m.step}${m.stepText ? `: ${m.stepText}` : ''})` : '';
     if (m.kind === 'message') return `${m.response ? 'response' : 'message'} ${m.label || m.id} from ${m.fromName} to ${m.toName}${at}`;
     if (m.kind === 'link') return `link ${m.linkType}${m.label ? ` ${m.label}` : ''} from ${m.fromName} to ${m.toName}${at}`;
-    return `${m.kind} ${m.name || m.id}${m.entityType ? ` (${m.entityType})` : ''}${m.state ? `, state ${m.state}` : ''}${at}`;
+    return `${m.frame ? 'the space inside the frame of ' : ''}${m.kind} ${m.name || m.id}${m.entityType ? ` (${m.entityType})` : ''}${m.state ? `, state ${m.state}` : ''}${at}`;
   };
   const onMessage = async (e) => {
     const m = e.data;
@@ -52,10 +52,13 @@ export function activate(ide) {
     // a click on the scene while the user speaks: what it hit goes to the agent with their words
     if (m.type === 'execviz.pick') ide.agent.point?.({ clicked: describePick(m), extra: { 'visualizer scene': `scenario ${m.scenario}, ${m.view} view, ${m.kind} id ${m.id}${m.version ? `, run ${m.version}` : ''}` } });
     if (m.type === 'execviz.load' && playWhenLoaded && m.scenario === playWhenLoaded) { playWhenLoaded = null; send({ type: 'execviz.play' }); }
-    if (m.type === 'execviz.code' && m.focus) chain = chain.then(() => showCode(m)).catch((err) => console.warn('visualizer: code', err));
-    // a scenario from static analysis: each step's places in the project's files (anchors/<ID>.json)
+    // a diff's code: its diff tabs; any other scenario tied to code: the project's files in editor tabs
+    if (m.type === 'execviz.code' && m.diff === false) { codeSeen.add(m.scenario); walkFiles(m); }
+    else if (m.type === 'execviz.code' && m.focus) chain = chain.then(() => showCode(m)).catch((err) => console.warn('visualizer: code', err));
+    // an older static scenario (no code on its steps): each step's places from anchors/<ID>.json
     if (m.type === 'execviz.step' && m.scenario && !m.intro && m.step) {
-      chain = chain.then(() => showAnchors(m.scenario, m.step)).catch((err) => console.warn('visualizer: anchors', err));
+      chain = chain.then(() => new Promise((r) => setTimeout(r, 30)))
+        .then(() => (codeSeen.has(m.scenario) ? null : showAnchors(m.scenario, m.step))).catch((err) => console.warn('visualizer: anchors', err));
     }
   };
 
@@ -96,6 +99,48 @@ export function activate(ide) {
       message: `${first.method}${first.context ? ` (${first.context})` : ''}` });
     for (const x of at.slice(1)) if (full(x.file) === path) ide.editor.highlight('viz-static', { path, line: x.line }, x.method, 'focus');
   }
+  // ---- the code of any scenario tied to code, in the project's own files, walked as the player's code panel walks
+  // it (diffview.transition): on a transition the call that leads on blinks (350 ms); in another file a frame
+  // shrinks onto that file's tab (500 ms), the tab blinks (350 ms), then the editor goes there; in the same file
+  // the view slides (350 ms). The step's lines are lit, the method around them faintly; "select" is selected as a
+  // hand would. The player paces it: 'transition-go' comes when the panel would switch.
+  const codeSeen = new Set();
+  let fileShown = null, walkT = [];
+  const abs = (m, f) => (!f || /^([A-Za-z]:)?[\\/]/.test(f) || !m.source?.root ? f : `${m.source.root.replace(/[\\/]$/, '')}/${f}`);
+  const sameFile = (a, b) => !!a && !!b && a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
+  const later = (ms, f) => walkT.push(setTimeout(f, ms));
+  async function lightStep(m, path, smooth) {
+    const refs = (m.refs || []).filter((r) => sameFile(abs(m, r.file), path));
+    const first = refs[0] ? refs[0].lines[0] : m.focus?.line || 1;
+    ide.editor.clear('viz-hit'); ide.editor.clear('viz-m'); ide.editor.clear('viz-call');
+    await ide.editor.open(path, { line: first, smooth: smooth ? 350 : 0, method: 'viz-m', methodKind: 'method' });
+    fileShown = path;
+    for (const r of refs) ide.editor.highlight('viz-hit', { path, line: r.lines[0], end_line: r.lines[1] }, '', 'hit');
+    const sel = m.select;
+    if (sel && sameFile(abs(m, sel.file), path)) ide.editor.selectText?.(path, { line: sel.line, text: sel.text || undefined, end_line: sel.end_line || undefined }, 350);
+  }
+  function walkFiles(m) {
+    if (m.phase === 'transition-blink') {
+      walkT.forEach(clearTimeout); walkT = [];
+      const h = (m.highlights || [])[0], at = h && abs(m, h.file);
+      if (h) ide.editor.blinkCall?.('viz-call', at, h.line, h.text);
+      const to = m.next && m.next[0] && abs(m, m.next[0].file);
+      if (to && fileShown && !sameFile(to, fileShown)) {       // another file: the eye goes to its tab first
+        later(350, async () => {
+          const key = await ide.editor.openBackground?.(to);
+          if (!key) return;
+          ide.editor.ringTab?.(key, 500);
+          later(500, () => ide.editor.blinkTab(key, 350));
+        });
+      }
+      return;
+    }
+    const target = m.refs && m.refs[0] ? abs(m, m.refs[0].file) : m.focus && abs(m, m.focus.file);
+    if (!target) return;
+    const smooth = m.phase === 'transition-go' && sameFile(target, fileShown);
+    chain = chain.then(() => lightStep(m, target, smooth)).catch((err) => console.warn('visualizer: code', err));
+  }
+
   let shown = null;                   // the diff tab key the code is in now
   const label = (src) => {
     const short = (x) => (/^[0-9a-f]{12,}$/.test(x) ? x.slice(0, 8) : x);
@@ -135,6 +180,7 @@ export function activate(ide) {
     playWhenLoaded = play ? id : null;
     sources.delete(id);             // a scenario written again: its code too
     anchorsOf.delete(id);
+    codeSeen.delete(id);
     lastAnchor = null;
     send({ type: 'execviz.load', url: `scenarios/${encodeURIComponent(id)}.json` });
     if (alternative) send({ type: 'execviz.setAlternative', alternative });   // a bug's fix: the correct run

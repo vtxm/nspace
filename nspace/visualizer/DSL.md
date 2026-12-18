@@ -269,6 +269,27 @@ writes one SVG per run: `export/ID.baseline.svg`, `export/ID.<alternative>.svg`.
 (`queue`: a queue and one writer instead of two threads), told sequentially. `IGN-LOCKS`: a normal run (wait-die)
 with a policy variant (`no-wait`) that differs in three steps, told inline with phrases.
 
+## Code: any scenario walks the project's code (`"source": {"root"}`, `"code"`, `"transition"`, `"select"`)
+
+A scenario that is not a diff may name the code its steps run, in the project's own files: the host's editor (the
+nspace IDE) walks it as the player's code panel walks a diff's.
+
+```json
+{"source": {"root": "G:/projects/app"},
+ "steps": [
+  {"text": "...", "ops": [...], "code": ["src/A.java:3-6"], "transition": {"line": 5, "text": "b.run"}},
+  {"text": "...", "ops": [...], "code": ["src/B.java:42-45"], "select": {"line": 43, "text": "x * 2"}}]}
+```
+
+- `source.root`: the folder the `code` paths are relative to (absolute paths need none).
+- `code`: the step's places, `"path:from-to"` or `{"file", "lines": [from, to]}` (no sides): the lines are lit, the method
+  around them faintly.
+- `transition` (`{"line", "text"?, "file"?}`): the call on this step's code that leads to the next step; it blinks
+  for 350 ms (no `text`: the whole line). If the next step's code is in another file, a frame shrinks onto that file's
+  tab (500 ms), the tab blinks (350 ms), then the editor goes there; in the same file the view slides (350 ms).
+- `select` (`{"line", "text"?, "end_line"?, "file"?}`): text the editor selects on this step as a hand would, from its
+  first character to its last in 350 ms (`text` is found from `line` on; without it, the lines `line`..`end_line`).
+
 ## Diff: a change shown as two runs (`"kind": "diff"`)
 
 A diff scenario shows what a code change does to an execution. It has **one list of steps**. Each step is either

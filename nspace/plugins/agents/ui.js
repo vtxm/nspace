@@ -121,9 +121,11 @@ export function activate(ide) {
     @keyframes ag-bar { from { left: -30%; } to { left: 100%; } }
     .ag-act:empty { display: none; }
     .ag-mw { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
-    .ag-down { position: absolute; right: 14px; bottom: 10px; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--border);
-      background: var(--bg2); color: var(--fg); cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.35); font-size: 15px; z-index: 4; }
-    .ag-down:hover { border-color: var(--acc); color: var(--acc); }
+    .ag-down { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; height: 30px; padding: 0 14px 0 12px;
+      border-radius: 15px; border: none; background: var(--acc); color: var(--bg); cursor: pointer; font: inherit; font-weight: 600;
+      box-shadow: 0 3px 12px rgba(0,0,0,.5); z-index: 4; display: flex; align-items: center; gap: 6px; }
+    .ag-down[hidden] { display: none; }
+    .ag-down:hover { filter: brightness(1.15); }
     .ag-act .it { display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; line-height: 1.6; }
     .ag-act .nm { color: var(--fg); } .ag-act .dt { overflow: hidden; text-overflow: ellipsis; color: var(--mut); }
     .ag-act .it.failed .ic { color: #e06c75; } .ag-act .it.done .ic { color: #98c379; }
@@ -547,7 +549,7 @@ export function activate(ide) {
     create(el) {
       el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
         <button class="tb stop" data-a="hush" title="Stop the agent speaking (Ctrl+Shift+.)" hidden>■</button><button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
-        <div class="ag-mw"><div class="ag-msgs"></div><button class="ag-down" title="To the newest message" hidden>↓</button></div><div class="ag-act"></div><div class="ag-input"><div class="ag-sk" hidden></div><textarea rows="3"></textarea><button class="ag-skb" title="Run a skill (or type / at the start)">⚡</button><button class="ag-send" title="Send (Enter)">`
+        <div class="ag-mw"><div class="ag-msgs"></div><button class="ag-down" title="To the newest message" hidden><span style="font-size:15px">↓</span>To the newest</button></div><div class="ag-act"></div><div class="ag-input"><div class="ag-sk" hidden></div><textarea rows="3"></textarea><button class="ag-skb" title="Run a skill (or type / at the start)">⚡</button><button class="ag-send" title="Send (Enter)">`
         + '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 8h10M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
         + '</button></div></div>';
       st.chat = el;

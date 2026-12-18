@@ -647,14 +647,23 @@
         const g = e.target.closest && e.target.closest('[data-msg],[data-link],[data-id]');
         if (g) hit = g.dataset.msg ? { kind: 'message', id: g.dataset.msg } : g.dataset.link ? { kind: 'link', id: g.dataset.link } : { kind: 'entity', id: g.dataset.id };
       }
+      if (hit && st.mode === '3d' && st.view3d && st.view3d.glint && (hit.kind === 'actor' || hit.kind === 'object')) st.view3d.glint(hit.id, hit.frame);
       if (hit) emit('pick', pickInfo(hit, st.lastFr));
     });
   }
+  // the pointer over the 3D scene: the block under it brightens (not while a button turns the scene)
+  let hoverT = 0;
+  $('.ev-view3d').addEventListener('pointermove', (e) => {
+    if (e.buttons || st.mode !== '3d' || !st.view3d || !st.view3d.hover) return;
+    if (hoverT) return;
+    hoverT = requestAnimationFrame(() => { hoverT = 0; st.view3d.hover(e.clientX, e.clientY); });
+  });
+  $('.ev-view3d').addEventListener('pointerleave', () => { if (st.view3d && st.view3d.hover) st.view3d.hover(null); });
   function pickInfo(hit, fr) {
     const ent = (id) => fr.ents.find((x) => x.id === id);
     const nm = (id) => (ent(id) && ent(id).name) || id;
     const out = { kind: hit.kind, id: hit.id, scenario: st.model.meta.id || null, title: st.model.meta.title || null,
-      step: fr.introText != null ? 0 : fr.caption, version: st.alt ? st.branch : null, view: st.mode };
+      step: fr.introText != null ? 0 : fr.caption, version: st.alt ? st.branch : null, view: st.mode, ...(hit.frame ? { frame: true } : {}) };
     if (hit.kind === 'message') {
       const m = fr.msgs.find((x) => x.id === hit.id) || {};
       Object.assign(out, { label: m.label, from: m.from, to: m.to, fromName: nm(m.from), toName: nm(m.to), status: m.status, response: m.rr === 'response' });
@@ -892,23 +901,26 @@
     s.onerror = () => { s.remove(); dv.message(`no code for ${id}: run node tools/srcfile.js ${id} (it writes scenarios/${id}.src.js from the scenario's "source")`); };
     document.head.appendChild(s);
   }
+  // a scenario tied to code: a diff (its own code panel, and the host's editor), or any scenario whose steps name
+  // their code ("code", "transition"): the host's editor walks it as the panel would (code-panel=external)
+  const codeWalk = () => !!(st.model && (st.diff || st.model.steps.some((x) => (x.code && x.code.length) || x.transition)));
   function drawCode(fr) {
-    if (!st.diff) return;
+    if (!codeWalk()) return;
     const step = fr.caption && fr.introText == null ? st.model.steps[fr.caption - 1] : null;
     const key = st.branch + ':' + (step ? fr.caption : 0);
     if (st.dvKey === key) return;
     const prev = st.dvKey;
     st.dvKey = key;
     // the transition into this step already played at the end of the previous one (while playing)
-    if (st.transFired === key) { st.transFired = null; dv.show(step ? step.code : [], key); return; }
+    if (st.transFired === key) { st.transFired = null; if (st.diff) dv.show(step ? step.code : [], key); return; }
     st.transFired = null;
     // one step forward (→, or play when the end of the step was missed): the previous step's transition leads here
     const m = /^([\w-]+):(\d+)$/.exec(prev || '');
-    if (step && m && m[1] === st.branch && +m[2] === fr.caption - 1 && fr.caption >= 2) {
+    if (step && m && m[1] === String(st.branch) && +m[2] === fr.caption - 1 && fr.caption >= 2) {
       const from = st.model.steps[fr.caption - 2];
       if (from.transition) { runTransition(fr.caption - 1, key); return; }
     }
-    dv.show(step ? step.code : [], key);
+    if (st.diff) dv.show(step ? step.code : [], key);
     if (step) codeOut('step', fr.caption);
   }
 
@@ -1048,7 +1060,7 @@
       // a change: at the end of a step its transition plays (the call blinks, the code view moves to the next step),
       // when the story goes on with the next step of the same run
       const s = st.story[i], nx = st.story[i + 1];
-      if (st.diff && st.sp < i + 1 && s && s.t === 'step' && nx && nx.t === 'step' && nx.run === s.run && nx.k === s.k + 1 && len - t <= TRANSITION_LEAD / st.speed) {
+      if (codeWalk() && st.sp < i + 1 && s && s.t === 'step' && nx && nx.t === 'step' && nx.run === s.run && nx.k === s.k + 1 && len - t <= TRANSITION_LEAD / st.speed) {
         const k = s.k, step = st.model.steps[k], nextKey = st.branch + ':' + (k + 2);
         if (step.transition && st.transFired !== nextKey && st.dvKey === st.branch + ':' + (k + 1)) {
           st.transFired = nextKey;
@@ -1114,17 +1126,20 @@
   }
   // the code of a change for an editor host: the step's lines, then on a transition the call and the next step's lines
   function codeOut(phase, k) {
-    if (!st.diff || !st.model) return;
+    if (!codeWalk()) return;
     const steps = st.model.steps, id = st.model.meta.id;
-    emit('code', strip(embed.codeEvent({ phase, k, step: steps[k - 1], next: steps[k], version: st.branch, id, src: (global.EXECVIZ_SRC || {})[id], source: st.diff.source })));
+    const shown = phase === 'transition-go' ? steps[k] : steps[k - 1];
+    if (shown && shown.code && shown.code[0]) st.codeFile = shown.code[0].file;
+    emit('code', strip(embed.codeEvent({ phase, k, step: steps[k - 1], next: steps[k], version: st.branch, id, src: (global.EXECVIZ_SRC || {})[id],
+      source: st.diff ? st.diff.source : st.model.meta.source, diff: !!st.diff })));
   }
   const strip = (m) => { const o = Object.assign({}, m); delete o.type; return o; };
   let goT = 0;
   function runTransition(k, key) {   // k: the step (1-based) whose transition leads to step k + 1
     const s = st.model.steps;
     clearTimeout(goT);
-    const o = transOpts(), was = dv.file, to = (s[k].code || [])[0];
-    dv.transition(s[k - 1].transition, s[k].code, key, o);
+    const o = transOpts(), was = st.diff ? dv.file : st.codeFile, to = (s[k].code || [])[0];
+    if (st.diff) dv.transition(s[k - 1].transition, s[k].code, key, o);
     codeOut('transition-blink', k);
     // the editor moves on when the panel does: after the blink, and in another file after the ring and the tab blink
     const other = to && was && String(was).split('/').pop() !== String(to.file).split('/').pop();

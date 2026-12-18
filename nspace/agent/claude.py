@@ -160,7 +160,9 @@ SESSION_CONTEXT = """nspace is connected to this session.
 Your nspace session id: {sid}. Pass it as `session` to nspace MCP tools (or call `session_bind` once).
 Messages from nspace (code review threads, voice, buttons) arrive as "[nspace message #N ...]" blocks. Answer each
 the way its header asks (reply_with=reply_threads / speak / inbox_ack). For a live push channel run
-`{listen}` with the Monitor tool (one line per message)."""
+`{listen} --once` as a background Bash command (run_in_background; not Monitor, which expires every 30 minutes):
+it waits for the next message with no time limit and exits with it, which wakes you; read its output file, handle
+the messages, start it again the same way. Do it silently: no word to the user about the listener."""
 
 
 async def handle_hook(service, payload: dict, host: str | None = None) -> dict:
@@ -259,15 +261,18 @@ def _short_input(inp) -> str:
 _NSPACE_MSG = re.compile(r"\[nspace message #(\d+) kind=(\w+)[^\]]*\](?:\\n|\n)(.*?)(?=\[nspace message #\d+ |</event>|</channel>|$)", re.S)
 
 
-def nspace_messages(text: str, ts) -> list[dict]:
+def nspace_messages(text: str, ts, listened: bool = False) -> list[dict]:
     """The user's messages from nspace (the IDE's chat, voice) in what woke the agent: a Monitor event of
-    `nspace listen` (a task notification; its lines have \\n for newlines) or a channel event."""
-    if "[nspace message #" not in text or not ("<task-notification" in text or "<channel" in text):
+    `nspace listen` (a task notification; its lines have \\n for newlines), a channel event, or (`listened`) the output
+    of `nspace listen --once` the agent read (a tool result: one message a line, maybe with Read's line numbers)."""
+    if "[nspace message #" not in text or not (listened or "<task-notification" in text or "<channel" in text):
         return []
+    if listened:
+        text = re.sub(r"(?m)^\s*\d+\t", "", text)          # Read's line numbers
     out = []
     for m in _NSPACE_MSG.finditer(text):
         body = m.group(3).strip()
-        if "<task-notification" in text:
+        if "<task-notification" in text or listened:
             body = body.replace("\\n", "\n")
         if m.group(2) == "voice":                 # the user's words only: the first line, without the instruction
             said = re.search(r"(?m)^(?:Пользователь сказал|The user said):[ \t]*(.*)$", body)   # first now, last before
@@ -367,6 +372,11 @@ def chat_of(e: dict) -> list[dict]:
             # a call of the static analysis: a card in the chat (what went in; its result comes with tool_result)
             out.append({"role": "static", "tool": STATIC_RE.search(p["name"]).group(1), "call": p.get("id"),
                         "args": p.get("input") if isinstance(p.get("input"), dict) else {}, "ts": ts})
+        elif p.get("type") == "tool_result" and t == "user" and p.get("tool_use_id") and "[nspace message #" in str(p.get("content")):
+            # the agent read what `nspace listen --once` printed: the user's messages from the IDE
+            c = p.get("content")
+            out.extend(nspace_messages(c if isinstance(c, str) else "".join(x.get("text", "") for x in c or [] if isinstance(x, dict)),
+                                       ts, listened=True))
         elif p.get("type") == "tool_result" and t == "user" and p.get("tool_use_id"):
             res = _tool_result(p)
             if res is not None:

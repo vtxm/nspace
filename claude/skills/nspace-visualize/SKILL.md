@@ -10,6 +10,9 @@ description: Explain how an execution unfolds (a race, a bug, a protocol, a PR's
    English terms stay English; names of actors and objects short and English.
 2. Read the code or ticket you visualize. Model actors as they nest (node → component → thread). One scenario covers
    one path; for a big change make a main scenario plus scoped ones (`<ID>-<CASE>`).
+   Tie the steps to the code they run (DSL "Code"): `"source": {"root": <project>}`, each step's `code` lines, the
+   `transition` call that leads to the next step, `select` for the exact text to show: the IDE walks the code with
+   the player (the call blinks, the next file's tab is pointed at, the text is selected).
 3. For a bug, add a fix as an alternative if one is known (`kind: normal` with its `success`).
 4. `viz_validate(scenario)`; fix every error.
 5. `viz_add(scenario, voice=true)` — saves, voices and opens it in the IDE, playing (a job; check `job_status` if it

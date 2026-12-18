@@ -129,7 +129,7 @@
    * source: the scenario's "source" (repo / root, base, head, pr).
    */
   function codeEvent(opts) {
-    const { step, k, phase, version, id, src, source, next } = opts;
+    const { step, k, phase, version, id, src, source, next, diff } = opts;
     const refsOf = (s) => (s && s.code ? s.code : []).map((c) => ({
       file: resolvePath(src, c.file), name: c.file, side: sideOf(c.side),
       lines: [c.from || 1, c.to || c.from || 1]
@@ -140,17 +140,20 @@
     const tr = step && step.transition;
     if (tr && phase !== 'step') {
       const lt = lineText(src, tr.file, sideOf(tr.side), tr.line);
-      const start = lt == null ? -1 : lt.indexOf(tr.text);
-      highlights.push({ file: resolvePath(src, tr.file), name: tr.file, side: sideOf(tr.side), line: tr.line, text: tr.text, start: start < 0 ? null : start, end: start < 0 ? null : start + tr.text.length, kind: 'call' });
+      const start = lt == null || !tr.text ? -1 : lt.indexOf(tr.text);
+      highlights.push({ file: resolvePath(src, tr.file), name: tr.file, side: sideOf(tr.side), line: tr.line, text: tr.text, start: start < 0 ? null : start, end: start < 0 ? null : start + tr.text.length, kind: tr.text ? 'call' : 'line' });
     }
     // focus: the call while it blinks, else the step's first range
     const focus = phase === 'transition-blink' && highlights.length
       ? { file: highlights[0].file, side: highlights[0].side, line: highlights[0].line }
       : refs.length ? { file: refs[0].file, side: refs[0].side, line: refs[0].lines[0] } : null;
     const s = source || {};
+    // not a diff: the files as they are, no sides
+    if (diff === false) for (const x of [...refs, ...highlights, ...(focus ? [focus] : [])]) x.side = null;
     return eventMessage('code', {
-      scenario: id || null, version: version || null, phase, step: phase === 'transition-go' ? k + 1 : k,
-      refs, highlights, focus,
+      scenario: id || null, version: version || null, phase, step: phase === 'transition-go' ? k + 1 : k, diff: diff !== false,
+      refs, highlights, focus, next: phase === 'transition-blink' ? refsOf(next) : undefined,
+      select: phase !== 'transition-blink' && target && target.select ? Object.assign({}, target.select, { file: resolvePath(src, target.select.file), name: target.select.file }) : undefined,
       source: { mode: s.mode || (src && src.mode) || null, repo: s.repo || null, root: s.root || null, patch: s.patch || null,
         base: s.base || (src && src.base) || null, head: s.head || (src && src.head) || null, pr: s.pr || (src && src.pr) || null, github: s.github || null }
     });

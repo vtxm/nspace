@@ -226,13 +226,13 @@ const host = new PluginHost({
       if (at.method && at.line && t?.editor) {
         t.editor.clearHighlights(at.method);
         const m = t.editor.methodAt(at.line);
-        if (m) t.editor.highlight(at.method, m, '', 'info');
+        if (m) t.editor.highlight(at.method, m, '', at.methodKind || 'info');
       }
       return { path: abs };
     },
     active: () => ({ project: curProject()?.root || null, ...viewContext() }),
     highlight(id, range, message = '', kind = 'info') {
-      const t = range.path ? [...S.tabs.values()].find((x) => x.path === range.path || x.path.toLowerCase() === String(range.path).toLowerCase()) : S.tabs.get(S.active);
+      const t = range.path ? tabOfPath(range.path) : S.tabs.get(S.active);
       if (t?.editor) t.editor.highlight(id, range, message, kind);
       return !!t?.editor;
     },
@@ -256,13 +256,59 @@ const host = new PluginHost({
     hasDiff: (key) => S.tabs.has(`xdiff:${key}`),
     // a tab blinks (the visualizer: the code goes on in that file)
     blinkTab(key, ms = 700) {
-      const k = S.tabs.has(`xdiff:${key}`) ? `xdiff:${key}` : key;
-      const el = [...document.querySelectorAll('#tabs .tab')].find((x) => x.dataset.p === k);
+      const el = tabEl(key);
       if (!el) return false;
       ensureVisible(el);
+      el.style.setProperty('--blink-ms', `${Math.round(ms / 2)}ms`);
       el.classList.remove('blink'); void el.offsetWidth; el.classList.add('blink');
       setTimeout(() => el.classList.remove('blink'), ms);
       return true;
+    },
+    // the visualizer walks the code as its own code panel does: the eye drawn to the tab the code goes on in (a
+    // bright frame, much larger, shrinks onto it), the call that leads there blinking
+    ringTab(key, ms = 500) {
+      const el = tabEl(key);
+      if (!el) return false;
+      ensureVisible(el);
+      const r = el.getBoundingClientRect();
+      if (!r.width) return false;
+      const w0 = Math.max(r.width * 3, 160), h0 = Math.max(r.height * 4, 64);
+      const x0 = Math.max(2, Math.min(innerWidth - w0 - 2, r.left + r.width / 2 - w0 / 2)), y0 = Math.max(2, r.top + r.height / 2 - h0 / 2);
+      const d = document.createElement('div');
+      d.className = 'tab-ring';
+      Object.assign(d.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      document.body.appendChild(d);
+      d.animate?.([{ transform: `translate(${x0 - r.left}px, ${y0 - r.top}px) scale(${w0 / r.width}, ${h0 / r.height})`, opacity: 0.7, borderWidth: '1px' },
+        { transform: 'none', opacity: 1, borderWidth: '2px' }], { duration: ms, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' });
+      setTimeout(() => d.remove(), ms + 60);
+      return true;
+    },
+    // a file's tab without leaving the one in front (to draw the eye to it before the code moves there)
+    async openBackground(path) {
+      const low = path.replace(/\\/g, '/').toLowerCase();
+      const find = () => [...S.tabs.values()].find((x) => x.path.replace(/\\/g, '/').toLowerCase() === low);
+      if (find()) return find().path;
+      await call('open_tab', { path, record: false, background: true });
+      for (let i = 0; i < 50 && !find(); i++) await new Promise((r) => setTimeout(r, 20));
+      return find()?.path || null;
+    },
+    // the call on a line (its text; none: the whole line) blinks and stays lit until cleared
+    blinkCall(id, path, line, text) {
+      const t = tabOfPath(path);
+      const ed = t?.editor;
+      if (!ed) return false;
+      ed.clearHighlights(id);
+      const lt = ed.lineText ? ed.lineText(line) : null;
+      const at = text && lt != null ? lt.indexOf(text) : -1;
+      if (at >= 0) ed.highlight(id, { line, col: at + 1, end_line: line, end_col: at + 1 + text.length }, '', 'call');
+      else ed.highlight(id, { line }, '', 'callline');
+      return true;
+    },
+    activePath: () => S.active,
+    // select text in a file's editor as a hand would (first character to last, ms): {line, col?, end_line?, end_col?, text?}
+    selectText(path, range, ms = 350) {
+      const t = tabOfPath(path);
+      return t?.editor ? t.editor.selectAnimated(range, ms) : false;
     },
   },
   project: () => { const p = curProject(); return p ? { id: p.id, name: p.name, root: p.root } : null; },
@@ -552,6 +598,7 @@ on['tab.open'] = async (ev) => {
   S.snap = { ...S.snap, ...ev };
   const info = ev.tabs.find((x) => x.path === ev.path) || { path: ev.path };
   ensureTab(info);
+  if (ev.background) { renderTabs(); return; }          // a tab of its own; the one in front stays
   await showTab(ev.path, ev.line ? { line: ev.line, col: ev.col, end_line: ev.end_line, end_col: ev.end_col, select: ev.select } : null);
   // a list that showed a place without leaving (a click in Find Usages): the focus goes back to it
   const keep = S.keepFocus; S.keepFocus = null;
@@ -812,6 +859,18 @@ function tabMenu(key, e) {
     { title: 'Close', run: () => closeTab(key) },
     ...(others.length ? [{ title: 'Close Other Tabs', run: async () => { for (const k of others) await closeTab(k); } }] : []),
   ], { x: e.clientX, y: e.clientY });
+}
+
+// the tab of a file, however its path is spelled (slashes, letter case)
+function tabOfPath(path) {
+  const low = String(path).replace(/\\/g, '/').toLowerCase();
+  return [...S.tabs.values()].find((x) => x.path.replace(/\\/g, '/').toLowerCase() === low);
+}
+// a tab's element: by its key (a diff tab: xdiff:<key>) or its file's path, any letter case
+function tabEl(key) {
+  const k = S.tabs.has(`xdiff:${key}`) ? `xdiff:${key}` : key;
+  const low = String(k).replace(/\\/g, '/').toLowerCase();
+  return [...document.querySelectorAll('#tabs .tab')].find((x) => x.dataset.p === k || x.dataset.p.replace(/\\/g, '/').toLowerCase() === low);
 }
 
 async function revealInTree(path) {
@@ -1927,7 +1986,9 @@ on['agent.command'] = async (d) => {
       await (t && loadTab(t));
       const ed = t?.editor;
       if (ed) {
-        ed.reveal({ line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col, select: !!a.select });
+        ed.reveal({ line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col, select: false });
+        // selected as a hand would: from the first character to the last, in 350 ms
+        if (a.select || a.text) ed.selectAnimated({ line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col, text: a.text }, a.select_ms || 350);
         if (a.clear) for (const x of S.tabs.values()) x.editor?.clearHighlights(a.clear);   // the previous step may be in another file
         if (a.highlight) {
           const id = a.id || `agent-${Date.now()}`;

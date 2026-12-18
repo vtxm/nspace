@@ -246,12 +246,8 @@ def setup_static(ctx, an, root_of, ROOT):
     async def static_show(args, call):
         root = await root_of(args, call)
         doc = load_doc(root, args["id"])
-        sc, anchors = to_execviz(doc, load_notes(root, args["id"]), args.get("lang", "ru"))
-        anchors["root"] = root
-        from nspace.visualizer import data_dir
-        d = data_dir(s.config) / "anchors"        # not in scenarios/: everything there is read as a scenario
-        d.mkdir(parents=True, exist_ok=True)
-        (d / f"{sc['id']}.json").write_text(json.dumps(anchors, ensure_ascii=False), encoding="utf-8")
+        # each step names its code and the call that leads on: the player walks the code in the editor as it goes
+        sc, _ = to_execviz(doc, load_notes(root, args["id"]), args.get("lang", "ru"), root=root)
         job = await s.jobs.submit("viz.add", {"scenario": sc, "voice": args.get("voice", True), "overwrite": True,
                                               "open": args.get("open", True), "session": sid_of(call)},
                                   owner=sid_of(call) or "agent")

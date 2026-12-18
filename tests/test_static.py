@@ -192,6 +192,22 @@ class ToVisualizationTest(unittest.TestCase):
                              encoding="utf-8")
         self.assertTrue(json.loads(out.stdout)["ok"], out.stdout)
 
+    def test_steps_name_their_code_in_the_project(self):
+        with tempfile.TemporaryDirectory() as root:
+            for rel, text in DEMO.items():
+                f = Path(root) / "src" / rel
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text, encoding="utf-8")
+            sc, _ = to_execviz(DOC, {}, root=root)
+        self.assertEqual(sc["source"], {"root": root.replace("\\", "/")})
+        self.assertEqual(sc["steps"][0]["code"], ["src/demo/app/Coordinator.java:31"])
+        # the call on the step's line that leads on: `return net.invoke(...)` lights up `invoke`
+        self.assertEqual(sc["steps"][0]["transition"], {"file": "src/demo/app/Coordinator.java", "line": 31, "text": "invoke"})
+        self.assertNotIn("transition", sc["steps"][2])          # the last step leads nowhere
+        out = subprocess.run(["node", "tools/validate.js"], input=json.dumps(sc), cwd=VIEWER, capture_output=True, text=True,
+                             encoding="utf-8")
+        self.assertTrue(json.loads(out.stdout)["ok"], out.stdout)
+
 
 class ChatCardsTest(unittest.TestCase):
     """"чтобы они были раскрываемыми... что там на самом деле агент вызвал" - the call and its result, by its id."""

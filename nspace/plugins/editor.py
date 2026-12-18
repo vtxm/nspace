@@ -30,6 +30,8 @@ MODES = ("full",)
 RANGE = {"file": {"type": "string", "description": "absolute, or relative to the workspace"},
          "line": {"type": "integer", "description": "1-based"}, "end_line": {"type": "integer"},
          "col": {"type": "integer"}, "end_col": {"type": "integer"},
+         "text": {"type": "string", "description": "the text to select, found from `line` on (may span lines); "
+                                                   "it is selected as a hand would, first character to last"},
          "symbol": {"type": "string", "description": "e.g. Child.run: a declaration to show instead of file/line"},
          "frontend": {"type": "string"}}
 
@@ -110,7 +112,10 @@ def setup(ctx):
                              "to show what you talk about.",
               {"steps": {"type": "array", "maxItems": 12, "items": {"type": "object", "properties": {
                   **RANGE, "say": {"type": "string", "description": "spoken after the place is shown; also the note"},
-                  "select": {"type": "boolean"}, "highlight": {"type": "boolean", "default": True},
+                  "select": {"type": "boolean", "description": "select the range (or `text`) as a hand with the "
+                                                               "mouse would: from its first character to its last "
+                                                               "in 350 ms"},
+                  "highlight": {"type": "boolean", "default": True},
                   "pause_s": {"type": "number"}}}},
                "speak": {"type": "boolean", "default": True}, "keep": {"type": "boolean",
                                                                          "description": "keep every step highlighted"},

@@ -583,13 +583,16 @@ class IdeCore:
 
     # ------------------------------------------------------------------ tabs, recent, history
     async def open_tab(self, path: str, line: int | None = None, col: int | None = None, record: bool = True,
-                       end_line: int | None = None, end_col: int | None = None, select: bool = False) -> dict:
+                       end_line: int | None = None, end_col: int | None = None, select: bool = False,
+                       background: bool = False) -> dict:
+        """background: a tab of its own, the tab in front stays (the visualizer opens the next step's file to draw the
+        eye to it before it moves there)."""
         path = norm(path)
         # one file, one tab: navigation results may spell the path in another letter case (g:\x vs G:\X on
         # Windows); the open tab keeps its spelling, a new one gets the file's real one
         known = next((t["path"] for t in self.tabs if same(t["path"], path)), None)
         path = known or (os.path.realpath(path) if os.name == "nt" else path)
-        if record:
+        if record and not background:
             self._record_jump(path, line or 1, col or 1)
         if not known:
             p = self.project_for(path)
@@ -600,15 +603,16 @@ class IdeCore:
                     break
                 self.tabs.remove(victim)
                 self.emit("tab.closed", {"path": victim["path"]})
-        self.active_tab = path
-        p = self.project_for(path)
-        if p:
-            self.active_project = p.id
-            self.project_tab[p.id] = path
+        if not background:
+            self.active_tab = path
+            p = self.project_for(path)
+            if p:
+                self.active_project = p.id
+                self.project_tab[p.id] = path
         self._add_recent(path)
         self.save_soon()
         ev = {"path": path, "line": line, "col": col, "end_line": end_line, "end_col": end_col, "select": select,
-              **self.snapshot()}
+              **({"background": True} if background else {}), **self.snapshot()}
         self.emit("tab.open", ev)
         return ev
 
@@ -1143,9 +1147,12 @@ class IdeCore:
         """Where the user is looking, in the form the speech service sends to the agent (0-based lines)."""
         v = {**self.view_state, **(ctx or {})}
         focus = (ctx or {}).get("focus")      # the focused window when it is not the editor: a panel, a diff, a plugin
+        # what a plugin's view says the user clicked in it (the visualizer: a block, a link, a message of the scene)
+        clicked, extra = (ctx or {}).get("clicked"), (ctx or {}).get("extra")
+        pointed = {**({"clicked": clicked} if clicked else {}), **({"extra": dict(extra)} if isinstance(extra, dict) else {})}
         f = v.get("file")
         if not f:
-            return {"focus": focus} if focus else {}
+            return {**({"focus": focus} if focus else {}), **pointed}
         p = self.project_for(f)
         out: dict = {"file": p.rel(f) if p else f, "line": int(v.get("line") or 1) - 1, "column": int(v.get("col") or 1) - 1}
         sel = (v.get("selection") or {}).get("text") if isinstance(v.get("selection"), dict) else None
@@ -1178,6 +1185,10 @@ class IdeCore:
             out["extra"] = {"project": p.name}
         if focus:
             out["focus"] = focus
+        if pointed.get("clicked"):
+            out["clicked"] = pointed["clicked"]
+        if pointed.get("extra"):
+            out["extra"] = {**out.get("extra", {}), **pointed["extra"]}
         return out
 
     async def voice_toggle(self, context: dict | None = None, marks: list | None = None) -> dict:

@@ -528,6 +528,29 @@ export class Editor {
     });
   }
 
+  /** Select a range as a hand with the mouse would: the selection grows from its first character to its last over
+   * ms (an agent shows the text it talks about). `text` instead of end_line/end_col: that text, found from the line on. */
+  selectAnimated({ line, col, end_line, end_col, text }, ms = 350) {
+    const d = this.view.state.doc;
+    let from = this.pos(line, col || 1), to;
+    if (text) {
+      const at = d.sliceString(this.pos(line, 1)).indexOf(text);
+      if (at < 0) return false;
+      from = this.pos(line, 1) + at; to = from + text.length;
+    } else to = end_line ? (end_col ? this.pos(end_line, end_col) : this.lineEnd(end_line)) : (col ? from : this.lineEnd(line));
+    if (!col && !text) from = this.pos(line, 1) + (d.line(line).text.length - d.line(line).text.trimStart().length);
+    cancelAnimationFrame(this._sel || 0);
+    const t0 = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / ms);
+      this.view.dispatch({ selection: EditorSelection.single(from, Math.round(from + (to - from) * k)) });
+      if (k < 1) this._sel = requestAnimationFrame(step);
+    };
+    this.view.dispatch({ selection: EditorSelection.cursor(from) });
+    this._sel = requestAnimationFrame(step);
+    return { from: this.lineCol(from), to: this.lineCol(to) };
+  }
+
   /** Scroll smoothly (ms, ease in-out) so that a line comes to the middle: a step of code within the same file. */
   smoothReveal(line, ms = 350) {
     const v = this.view, sc = v.scrollDOM;
