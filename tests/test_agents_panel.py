@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from nspace.agent.claude import app_sessions, chat_of, project_dir_name, read_chat, subagents_of
+from nspace.agent.claude import app_sessions, chat_of, project_dir_name, read_chat, subagents_of, turn_progress
 
 
 def line(**e):
@@ -34,6 +34,31 @@ class ChatTest(unittest.TestCase):
         self.assertEqual([(m["role"], m["text"]) for m in r["messages"]],
                          [("user", "hello"), ("assistant", "hi"), ("tool", "Bash  ls -la")])
         self.assertEqual(r["offset"], self.t.stat().st_size)
+
+    def test_the_turn_in_progress(self):
+        """"там я хочу видеть, какие скиллы вызываются, какие тулы": the current turn, from the transcript."""
+        ts = lambda s: f"2026-01-01T00:00:{s:02d}Z"  # noqa: E731
+        use = lambda i, name, inp: {"type": "tool_use", "id": i, "name": name, "input": inp}  # noqa: E731
+        self.t.write_text(
+            line(type="user", message={"content": "old turn"}, timestamp=ts(0))
+            + line(type="assistant", message={"content": [use("a0", "Skill", {"skill": "old-skill"})]}, timestamp=ts(1))
+            + line(type="user", message={"content": "make the scenario"}, timestamp=ts(10))
+            + line(type="assistant", message={"content": [use("a1", "Skill", {"skill": "nspace-static-scenario"})]}, timestamp=ts(11))
+            + line(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "a1", "content": "ok"}]}, timestamp=ts(12))
+            + line(type="user", message={"content": "<system-reminder>not a turn</system-reminder>"}, timestamp=ts(13))
+            + line(type="assistant", message={"content": [use("a2", "Bash", {"command": "ls", "description": "List files"}),
+                                                          use("a3", "mcp__nspace__static_analyze", {"id": "L"})]}, timestamp=ts(14))
+            + line(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "a2", "content": "x", "is_error": True}]}, timestamp=ts(15)))
+        p = turn_progress(self.t)
+        self.assertEqual(p["skills"], ["nspace-static-scenario"])
+        self.assertEqual([(x["name"], x["detail"]) for x in p["running"]], [("static_analyze", "")])
+        self.assertEqual((p["done"], p["failed"], p["ended"]), (2, 1, False))
+        self.assertEqual(p["started"], turn_progress(self.t)["started"])        # the cache: the same answer
+        with open(self.t, "a", encoding="utf-8") as f:
+            f.write(line(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "a3", "content": "{}"}]}, timestamp=ts(30))
+                    + line(type="assistant", message={"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}, timestamp=ts(31)))
+        p = turn_progress(self.t)
+        self.assertEqual((p["running"], p["done"], p["ended"]), ([], 3, True))
 
     def test_goes_on_from_the_offset_and_leaves_a_line_being_written(self):
         self.t.write_text(line(type="user", message={"content": "one"}))

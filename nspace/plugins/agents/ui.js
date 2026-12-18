@@ -94,7 +94,14 @@ export function activate(ide) {
     .ag-input { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--bg2); align-items: flex-end; }
     .ag-input textarea { flex: 1; resize: none; min-height: 4.6em; max-height: 16em; background: var(--edit); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; outline: none; }
     .ag-input textarea:focus { border-color: var(--acc); }
-    .ag-act { padding: 2px 8px 4px; background: var(--bg2); font-size: .9em; color: var(--fg2); }
+    .ag-act { padding: 3px 8px 4px; background: var(--bg2); border-top: 1px solid var(--border); font-size: .9em; color: var(--fg2); position: relative; }
+    /* the agent's turn: working for how long, the skills it used, what runs now; a thin running bar while it works */
+    .ag-act .turn { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; line-height: 1.7; }
+    .ag-act .turn b { color: var(--fg); font-weight: 600; }
+    .ag-act .skill { border: 1px solid var(--acc); color: var(--acc); border-radius: 9px; padding: 0 7px; font-size: .92em; white-space: nowrap; }
+    .ag-act .bar { position: absolute; left: 0; right: 0; top: -1px; height: 2px; overflow: hidden; }
+    .ag-act .bar::after { content: ''; position: absolute; top: 0; bottom: 0; width: 30%; background: var(--acc); animation: ag-bar 1.4s ease-in-out infinite; }
+    @keyframes ag-bar { from { left: -30%; } to { left: 100%; } }
     .ag-act:empty { display: none; }
     .ag-act .it { display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; line-height: 1.6; }
     .ag-act .nm { color: var(--fg); } .ag-act .dt { overflow: hidden; text-overflow: ellipsis; color: var(--mut); }
@@ -249,22 +256,38 @@ export function activate(ide) {
       const first = c.offset == null;
       const grew = r.messages.length || JSON.stringify(r.queued) !== JSON.stringify(c.queued) || r.delivery !== c.delivery
         || JSON.stringify(r.sent || []) !== JSON.stringify(c.sent || []);
-      c.activity = r.activity || []; drawActivity(c);
+      c.activity = r.activity || []; c.progress = r.progress || {}; drawActivity(c);
       c.msgs.push(...r.messages); c.offset = r.offset; c.queued = r.queued || []; c.missing = r.missing; c.delivery = r.delivery; c.sent = r.sent || [];
       if (c.msgs.length > 2000) c.msgs.splice(0, c.msgs.length - 2000);
       if (grew || first) drawChat(first);
       if (r.messages.some((m) => m.role === 'viz')) drawFiles();      // the agent sent one: the Files list has it
     } catch (e) { c.error = String(e.message || e); drawChat(false); }
   }
-  // what the agent runs in nspace now (its tool calls, the jobs they started: a visualization, the voice-over...),
-  // under the input; a ready visualization has a Play button
+  // over the input: the agent's turn (working for how long, the skills it used, its tool calls running now, from its
+  // transcript) and what it runs in nspace (its tool calls with the stages of the jobs they started: the analysis, a
+  // visualization, the voice-over...); a ready visualization has a Play button
+  const clock = (sec) => { sec = Math.max(0, Math.round(sec)); return sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
   function drawActivity(c) {
     const el = st.chat?.querySelector('.ag-act'); if (!el) return;
     const now = Date.now() / 1000;
     const rows = (c?.activity || []).filter((x) => x.state === 'running' || x.play || now - (x.ended || now) < 20);
-    el.innerHTML = rows.map((x, i) => {
+    const pr = c?.progress || {};
+    const inNspace = new Set(rows.filter((x) => x.state === 'running' && x.kind === 'tool').map((x) => x.name));
+    let head = '';
+    if (pr.working) {
+      const n = pr.done || 0;
+      head = '<div class="bar"></div><div class="turn"><span class="it running"><span class="ic">◌</span></span>'
+        + `<b>working ${clock(now - (pr.started || now))}</b><span class="dt">${n} action${n === 1 ? '' : 's'}${pr.failed ? `, ${pr.failed} failed` : ''}</span>`
+        + (pr.skills || []).map((k) => `<span class="skill" title="a skill the agent uses in this turn">⚡ ${esc(k)}</span>`).join('') + '</div>'
+        + (pr.running || []).filter((x) => !inNspace.has(x.name)).map((x) => `<div class="it running" title="${esc(`${x.name}\n${x.detail || ''}`)}">`
+          + `<span class="ic">◌</span><span class="nm">${esc(x.name)}</span><span class="dt">${esc(x.detail || '')}</span>`
+          + `<span class="dt">${esc(clock(now - (x.ts || now)))}</span></div>`).join('');
+    } else if ((pr.skills || []).length) {
+      head = `<div class="turn"><span class="dt">skills of the last turn:</span>${pr.skills.map((k) => `<span class="skill">⚡ ${esc(k)}</span>`).join('')}</div>`;
+    }
+    el.innerHTML = head + rows.map((x, i) => {
       const ic = x.state === 'running' ? '◌' : x.state === 'failed' ? '✕' : '✓';
-      const took = x.state === 'running' ? `${Math.round(now - x.ts)} s` : x.ms != null ? `${x.ms < 1000 ? `${x.ms} ms` : `${(x.ms / 1000).toFixed(1)} s`}` : '';
+      const took = x.state === 'running' ? clock(now - x.ts) : x.ms != null ? `${x.ms < 1000 ? `${x.ms} ms` : `${(x.ms / 1000).toFixed(1)} s`}` : '';
       const what = x.title || x.name;
       const detail = x.state === 'failed' ? x.error || 'failed' : x.stage || x.args || '';
       return `<div class="it ${x.state}" title="${esc([what, x.args, x.stage, x.error].filter(Boolean).join('\n'))}"><span class="ic">${ic}</span>`
@@ -450,9 +473,9 @@ export function activate(ide) {
     create(el) {
       el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
         <button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
-        <div class="ag-msgs"></div><div class="ag-input"><textarea rows="3"></textarea><button class="ag-send" title="Send (Enter)">`
+        <div class="ag-msgs"></div><div class="ag-act"></div><div class="ag-input"><textarea rows="3"></textarea><button class="ag-send" title="Send (Enter)">`
         + '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 8h10M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-        + '</button></div><div class="ag-act"></div></div>';
+        + '</button></div></div>';
       st.chat = el;
       const input = el.querySelector('textarea');
       const btn = el.querySelector('.ag-send');

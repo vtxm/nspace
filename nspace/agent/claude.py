@@ -412,6 +412,102 @@ def read_chat(path: str | Path, offset: int | None = None, tail_bytes: int = 4 <
     return {"messages": msgs[-limit:], "offset": nxt}
 
 
+_progress_cache: dict[str, tuple] = {}
+
+
+def _is_prompt(e: dict) -> bool:
+    """A user's message that starts a turn (not a tool result, not a system or nspace wrapper)."""
+    if e.get("type") == "attachment":
+        a = e.get("attachment") or {}
+        return a.get("type") == "queued_command"
+    if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary"):
+        return False
+    c = (e.get("message") or {}).get("content")
+    # wrapped text (system reminders, commands) is not the user's, unless it carries a message from nspace
+    said = lambda t: bool(t.strip()) and (not t.lstrip().startswith("<") or "[nspace message" in t)  # noqa: E731
+    if isinstance(c, str):
+        return said(c)
+    parts = [x for x in c or [] if isinstance(x, dict)]
+    if any(x.get("type") == "tool_result" for x in parts):
+        return False
+    return any(x.get("type") == "image" or (x.get("type") == "text" and said(x.get("text") or "")) for x in parts)
+
+
+def tool_label(name: str, inp) -> tuple[str, str]:
+    """A tool call as the progress line shows it: (what, detail)."""
+    inp = inp if isinstance(inp, dict) else {}
+    if name == "Skill":
+        return f"skill {inp.get('skill') or '?'}", str(inp.get("args") or "")[:120]
+    if name in ("Agent", "Task"):
+        return "subagent", str(inp.get("description") or inp.get("subagent_type") or "")[:120]
+    m = re.match(r"mcp__(.+?)__(.+)$", name)
+    if m:
+        server, tool = m.groups()
+        return (tool if server.startswith("nspace") else f"{tool} ({server})"), _short_input(inp)
+    return name, str(inp.get("description") or "") or _short_input(inp)
+
+
+def turn_progress(path: str | Path, tail_bytes: int = 2 << 20) -> dict:
+    """What the agent does in its current turn, from its transcript: when the turn started, the skills it used, the
+    tool calls running now (no result yet) and how many are done. Cached until the file changes."""
+    path = Path(path)
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    key = str(path)
+    hit = _progress_cache.get(key)
+    if hit and hit[0] == (st.st_size, st.st_mtime_ns):
+        return hit[1]
+    with open(path, "rb") as f:
+        start = max(0, st.st_size - tail_bytes)
+        f.seek(start)
+        data = f.read()
+    if start:
+        data = data[data.find(b"\n") + 1:]
+    started = last = None
+    skills: list[str] = []
+    calls: dict[str, dict] = {}
+    ended = False
+    for line in data.decode("utf-8", "replace").splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        ts = _ts(e.get("timestamp"))
+        if _is_prompt(e):
+            started, skills, calls, ended = ts, [], {}, False
+        if started is None:
+            continue
+        last = ts or last
+        msg = e.get("message") or {}
+        parts = msg.get("content") if isinstance(msg.get("content"), list) else []
+        if e.get("type") == "assistant":
+            uses = [p for p in parts if isinstance(p, dict) and p.get("type") == "tool_use"]
+            for p in uses:
+                what, detail = tool_label(str(p.get("name") or ""), p.get("input"))
+                calls[p.get("id") or str(len(calls))] = {"name": what, "detail": detail, "ts": ts, "state": "running"}
+                if p.get("name") == "Skill" and isinstance(p.get("input"), dict) and p["input"].get("skill"):
+                    if p["input"]["skill"] not in skills:
+                        skills.append(p["input"]["skill"])
+            ended = not uses and msg.get("stop_reason") in ("end_turn", "stop_sequence")
+        elif e.get("type") == "user":
+            for p in parts:
+                if isinstance(p, dict) and p.get("type") == "tool_result" and p.get("tool_use_id") in calls:
+                    c = calls[p["tool_use_id"]]
+                    c.update(state="failed" if p.get("is_error") else "done", ended=ts)
+    done = [c for c in calls.values() if c["state"] != "running"]
+    out = {"started": started, "last": last, "ended": ended, "skills": skills,
+           "running": [c for c in calls.values() if c["state"] == "running"][-6:],
+           "done": len(done), "failed": sum(1 for c in done if c["state"] == "failed"), "recent": done[-3:]}
+    if started is None:
+        out = {}
+    _progress_cache[key] = ((st.st_size, st.st_mtime_ns), out)
+    while len(_progress_cache) > 64:
+        _progress_cache.pop(next(iter(_progress_cache)))
+    return out
+
+
 def subagents_of(transcript: str | Path) -> list[dict]:
     """The child sessions of a session: its subagents' transcripts (<session id>/subagents/*.jsonl beside it)."""
     p = Path(transcript)

@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from nspace.agent.claude import project_dir_name, read_chat, scan_transcripts, subagents_of, visualizations_of
+from nspace.agent.claude import project_dir_name, read_chat, scan_transcripts, subagents_of, turn_progress, visualizations_of
 
 NAME = "agents"
 DESCRIPTION = "agent sessions of the project and a session's chat in the IDE"
@@ -198,7 +198,7 @@ def setup(ctx):
                 rows.append(item)
             del rows[:-12]
 
-    JOB_TITLES = {"viz.add": "visualization", "speech.say": "speaking", "speech.transcribe": "recognizing speech"}
+    JOB_TITLES = {"viz.add": "visualization", "static.analyze": "static analysis", "speech.say": "speaking", "speech.transcribe": "recognizing speech"}
 
     @ctx.subscribe("agent.tool.*")
     async def on_tool(ev):
@@ -299,6 +299,16 @@ def setup(ctx):
                      if m["status"] != "pending" and time.time() - (m["created_at"] or 0) < 1800]
         r["delivery"] = delivery(sess)
         r["activity"] = activity_of(sess)
+        # the current turn: the skills it used, the tools running now (from the transcript); working: the hooks say
+        # so (active until Stop), else a tool has no result yet, else the transcript grew in the last minute
+        pr = await asyncio.to_thread(turn_progress, path) if path else {}
+        if pr:
+            hooked = sess.get("status") in ("active", "idle")
+            pr["working"] = (sess.get("status") == "active") if hooked else \
+                bool(pr["running"]) or (not pr["ended"] and time.time() - (pr["last"] or 0) < 60)
+            if pr["ended"] and not pr["running"]:
+                pr["working"] = False
+        r["progress"] = pr
         if r["delivery"] == "none":
             # registered for its project: the session is older than the registration (or ran without it) - restart it
             cwd = sess.get("cwd")
