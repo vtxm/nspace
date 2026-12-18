@@ -670,7 +670,7 @@
     st.single = null;
     st.narr = O.narration || store.get('narration') || (st.alt ? dsl.narrationMode(st.alt) : 'inline');
     buildStory();
-    st.pos = 0; st.ip = 0; st.sp = 0; st.say = null; st.playing = false; st.stopAt = null;
+    st.pos = 0; st.ip = 0; st.sp = 0; st.say = null; st.playing = false; st.stopAt = null; resultsBack();
     $('.ev-scrub').max = String(total());
     const meta = st.model.meta;
     root.dataset.kind = st.diff ? 'diff' : meta.kind;
@@ -877,8 +877,10 @@
     if (step) codeOut('step', fr.caption);
   }
 
+  function resultsBack() { clearTimeout(st.resultsTimer); if (st.resultsGone) { st.resultsGone = false; st.redraw = Math.max(st.redraw || 0, 1); } }
   function toggle() {
     if (!st.model) return;
+    resultsBack();
     if (G() >= total()) { setG(0); stopAudio(); }
     st.playing = !st.playing;
     // step mode: play only to the end of the current step (an intro item is a step too)
@@ -886,6 +888,7 @@
   }
   function stepBy(d) {
     if (!st.model) return;
+    resultsBack();
     const was = st.playing;
     const g = G();
     const k = d > 0 ? Math.min(total(), Math.floor(g + 1e-6) + 1) : Math.max(0, Math.ceil(g - 1e-6) - 1);
@@ -897,7 +900,7 @@
     else seek(k);
   }
   // p: position on the whole timeline (intro items first, then the steps)
-  function seek(p, stop) { if (!st.model) return; stopAudio(); if (st.transFired) { st.transFired = null; st.dvKey = null; } setG(p); if (stop) st.playing = false; st.stopAt = null; draw(0); }
+  function seek(p, stop) { if (!st.model) return; resultsBack(); stopAudio(); if (st.transFired) { st.transFired = null; st.dvKey = null; } setG(p); if (stop) st.playing = false; st.stopAt = null; draw(0); }
 
   function setMode(m) {
     if (m === 'term' && !st.viewTerm) {
@@ -949,6 +952,7 @@
     if (wEl._h !== wh) { wEl.innerHTML = wh; wEl._h = wh; wEl.hidden = !wh; }
     const vio = fr.violations;
     const vEl = $('.ev-violations');
+    vEl.classList.toggle('gone', !!st.resultsGone);
     const vh = vio.map((v) => `<div class="v">⚠ ${esc(v.text)}</div>`).join('') + (fr.successes || []).map((v) => `<div class="s">✓ ${esc(v.text)}</div>`).join('');
     if (vEl._h !== vh) { vEl.innerHTML = vh; vEl._h = vh; }
     const notes = fr.notes.map((x) => `<div class="note">ℹ ${esc(x.text)}</div>`).join('');
@@ -1017,7 +1021,13 @@
         }
       }
       if (st.stopAt != null && G() >= st.stopAt) { setG(st.stopAt); st.playing = false; st.stopAt = null; }
-      if (st.sp >= n) { st.sp = n; applySlot(); st.playing = false; emit('ended', { scenario: st.model.meta.id || null, version: st.alt ? st.branch : null }); }
+      if (st.sp >= n) {
+        st.sp = n; applySlot(); st.playing = false; emit('ended', { scenario: st.model.meta.id || null, version: st.alt ? st.branch : null });
+        // the results (violations, claims) after the run has played to its end: a few seconds, then they go, not to
+        // cover the scene; any move (a seek, a step, play) brings them back
+        clearTimeout(st.resultsTimer);
+        st.resultsTimer = setTimeout(() => { st.resultsGone = true; st.redraw = Math.max(st.redraw || 0, 1); }, 4000);
+      }
     }
     syncVoice();
     // a still scene is not drawn again: only while playing, while something moves (the view flying back, the

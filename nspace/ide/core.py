@@ -1224,6 +1224,12 @@ class IdeCore:
         self.emit("voice", self.voice_status())
         return self.voice_status()
 
+    async def speech_stop(self) -> dict:
+        """Stop the agent's speech (only that: no recording starts)."""
+        if self.service and self.service.connected:
+            await self.service.post("/api/p/speech/stop", {})
+        return {"stopped": True}
+
     async def voice_cancel(self) -> dict:
         if self.voice.get("state") == "recording" and self.service and self.service.connected:
             try:
@@ -1329,6 +1335,22 @@ class IdeCore:
         if not self.service or not self.service.connected:
             raise RuntimeError("the nspace service is not connected")
         return self.service
+
+    @staticmethod
+    def show_in_folder(path: str) -> dict:
+        """The file's folder in the system's file manager, the file selected (Explorer, Finder; elsewhere the folder)."""
+        p = os.path.realpath(path)
+        if not os.path.exists(p):
+            raise FileNotFoundError(path)
+        import subprocess
+        import sys
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", p] if os.path.isfile(p) else ["explorer", p])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", p])
+        else:
+            subprocess.Popen(["xdg-open", p if os.path.isdir(p) else os.path.dirname(p)])
+        return {"ok": True}
 
     @staticmethod
     def open_url(url: str) -> dict:

@@ -449,6 +449,7 @@ function renderTabs() {
   for (const el of document.querySelectorAll('.tab')) {
     el.onmousedown = (e) => { if (e.button === 1) { e.preventDefault(); closeTab(el.dataset.p); } };
     el.onclick = (e) => { if (e.target.classList.contains('x')) closeTab(el.dataset.p); else showTab(el.dataset.p); };
+    el.oncontextmenu = (e) => { e.preventDefault(); tabMenu(el.dataset.p, e); };
   }
   $('#welcome').classList.toggle('hidden', !!S.active);
   const on = $('.tab.on');
@@ -771,8 +772,35 @@ on['tree.changed'] = (ev) => {
   for (const t of S.tabs.values()) if (t.kind === 'file' && t.editor && t.project === ev.project) refreshBase(t);
 };
 
-async function revealInTree() {
-  const t = S.tabs.get(S.active), p = curProject();
+// a tab's menu: its file in the project tree, its path or name to the clipboard, its folder in the system's file
+// manager (the file selected), closing tabs
+function tabMenu(key, e) {
+  const t = S.tabs.get(key);
+  if (!t) return;
+  const file = t.kind === 'file' ? t.path : t.diffPath || null;
+  const copy = (text, what) => navigator.clipboard.writeText(text).then(() => status(`Copied ${what}: ${text}`), fail);
+  const p = curProject();
+  const rel = file && p && file.replace(/\\/g, '/').toLowerCase().startsWith(p.root.replace(/\\/g, '/').toLowerCase() + '/')
+    ? file.replace(/\\/g, '/').slice(p.root.replace(/\\/g, '/').length + 1) : null;
+  const others = S.order.filter((k) => k !== key && visibleTab(S.tabs.get(k)));
+  contextMenu([
+    ...(file ? [
+      { title: 'Select in Project View', keys: 'Alt+F1', run: async () => { await showTab(key); revealInTree(file); } },
+      '-',
+      { title: 'Copy Path', run: () => copy(file, 'the path') },
+      ...(rel ? [{ title: 'Copy Path From Project Root', run: () => copy(rel, 'the path') }] : []),
+      { title: 'Copy File Name', run: () => copy(base(file), 'the name') },
+      '-',
+      { title: 'Show in Explorer', run: () => call('show_in_folder', { path: file }).catch(fail) },
+      '-',
+    ] : []),
+    { title: 'Close', run: () => closeTab(key) },
+    ...(others.length ? [{ title: 'Close Other Tabs', run: async () => { for (const k of others) await closeTab(k); } }] : []),
+  ], { x: e.clientX, y: e.clientY });
+}
+
+async function revealInTree(path) {
+  const t = path ? { path } : S.tabs.get(S.active), p = curProject();
   if (!t || !p) return;
   const rel = t.path.replace(/\\/g, '/').slice(p.root.replace(/\\/g, '/').length + 1);
   if (!rel || rel.startsWith('..')) return;
@@ -1943,7 +1971,7 @@ function showDiagCount(items) {
 
 // ------------------------------------------------------------------------------------------- voice: a toggle, not a held key
 on.voice = (v) => showVoice(v);
-on.speech = (s) => { if (s.state === 'speaking') cue.stop(); $('#st-voice').classList.toggle('speaking', s.state === 'speaking'); if (s.state === 'speaking' && S.voice?.state !== 'recording') $('#st-voice').textContent = '🔊'; else if (S.voice?.state !== 'recording') showVoice(S.voice || { state: 'idle' }); };
+on.speech = (s) => { if (s.state === 'speaking') cue.stop(); $('#st-voice').classList.toggle('speaking', s.state === 'speaking'); $('#st-speak-x').hidden = s.state !== 'speaking'; host.fire('speech', s); if (s.state === 'speaking' && S.voice?.state !== 'recording') $('#st-voice').textContent = '🔊'; else if (S.voice?.state !== 'recording') showVoice(S.voice || { state: 'idle' }); };
 // Voice cues: two notes when the microphone turns on, two short beeps when the recording goes to the agent, and two
 // slower beeps every 3 s while the user waits for the answer (until the agent speaks, a new recording, a cancel, an
 // empty transcript or 3 minutes).
@@ -2064,6 +2092,8 @@ function voiceCancel() {
   call('voice_cancel').then(showVoice).catch(fail);
   status('Recording cancelled: nothing was sent');
 }
+// the agent's speech only: stop it, start nothing
+function speechStop() { $('#st-speak-x').hidden = true; return call('speech_stop').catch(fail); }
 async function voiceToggle() {
   const marks = S.voice?.state === 'recording' ? pointing.stop() : undefined;
   try { showVoice(await call('voice_toggle', { context: viewContext(), ...(marks ? { marks } : {}) })); } catch (e) {
@@ -2376,7 +2406,7 @@ const ACTIONS = [
   { id: 'back', title: 'Back', keys: ['Alt+Left', 'Ctrl+Alt+Left'], run: () => call('navigate', { direction: -1 }) },
   { id: 'forward', title: 'Forward', keys: ['Alt+Right', 'Ctrl+Alt+Right'], run: () => call('navigate', { direction: 1 }) },
   { id: 'line', title: 'Go to Line', keys: ['Ctrl+G'], run: gotoLine },
-  { id: 'reveal', title: 'Select in Project View', keys: ['Alt+F1'], run: revealInTree },
+  { id: 'reveal', title: 'Select in Project View', keys: ['Alt+F1'], run: () => revealInTree() },
   { id: 'project-view', title: 'Project View', keys: ['Alt+1'], run: () => toggleLeft('project') },
   { id: 'commit', title: 'Commit', keys: ['Ctrl+K', 'Alt+0'], run: () => toggleLeft('commit') },
   { id: 'git-branches', title: 'Branches and Worktrees…', keys: ['Ctrl+Shift+`'], run: () => branchSwitcher() },
@@ -2432,6 +2462,7 @@ const ACTIONS = [
   { id: 'fullscreen', title: 'Full Screen', keys: ['F11'], run: toggleFullscreen },
   { id: 'about', title: 'About nspace', keys: [], run: about },
   { id: 'close-project', title: 'Close Project', keys: [], run: () => S.project && call('close_project', { pid: S.project }) },
+  { id: 'voice.stop', title: 'Stop the Agent Speaking', keys: ['Ctrl+Shift+.'], run: speechStop },
   { id: 'voice', title: 'Talk to the Agent (press again to send)', keys: ['Ctrl+R', 'Ctrl+Alt+Space', 'Ctrl+Shift+Space'], run: voiceToggle },
   { id: 'voice-cancel', title: 'Cancel the Recording (nothing is sent)', keys: ['Ctrl+Shift+R'], run: voiceCancel },
   { id: 'voice-session', title: 'Choose the Agent Session for Voice', keys: ['Alt+Shift+A'], run: chooseSession },
@@ -3012,6 +3043,7 @@ async function start() {
   if (snap.service?.state === 'connected') host.loadAll().catch(fail);
   $('#st-voice').onclick = () => voiceToggle();
   $('#st-voice-x').onclick = (e) => { e.stopPropagation(); voiceCancel(); };
+  $('#st-speak-x').onclick = (e) => { e.stopPropagation(); speechStop(); };
   $('#branch').onclick = () => branchSwitcher();
   $('#branch').title = 'Branches and worktrees (Ctrl+Shift+`)';
   renderMenubar();

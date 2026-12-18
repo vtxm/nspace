@@ -26,15 +26,40 @@ from nspace.analysis.static.reduce import Reduced
 VERSION = "nspace.exec/1"
 
 
-def roots_of(prog: Program, files: list[str], entries: list[str]) -> list:
+def _dotted(s: str) -> str:
+    """A method's name with every separator as a dot: 'org/x/A$B.m', 'org.x.A.B#m' -> 'org.x.A.B.m'."""
+    return s.replace("#", ".").replace("/", ".").replace("$", ".")
+
+
+def entry_methods(prog: Program, e: str) -> list:
+    """The methods an entry names: an id ('pkg/A.m(desc)'), or Class.method with as much of the package as given
+    ('A.m', 'org.x.A.m', 'org/x/A.m'), nested classes with $ or a dot ('A$B.run', 'A.B.run'), # for the method
+    ('A#m'); '(desc)' after it picks an overload."""
+    e = e.strip()
+    if e in prog.methods:
+        return [prog.methods[e]] if prog.methods[e].has_code else []
+    base, paren, desc = e.partition("(")
+    want = _dotted(base)
+    out = []
+    for mid, m in prog.methods.items():
+        if not m.has_code:
+            continue
+        head, _, mdesc = mid.partition("(")
+        k = _dotted(head)
+        if (k == want or k.endswith("." + want)) and (not paren or mdesc.startswith(desc)):
+            out.append(m)
+    return out
+
+
+def roots_of(prog: Program, files: list[str], entries: list[str], missing: list | None = None) -> list:
     """The methods analysis starts from: the given entry methods, else every method of the classes of the given
-    source files, else every method of the analyzed code."""
+    source files, else every method of the analyzed code. `missing` gets the entries that name no method."""
     out = []
     if entries:
         for e in entries:
-            e2 = e.replace("#", ".")
-            hit = [m for mid, m in prog.methods.items() if m.has_code and (mid == e or mid.startswith(e2 + "(") or
-                                                                         label(mid) == e2 or mid.split("(")[0].endswith("/" + e2))]
+            hit = entry_methods(prog, e)
+            if not hit and missing is not None:
+                missing.append(e)
             out += hit
         return out
     if files:
@@ -49,6 +74,20 @@ def roots_of(prog: Program, files: list[str], entries: list[str]) -> list:
     return [m for m in prog.methods.values() if m.has_code and m.cls in prog.classes and not prog.classes[m.cls].lib]
 
 
+def not_found(prog: Program, missing: list[str]) -> str:
+    """Why entries name nothing, with the methods of the same name the analyzed code has."""
+    lines = []
+    for e in missing:
+        name = _dotted(e.partition("(")[0]).rsplit(".", 1)[-1]
+        like = sorted({label(mid) for mid, m in prog.methods.items() if m.has_code and m.name == name})
+        lines.append(f"{e!r}: no such method in the analyzed modules"
+                     + (f" (methods {name}: {', '.join(like[:8])}{' …' if len(like) > 8 else ''})" if like else
+                        f" (no method {name!r} at all: is its module among `modules`?)"))
+    return ("entries not found:\n  " + "\n  ".join(lines)
+            + "\nAn entry is Class.method (A.m, org.x.A.m, Outer$Inner.m or Outer.Inner.m), or a method id "
+              "'org/x/A.m(desc)'; '(desc)' picks an overload.")
+
+
 def entry_like(m) -> bool:
     """A method the code outside may call: not private, not a lambda body or a synthetic one."""
     return not ({"private", "synthetic", "bridge"} & m.flags) and not m.name.startswith("lambda$") and m.name != "<clinit>"
@@ -57,11 +96,15 @@ def entry_like(m) -> bool:
 def analyze(prog: Program, sem: dict, request: dict, locate=lambda rel: None, log=lambda s: None) -> dict:
     t0 = time.time()
     eng = Engine(prog, sem, log)
-    roots = roots_of(prog, request.get("files") or [], request.get("entries") or [])
+    missing: list = []
+    roots = roots_of(prog, request.get("files") or [], request.get("entries") or [], missing)
+    if missing:
+        raise LookupError(not_found(prog, missing))
     if not request.get("entries"):
         roots = [m for m in roots if entry_like(m)]
     if not roots:
-        raise LookupError("nothing to start from: no compiled methods in the given files / entries")
+        raise LookupError("nothing to start from: no compiled methods in the given files"
+                          if request.get("files") else "nothing to start from: the modules have no compiled code")
     eng.run(roots)
     b = Builder(eng)
     b.build()

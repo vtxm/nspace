@@ -57,7 +57,8 @@ general mechanism, never a single flow.
 
 * `modules` - what is analyzed (folder names like `placement-driver`, or paths); the other modules of the project
   give the class hierarchy only (calls into them are opaque).
-* `files` / `entries` - where the analysis starts (the classes of these source files, or these methods); default:
+* `files` / `entries` - where the analysis starts (the classes of these source files, or these methods: `Class.method`
+  with as much of the package as you like, `Outer$Inner.m`, or an id `org/x/A.m(desc)`); default:
   every method of the modules that outside code may call.
 * `protocol` - the steps to keep; `start` / `target` - globs over step ids (`request:*Lease*`): only what lies between.
 

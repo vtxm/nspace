@@ -90,7 +90,7 @@ def setup_static(ctx, an, root_of, ROOT):
     async def static_set_put(args, call):
         root = await root_of(args, call)
         f = ss.put(root, args["set"], args.get("where", "user"))
-        return {"written": str(f), "resolved_sources": ss.resolve(root, args["set"]["name"]).get("sources", [])}
+        return {"written": str(f), "project": root, "resolved_sources": ss.resolve(root, args["set"]["name"]).get("sources", [])}
 
     @ctx.tool("static_set_check", "Validate a semantics set without writing it", {"set": {"type": "object"}}, required=["set"],
               local=True)
@@ -153,7 +153,7 @@ def setup_static(ctx, an, root_of, ROOT):
                "set": {"type": "string", "description": "the semantics set"},
                "modules": {"type": "array", "items": {"type": "string"}, "description": "modules (folder names or paths)"},
                "files": {"type": "array", "items": {"type": "string"}},
-               "entries": {"type": "array", "items": {"type": "string"}, "description": "methods: 'Class.method' or ids"},
+               "entries": {"type": "array", "items": {"type": "string"}, "description": "methods: Class.method with as much of the package as you like (LeaseUpdater$Updater.run, org.x.LeaseUpdater$Updater.run, Outer.Inner.run), or ids 'org/x/A.m(desc)'"},
                "protocol": {"type": "string"}, "start": {"type": "array", "items": {"type": "string"}},
                "target": {"type": "array", "items": {"type": "string"}}, "language": {"type": "string"},
                "wait_seconds": {"type": "number", "default": 300}, **ROOT},

@@ -259,3 +259,36 @@ class StaticScenarioEndToEndTest(unittest.IsolatedAsyncioTestCase):
                              encoding="utf-8")
         self.assertTrue(json.loads(out.stdout)["ok"], out.stdout)
         self.assertEqual(sc["steps"][1]["text"], "Координатор предлагает лиз")
+
+
+class EntriesTest(unittest.TestCase):
+    """"передал точку входа полным именем … анализатор такое имя не распознал": every spelling of a method names it,
+    and a name that names nothing says so and how to write one."""
+
+    def setUp(self):
+        from types import SimpleNamespace as N
+        ms = ["org/apache/x/LeaseUpdater$Updater.run()V", "org/apache/x/LeaseUpdater.activate()V",
+              "org/apache/x/Other$Updater.run()V", "org/apache/x/A.m(I)V", "org/apache/x/A.m(J)V"]
+        self.prog = N(methods={m: N(has_code=True, name=m.split(".")[-1].split("(")[0]) for m in ms})
+
+    def names(self, e):
+        from nspace.analysis.static.scenario import entry_methods
+        hit = [id(x) for x in entry_methods(self.prog, e)]
+        return sorted(k for k, v in self.prog.methods.items() if id(v) in hit)
+
+    def test_spellings(self):
+        one = ["org/apache/x/LeaseUpdater$Updater.run()V"]
+        for e in ("LeaseUpdater$Updater.run", "org.apache.x.LeaseUpdater$Updater.run", "org/apache/x/LeaseUpdater$Updater.run",
+                  "LeaseUpdater.Updater.run", "x.LeaseUpdater$Updater#run", "org/apache/x/LeaseUpdater$Updater.run()V"):
+            self.assertEqual(self.names(e), one, e)
+        self.assertEqual(len(self.names("Updater.run")), 2)
+        self.assertEqual(self.names("A.m(J"), ["org/apache/x/A.m(J)V"])
+        self.assertEqual(self.names("pdater.run"), [])                    # whole names only
+
+    def test_not_found_says_what(self):
+        from nspace.analysis.static.scenario import not_found
+        t = not_found(self.prog, ["org.apache.y.LeaseUpdater$Updater.run", "Nope.zzz"])
+        self.assertIn("'org.apache.y.LeaseUpdater$Updater.run': no such method", t)
+        self.assertIn("LeaseUpdater$Updater.run", t.split("methods run:")[1])
+        self.assertIn("no method 'zzz' at all", t)
+        self.assertIn("Class.method", t)

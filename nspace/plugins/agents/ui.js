@@ -546,7 +546,7 @@ export function activate(ide) {
     title: 'Chat', area: 'right', description: 'the chat of the agent session chosen in Agents', switcher: '4',
     create(el) {
       el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
-        <button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
+        <button class="tb stop" data-a="hush" title="Stop the agent speaking (Ctrl+Shift+.)" hidden>■</button><button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
         <div class="ag-msgs"></div><div class="ag-act"></div><div class="ag-input"><div class="ag-sk" hidden></div><textarea rows="3"></textarea><button class="ag-skb" title="Run a skill (or type / at the start)">⚡</button><button class="ag-send" title="Send (Enter)">`
         + '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 8h10M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
         + '</button></div></div>';
@@ -596,6 +596,7 @@ export function activate(ide) {
       btn.onclick = submit;
       fit();
       el.querySelector('[data-a=voice]').onclick = () => ide.commands.run('voice');
+      el.querySelector('[data-a=hush]').onclick = (e) => { e.currentTarget.hidden = true; ide.commands.run('voice.stop'); };
       drawChat(true);
       clearInterval(st.timer);
       st.timer = setInterval(() => { if (st.chat?.offsetParent) pull(); }, 1500);
@@ -618,6 +619,7 @@ export function activate(ide) {
   ide.menus.add('View', 'agents.show');
   ide.backend.on('changed', (d) => { if (d.root === root()) loadList(); });
   ide.events.on('project', () => { loadList(); drawChat(true); });
+  ide.events.on('speech', (sp) => { const b = st.chat?.querySelector('[data-a=hush]'); if (b) b.hidden = sp?.state !== 'speaking'; });
   ide.events.on('voice', (v) => {
     const was = st.voice; st.voice = v;
     if (was?.state !== v?.state) drawChat(false);

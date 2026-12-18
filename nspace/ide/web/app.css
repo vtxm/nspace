@@ -286,6 +286,8 @@ body.dragging iframe { pointer-events: none; }
 #st-voice { cursor: pointer; }
 #st-voice.rec { color: #fff; background: #c0392b; padding: 0 6px; border-radius: 3px; animation: recpulse 1.2s infinite; }
 #st-voice.speaking { color: var(--acc); }
+#st-speak-x { cursor: pointer; margin-left: 4px; padding: 0 6px; border-radius: 3px; color: var(--acc); border: 1px solid var(--acc); line-height: 1.2; }
+#st-speak-x:hover { background: var(--acc); color: var(--bg); }
 #st-voice-x { cursor: pointer; margin-left: 4px; padding: 0 5px; border-radius: 3px; color: var(--fg); opacity: .75; }
 #st-voice-x:hover { opacity: 1; background: var(--hover, rgba(127,127,127,.25)); }
 @keyframes recpulse { 50% { opacity: .65; } }
