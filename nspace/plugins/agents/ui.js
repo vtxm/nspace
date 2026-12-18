@@ -107,7 +107,7 @@ export function activate(ide) {
     .ag-new b { color: var(--fg); }
     .ag-new .modes { margin-top: 8px; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; font-size: .9em; }
     .ag-new .modes label { display: contents; cursor: pointer; } .ag-new .modes .d { color: var(--mut); }
-    /* skills: typed as /name at the start of the message, or chosen with the ⚡ button */
+    /* skills: typed as /name at the start of the message */
     .ag-input { position: relative; }
     .ag-sk { position: absolute; left: 8px; right: 8px; bottom: 100%; max-height: 260px; overflow: auto; background: var(--bg2);
       border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 -4px 14px rgba(0,0,0,.35); z-index: 5; padding: 2px 0; }
@@ -115,8 +115,6 @@ export function activate(ide) {
     .ag-sk .it.sel, .ag-sk .it:hover { background: var(--hover); }
     .ag-sk .nm { color: var(--acc); flex: none; } .ag-sk .d { color: var(--mut); overflow: hidden; text-overflow: ellipsis; }
     .ag-sk .w { color: var(--mut); font-size: .85em; flex: none; margin-left: auto; }
-    .ag-skb { flex: none; width: 26px; height: 26px; padding: 0; border: none; border-radius: 50%; background: transparent; color: var(--mut); cursor: pointer; }
-    .ag-skb:hover:not(:disabled) { color: var(--acc); background: var(--hover); } .ag-skb:disabled { opacity: .35; cursor: default; }
     .ag-input { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--bg2); align-items: flex-end; }
     .ag-input textarea { flex: 1; resize: none; min-height: 4.6em; max-height: 16em; background: var(--edit); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; outline: none; }
     .ag-input textarea:focus { border-color: var(--acc); }
@@ -576,7 +574,7 @@ export function activate(ide) {
     create(el) {
       el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
         <button class="tb stop" data-a="hush" title="Stop the agent speaking (Ctrl+Shift+.)" hidden>■</button><button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
-        <div class="ag-mw"><div class="ag-msgs"></div><button class="ag-down" title="To the newest message" hidden><span style="font-size:15px">↓</span>To the newest</button></div><div class="ag-act"></div><div class="ag-input"><div class="ag-sk" hidden></div><textarea rows="3"></textarea><button class="ag-skb" title="Run a skill (or type / at the start)">⚡</button><button class="ag-send" title="Send (Enter)">`
+        <div class="ag-mw"><div class="ag-msgs"></div><button class="ag-down" title="To the newest message" hidden><span style="font-size:15px">↓</span>To the newest</button></div><div class="ag-act"></div><div class="ag-input"><div class="ag-sk" hidden></div><textarea rows="3"></textarea><button class="ag-send" title="Send (Enter)">`
         + '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 8h10M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
         + '</button></div></div>';
       st.chat = el;
@@ -585,7 +583,6 @@ export function activate(ide) {
       const fit = () => {
         input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 260)}px`;
         btn.disabled = input.disabled || !input.value.trim();
-        el.querySelector('.ag-skb').disabled = input.disabled;
       };
       const submit = async () => {
         const t = input.value.trim();
@@ -594,7 +591,7 @@ export function activate(ide) {
         try { await send(t); } catch (err) { input.value = t; fit(); ide.ui.toast(String(err.message || err)); }
       };
       // the skills: a list over the input while the message is `/name` (or after ⚡); arrows, Enter / Tab, Esc
-      const pop = el.querySelector('.ag-sk'), skb = el.querySelector('.ag-skb');
+      const pop = el.querySelector('.ag-sk');
       const sk = { items: [], i: 0, forced: false };
       const hide = () => { pop.hidden = true; sk.items = []; sk.forced = false; };
       const pick = (x) => { input.value = `/${x.name} ${input.value.replace(/^\/\S*\s?/, '')}`; hide(); fit(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); };
@@ -611,7 +608,6 @@ export function activate(ide) {
         pop.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
       };
       pop.addEventListener('mousedown', (e) => { const it = e.target.closest('[data-i]'); if (it) { e.preventDefault(); pick(sk.items[+it.dataset.i]); } });
-      skb.onclick = () => { if (!pop.hidden) return hide(); sk.forced = true; sk.i = 0; showSkills(); input.focus(); };
       input.addEventListener('input', () => { fit(); sk.i = 0; showSkills(); });
       input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) hide(); }, 150));
       input.addEventListener('keydown', (e) => {
