@@ -42,6 +42,53 @@ class StdioBridgeTest(unittest.IsolatedAsyncioTestCase):
             await srv.close()
             await s.stop()
 
+    # "я все перезапустил и новую сессию завел": the app started the session before the service; the bridge must not
+    # fail initialize (Claude Code drops the server for the session), and gets the tools once the service is up
+    async def test_a_session_started_before_the_service_gets_nspace_when_it_starts(self):
+        import socket
+        from aiohttp.test_utils import TestServer
+        from nspace.web.server import make_app
+        from tests.helpers import make_service
+        with socket.socket() as so:
+            so.bind(("127.0.0.1", 0))
+            port = so.getsockname()[1]
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+        env.update(PYTHONPATH=str(ROOT), CLAUDE_CODE_SESSION_ID="late-1", NSPACE_CHANNEL="0", NSPACE_MCP_WAIT="1")
+        p = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "nspace", "mcp-stdio", "--url", f"http://127.0.0.1:{port}", env=env,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        s = srv = None
+
+        async def say(m):
+            p.stdin.write((json.dumps(m) + "\n").encode("utf-8"))
+            await p.stdin.drain()
+
+        async def read():
+            return json.loads(await asyncio.wait_for(p.stdout.readline(), 20))
+        try:
+            await say({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+                       "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})
+            init = await read()
+            self.assertTrue(init["result"]["capabilities"]["tools"]["listChanged"])
+            await say({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            await say({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+            self.assertEqual((await read())["result"]["tools"], [])
+            s, tmp = make_service()
+            await s.start()
+            srv = TestServer(make_app(s), port=port)
+            await srv.start_server()
+            self.assertEqual((await read())["method"], "notifications/tools/list_changed")
+            await say({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+            self.assertIn("speak", {t["name"] for t in (await read())["result"]["tools"]})
+            self.assertTrue(any(m.get("session_id") == "late-1" for m in s.mcp.sessions.values()))
+        finally:
+            p.kill()
+            await p.wait()
+            if srv:
+                await srv.close()
+            if s:
+                await s.stop()
+
     # the Claude app starts sessions without channels: the session hears nspace through `nspace listen` (Monitor), which
     # knows its session from Claude Code's environment and takes messages to any transcript of the app's session
     async def test_listen_in_a_session_wakes_it_with_the_message(self):

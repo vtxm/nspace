@@ -7,9 +7,9 @@
 // how a queued message reaches the session (chat rpc: delivery)
 const DELIVERY = {
   channel: 'Delivering through the nspace channel…',
-  mcp: 'Waits for the agent\'s next call to nspace: the session does not listen yet. nspace asks a new session to start its listener when it begins its first turn; in an older one ask the agent to run `nspace listen` with the Monitor tool',
+  mcp: 'Waits for the agent\'s next call to nspace: the session does not listen yet. nspace asks a new session to start its listener when it begins its first turn; in an older one ask the agent to run `nspace listen --once` as a background command',
   listen: 'Delivering: the session listens to nspace (nspace listen), its agent gets the message at once',
-  restart: 'nspace is not in this session yet: it was started before nspace\'s MCP server was registered for the project. Restart the session (close it and resume it in Claude), then the message is delivered',
+  restart: 'The message waits: nspace is not connected in this session (it started while the nspace service was not running, or before nspace was registered for the project). Restart the session in Claude; sessions started from now on connect even when the service starts later',
   none: 'nspace is not registered for this project: Connect Claude in the Agents panel, then restart the session',
 };
 export function activate(ide) {
@@ -663,6 +663,12 @@ export function activate(ide) {
   ide.events.on('voice', (v) => {
     const was = st.voice; st.voice = v;
     if (was?.state !== v?.state) drawChat(false);
-    if (v?.state === 'idle' && was && was.state !== 'idle') pull();     // the message is in the inbox now: read it at once
+    if (v?.state === 'idle' && was && was.state !== 'idle') {
+      // the message is in the inbox now: read it at once; if the session cannot get it, no waiting beeps
+      pull().then(() => {
+        const p = mine(), c = p.sel && p.chats.get(keyOf(p.sel));
+        if (v.heard && c && (c.delivery === 'none' || c.delivery === 'restart') && c.queued?.length) ide.agent.undeliverable('The session cannot get the message now: nspace is not connected in it (see the chat)');
+      }).catch(() => {});
+    }
   });
 }

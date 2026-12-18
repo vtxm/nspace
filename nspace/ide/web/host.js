@@ -663,6 +663,8 @@ export class PluginHost {
         current: () => d.call('voice_session').catch(() => null),
         // what the user points at in this plugin's view while they speak ({clicked, ...}): sent with their words
         point: (what) => !!(d.point && d.point(what)),
+        // the message cannot reach the session now: no waiting beeps, the reason in the status line
+        undeliverable: (why) => d.undeliverable && d.undeliverable(why),
         skill: (skill, args, text) => d.call('agent_send', {
           text: `/${skill}${args && Object.keys(args).length ? ` ${JSON.stringify(args)}` : ''}${text ? `\n\n${text}` : ''}`,
           meta: { plugin: name, skill } }),

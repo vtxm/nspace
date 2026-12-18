@@ -177,6 +177,7 @@ const dock = new Dock({
 const host = new PluginHost({
   call, dock, actions: actionsApi, menus: menusApi,
   point: (what) => pointing.mark(what),
+  undeliverable: (why) => { cue.stop(); if (why) status(why); },
   appearance: { get: () => appearance.get(), set: (p) => appearance.set(p), themes: () => THEMES.slice() },
   ui: {
     toast, status, contextMenu,
