@@ -264,7 +264,7 @@ export class Editor {
   /**
    * opts: {doc, language, readOnly, onChange(view), onCursor({line, col, selection}), onCtrlClick({line, col}),
    *        onMarkClick(line), keys: [{key, run}] (editor-local bindings), wrap,
-   *        onGutterMenu(line, event, blameOn) (right click right of the line numbers), onBlameClick(row)}
+   *        onGutterMenu(line, event, blameOn) (right click right of the line numbers), onBlameClick(row, event): a click; Ctrl+click}
    */
   constructor(parent, opts = {}) {
     this.opts = opts;
@@ -331,7 +331,7 @@ export class Editor {
           const b = view.state.field(blameField);
           if (e.button !== 0 || !b || !opts.onBlameClick) return false;
           const r = b.rows[view.state.doc.lineAt(line.from).number - 1];
-          if (r?.hash) opts.onBlameClick(r);
+          if (r?.hash) opts.onBlameClick(r, e);
           return !!r?.hash;
         },
       },

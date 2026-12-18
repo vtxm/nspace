@@ -479,7 +479,7 @@ async function loadTab(t) {
            : { title: 'Annotate with Git Blame', run: () => blame(t) },
         { title: `Toggle Bookmark on line ${line}`, run: () => toggleBookmark(t, line) },
       ], { x: e.clientX, y: e.clientY }),
-      onBlameClick: (row) => blameCommit(t, row),
+      onBlameClick: (row, e) => blameCommit(t, row, e),
     });
     // unsaved text goes to the language server, so errors follow the typing
     // autosave, as in IDEA: a file of an open project that exists on disk is saved a moment after the typing stops
@@ -917,9 +917,11 @@ async function blame(t) {
     t.editor.setBlame(r.lines);
   } catch (e) { toast(`Blame: ${e.message || e}`); }
 }
-function blameCommit(t, row) {
+// a click on an annotation: the git history with its commit selected; Ctrl+click: the commit's change of the file
+function blameCommit(t, row, e = {}) {
   const p = S.snap.projects.find((x) => x.id === t.project) || curProject();
   if (!p) return;
+  if (!(e.ctrlKey || e.metaKey)) { gitHistory(null, { select: row.hash }).catch(fail); return; }
   const rel = t.path.replace(/\\/g, '/').slice(p.root.replace(/\\/g, '/').length + 1);
   openDiff({ rel, name: base(t.path) }, row.hash, { pid: p.id }).catch(fail);
 }
@@ -1685,7 +1687,7 @@ function historyHere() {
   }
   return gitHistory();
 }
-async function gitHistory(path) {
+async function gitHistory(path, opts = {}) {
   if (!S.project) return;
   const pid = S.project;               // the panel stays this project's (it is put away when another one is active)
   const wrap = document.createElement('div');
@@ -1697,6 +1699,7 @@ async function gitHistory(path) {
   showBottom(htitle, wrap);
   const input = $('input', wrap), list = $('.commits', wrap), files = $('.files', wrap);
   let rows = [], sel = 0, frows = [], fsel = 0, gen = 0, ftree = [], fcollapsed = new Set();
+  let want = opts.select || null;
   // several commits (Ctrl+click, Shift+click, Shift+arrows): the files show what changed across them - from the
   // oldest one's parent to the newest (`fromParent`), or between the oldest and the newest ("between them")
   let msel = new Set([0]), anchor = 0, fromParent = true, range = null;
@@ -1771,7 +1774,16 @@ async function gitHistory(path) {
     const my = ++gen;
     const r = await call('git_log', { pid, query: input.value, path: path || null, limit: 500 });
     if (my !== gen) return;
-    rows = r; sel = 0; msel = new Set([0]); anchor = 0; draw(); loadFiles();
+    rows = r; sel = 0;
+    if (want) {          // a commit to show (a click on a blame annotation): selected; not among the latest, searched for
+      const i = rows.findIndex((c) => c.hash.startsWith(want) || want.startsWith(c.hash));
+      if (i < 0 && !input.value) {
+        input.value = want; $('.log-search', wrap).classList.remove('hidden'); want = null; load(); return;
+      }
+      sel = Math.max(0, i); want = null;
+      list.focus();
+    }
+    msel = new Set([sel]); anchor = sel; draw(); loadFiles();
   }, 150);
   input.oninput = load;
   // the selection: a click picks one; Ctrl+click adds / removes one; Shift+click (or Shift+arrows) a range from the anchor

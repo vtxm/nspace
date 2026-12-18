@@ -84,6 +84,9 @@ def setup(ctx):
             ctx.log.info("cannot show the graph: %s", e)
         return None
 
+    from nspace.plugins.analysis.static_tools import setup_static
+    setup_static(ctx, an, root_of, ROOT)
+
     # ------------------------------------------------------------------ tools
     @ctx.tool("exec_status", "Execution graph analysis of a project: analyzers, inputs found (compiled classes), "
                              "facts built, loaded size", {**ROOT})

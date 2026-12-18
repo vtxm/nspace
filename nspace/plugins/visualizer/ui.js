@@ -43,6 +43,10 @@ export function activate(ide) {
     if (m.type === 'execviz.ready') { ready = true; for (const x of pending) frame.contentWindow.postMessage(x, '*'); }
     // one after another: a tab's blink must not let the next step's code overtake it
     if (m.type === 'execviz.code' && m.focus) chain = chain.then(() => showCode(m)).catch((err) => console.warn('visualizer: code', err));
+    // a scenario from static analysis: each step's places in the project's files (scenarios/<ID>.anchors.json)
+    if (m.type === 'execviz.step' && m.scenario && !m.intro && m.step) {
+      chain = chain.then(() => showAnchors(m.scenario, m.step)).catch((err) => console.warn('visualizer: anchors', err));
+    }
   };
 
   // ---- the code of a change in the editor: a diff tab per file (before | after, as the scenario's source resolved it:
@@ -58,6 +62,24 @@ export function activate(ide) {
     }
     return sources.get(id);
   };
+  const anchorsOf = new Map();       // scenario id -> its anchors or null (not a static scenario)
+  let lastAnchor = null;
+  async function showAnchors(id, step) {
+    if (!anchorsOf.has(id)) {
+      anchorsOf.set(id, await fetch(`/viz/data/scenarios/${encodeURIComponent(id)}.anchors.json`, { cache: 'no-cache' })
+        .then((r) => (r.ok ? r.json() : null)).catch(() => null));
+    }
+    const a = anchorsOf.get(id);
+    const at = a?.steps?.[String(step)];
+    if (!at || !at.length) return;
+    const key = `${id}:${step}`;
+    if (key === lastAnchor) return;
+    lastAnchor = key;
+    ide.editor.clear('viz-static');
+    const first = at[0];
+    const path = a.root && !/^[A-Za-z]:|^\//.test(first.file) ? `${a.root.replace(/[\\/]$/, '')}/${first.file}` : first.file;
+    await ide.editor.open(path, { line: first.line, highlight: 'viz-static', message: `${first.method}${first.context ? ` (${first.context})` : ''}` });
+  }
   let shown = null;                   // the diff tab key the code is in now
   const label = (src) => {
     const short = (x) => (/^[0-9a-f]{12,}$/.test(x) ? x.slice(0, 8) : x);
@@ -94,6 +116,8 @@ export function activate(ide) {
 
   const open = (id, { step = null, alternative = null } = {}) => {
     sources.delete(id);             // a scenario written again: its code too
+    anchorsOf.delete(id);
+    lastAnchor = null;
     send({ type: 'execviz.load', url: `scenarios/${encodeURIComponent(id)}.json` });
     if (alternative) send({ type: 'execviz.setAlternative', alternative });   // a bug's fix: the correct run
     if (step) send({ type: 'execviz.seek', step });

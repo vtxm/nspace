@@ -12,6 +12,7 @@ compiles them (a JDK 17+: the one of the Java language server, [plugins.analysis
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import glob
 import hashlib
 import json
@@ -149,6 +150,47 @@ def discover(root: str, cfg: dict) -> dict | None:
     return {"app": dirs, "lib": libs}
 
 
+def pick_modules(root: str, dirs: list[str], modules: list[str]) -> tuple[list[str], list[str]]:
+    """The class folders of the named modules (a module: a folder name like "placement-driver", a path under the
+    root, or a glob) and the rest; no modules: everything is analyzed."""
+    if not modules:
+        return dirs, []
+    app = []
+    rootn = os.path.normcase(os.path.realpath(root))
+    for d in dirs:
+        rel = os.path.relpath(os.path.normcase(os.path.realpath(d)), rootn).replace("\\", "/")
+        parts = rel.split("/")
+        mod = rel.split("/build/")[0].split("/target/")[0].split("/out/")[0]
+        for m in modules:
+            m2 = m.replace("\\", "/").strip("/").lower()
+            if m2 in parts or mod == m2 or mod.endswith("/" + m2) or fnmatch.fnmatch(mod, m2) or \
+                    os.path.normcase(os.path.realpath(m)) == os.path.normcase(os.path.realpath(d)):
+                app.append(d)
+                break
+    if not app:
+        raise LookupError(f"no compiled classes of modules {modules}; modules with classes: "
+                          + ", ".join(sorted({os.path.relpath(d, root).replace(os.sep, '/').split('/build/')[0] for d in dirs})[:60]))
+    return app, [d for d in dirs if d not in app]
+
+
+def newest(dirs: list[str]) -> float:
+    """The newest class file under the folders (a rebuild of the project changes it)."""
+    t = 0.0
+    for d in dirs:
+        for dp, _, fns in os.walk(d):
+            for fn in fns:
+                if fn.endswith(".class"):
+                    try:
+                        t = max(t, os.stat(os.path.join(dp, fn)).st_mtime)
+                    except OSError:
+                        pass
+    return t
+
+
+def _no_window() -> dict:
+    return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
+
+
 def setup(ctx):
     an = analysis(ctx.service)
     an.rules.add_pack("java.concurrent", PACK, "java.util.concurrent: CompletableFuture stages, executors, threads, timers")
@@ -174,10 +216,49 @@ def setup(ctx):
         ctx.log.info("java facts for %s: %s", root, err.strip().splitlines()[-1] if err.strip() else "")
         return str(out)
 
+    async def extract_ir(root: str, req: dict, out_dir: Path, progress) -> dict:
+        """The SSA code of the chosen modules (their compiled classes), the other modules' classes as the hierarchy;
+        cached until a class file of them changes."""
+        found = discover(root, cfg)
+        if not found:
+            raise LookupError(f"no compiled classes under {root}: build the project first")
+        app, lib = pick_modules(root, found["app"], req.get("modules") or [])
+        lib = lib + found.get("lib", [])
+        src = hashlib.sha1((Path(__file__).parent / "Extract.java").read_bytes()).hexdigest()
+        stamp = hashlib.sha1(json.dumps([app, lib, newest(app + lib), src]).encode()).hexdigest()[:16]
+        out = out_dir / f"java-{stamp}.ir.jsonl.gz"
+        info = {"ir": str(out), "app": app, "lib_dirs": len(lib), "cached": out.exists()}
+        if out.exists():
+            return info
+        java = find_java(cfg)
+        cp, main = await asyncio.to_thread(ensure_extractor, java, lambda m: (ctx.log.info(m), progress(m)))
+        reqf = out.with_suffix(".request.json")
+        tmp = out.with_suffix(".part")
+        reqf.write_text(json.dumps({"mode": "ir", "app": app, "lib": lib, "out": str(tmp)}), encoding="utf-8")
+        progress(f"reading the code of {len(app)} module(s) with WALA")
+
+        def run():
+            return subprocess.run([java, f"-Xmx{cfg.get('xmx', '4g')}", "-XX:+UseParallelGC", "-cp", cp + os.pathsep + main,
+                                   "Extract", str(reqf)], capture_output=True, text=True, timeout=float(cfg.get("timeout", 1800)),
+                                  **_no_window())
+        r = await asyncio.to_thread(run)
+        err = "\n".join(line for line in r.stderr.splitlines() if not line.startswith("WARNING"))
+        if r.returncode or not tmp.exists():
+            raise RuntimeError(f"the extractor failed ({r.returncode}): {err[-3000:]}")
+        tmp.replace(out)
+        for old in sorted(out_dir.glob("java-*.ir.jsonl.gz"), key=lambda f: f.stat().st_mtime)[:-6]:
+            old.unlink(missing_ok=True)       # keep the last few module sets
+        info["cached"] = False
+        return info
+
     an.register(Analyzer("java", lambda root: discover(root, cfg), extract, ctx.name,
-                         "compiled classes read with WALA"))
+                         "compiled classes read with WALA", extract_ir))
+    from nspace.analysis.semsets import get as semsets
+    from nspace.plugins.analysis_java.pack import PACK as SEM_PACK
+    semsets(ctx.service).add_pack(SEM_PACK)
 
     def unload():
         an.unregister_owner(ctx.name)
         an.rules.remove_pack("java.concurrent")
+        semsets(ctx.service).remove_pack("java.concurrent")
     ctx.on_unload(unload)

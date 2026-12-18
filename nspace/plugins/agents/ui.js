@@ -38,6 +38,18 @@ export function activate(ide) {
     .ag-vbtn:hover:not(:disabled) { background: var(--bg3); }
     .ag-vbtn:disabled { border-color: var(--border); color: var(--mut); cursor: default; }
     .ag-viz .id { color: var(--mut); font-size: .85em; white-space: nowrap; }
+    /* a call of the static analysis: what went in (always shown), what came out (unfolds), the raw JSON */
+    .ag-st { border: 1px solid var(--border); border-left: 3px solid var(--acc); border-radius: 6px; padding: 6px 10px; font-size: .92em; }
+    .ag-st .hd { display: flex; gap: 8px; align-items: baseline; }
+    .ag-st .hd b { color: var(--fg); font-weight: 600; } .ag-st .hd .stt { margin-left: auto; color: var(--mut); white-space: nowrap; }
+    .ag-st .hd .stt.ok { color: #98c379; } .ag-st .hd .stt.err { color: #e06c75; }
+    .ag-st table { border-collapse: collapse; margin: 4px 0 2px; }
+    .ag-st td { padding: 1px 10px 1px 0; vertical-align: top; } .ag-st td:first-child { color: var(--mut); white-space: nowrap; }
+    .ag-st details { margin-top: 4px; } .ag-st summary { cursor: pointer; color: var(--mut); }
+    .ag-st ol { margin: 4px 0; padding-left: 22px; } .ag-st li { margin: 1px 0; }
+    .ag-st .k { color: var(--mut); font-size: .85em; } .ag-st .at { color: var(--mut); font-size: .85em; }
+    .ag-st pre { max-height: 300px; overflow: auto; background: var(--edit); padding: 6px; border-radius: 4px; font-size: .85em; white-space: pre-wrap; }
+    .ag-st .warn { color: #d19a66; }
     /* Files: what the session's agent sent, a tab of its own next to Chat */
     .ag-files { display: flex; flex-direction: column; flex: 1; min-height: 0; }
     .ag-files .tabs { display: flex; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid var(--border); background: var(--bg2); }
@@ -299,8 +311,11 @@ export function activate(ide) {
     const stick = reset || box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
     // the agent's tool calls between two messages: one folded line ("▸ 12 actions"), as a chat reads
     const parts = [];
+    const results = new Map(c.msgs.filter((x) => x.role === 'result').map((x) => [x.call, x]));
     for (let i = 0; i < c.msgs.length;) {
       const m = c.msgs[i];
+      if (m.role === 'result') { i++; continue; }
+      if (m.role === 'static') { parts.push(staticCard(m, results.get(m.call), `st${i}`, c.openTools)); i++; continue; }
       if (m.role === 'tool') {
         let j = i; while (j < c.msgs.length && c.msgs[j].role === 'tool') j++;
         const n = j - i, k = `${i}`;
@@ -338,10 +353,60 @@ export function activate(ide) {
       if (m) copyText(m.text).then(() => { b.innerHTML = ICON_DONE; b.classList.add('done'); b.title = 'Copied';
         setTimeout(() => { b.innerHTML = ICON_COPY; b.classList.remove('done'); b.title = 'Copy the message'; }, 1200); });
     };
-    box.querySelectorAll('.ag-tools').forEach((d) => d.addEventListener('toggle', () => {
+    box.querySelectorAll('.ag-tools, .ag-st details').forEach((d) => d.addEventListener('toggle', () => {
       c.openTools = c.openTools || new Set();
       d.open ? c.openTools.add(d.dataset.k) : c.openTools.delete(d.dataset.k);
     }));
+  }
+  // ---- a call of the static analysis in the chat, deterministically from its arguments and result
+  const TOOL_NAMES = { static_analyze: '🔬 Static analysis', static_show: '▶ Static scenario shown',
+    static_annotate: '✎ Words of the steps', static_set_put: '⚙ Semantics set' };
+  const list = (v) => (Array.isArray(v) ? v.join(', ') : v);
+  function staticInputs(m) {
+    const a = m.args || {};
+    if (m.tool === 'static_set_put') {
+      const st = a.set || {};
+      const n = (x) => (Array.isArray(x) ? x.length : 0);
+      return [['set', `${st.name || '?'}${a.where ? ` (${a.where})` : ''}`], ['extends', list(st.extends)],
+        ['sites', (st.sites || []).map((x) => `${x.id} (${x.kind})`).join(', ')],
+        ['handlers', n(st.messages?.handlers)], ['commands', n(st.commands?.apply)], ['assumptions', n(st.assumptions)],
+        ['protocols', (st.protocols || []).map((x) => x.name).join(', ')]].filter((x) => x[1]);
+    }
+    if (m.tool === 'static_annotate') {
+      const nt = a.notes || {};
+      return [['scenario', a.id], ['title', nt.title], ['steps', Object.keys(nt.steps || {}).length || '']].filter((x) => x[1]);
+    }
+    if (m.tool === 'static_show') return [['scenario', a.id], ['voice', a.voice === false ? 'no' : 'yes'], ['language', a.lang]].filter((x) => x[1]);
+    return [['scenario', a.title ? `${a.title} (${a.id})` : a.id], ['semantics', a.set], ['language', a.language],
+      ['modules', list(a.modules)], ['files', list(a.files)], ['entries', list(a.entries)], ['protocol', a.protocol],
+      ['from', list(a.start)], ['to', list(a.target)]].filter((x) => x[1]);
+  }
+  function staticResult(m, r) {
+    const res = r?.result?.result ?? r?.result;
+    if (!r) return '';
+    if (m.tool !== 'static_analyze' || !res || typeof res !== 'object' || !res.run) {
+      return `<pre>${esc(typeof res === 'string' ? res : JSON.stringify(r.result, null, 1))}</pre>`;
+    }
+    const s = res.stats || {};
+    const inc = res.incomplete?.counts || {};
+    return `<div class="k">${s.method_contexts} method contexts · graph ${s.graph_nodes} nodes / ${s.graph_edges} edges · ${s.seconds} s`
+      + `${s.messages?.length ? ` · messages: ${esc(s.messages.join(', '))}` : ''}${s.commands?.length ? ` · commands: ${esc(s.commands.join(', '))}` : ''}</div>`
+      + `<ol>${res.run.map((x) => `<li><span class="k">${esc(x.kind)}</span> ${esc(x.id.replace(/^[a-z]+:/, ''))} <span class="at">${esc((x.at || [])[0] || '')}</span></li>`).join('')}</ol>`
+      + (res.edges?.length ? `<details><summary>order: ${res.edges.length} edges</summary><div class="k">${res.edges.map(esc).join('<br>')}</div></details>` : '')
+      + (Object.keys(inc).length ? `<div class="warn">not followed: ${Object.entries(inc).map(([k, n]) => `${esc(k)} ${n}`).join(', ')}</div>` : '');
+  }
+  function staticCard(m, r, k, open) {
+    const err = r?.error || r?.result?.status === 'failed' || r?.result?.error;
+    const stt = !r ? '<span class="stt">…</span>' : err ? '<span class="stt err">✕ failed</span>' : '<span class="stt ok">✓</span>';
+    const rows = staticInputs(m).map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(String(b))}</td></tr>`).join('');
+    const failed = err ? `<div class="warn">${esc(String(r.result?.error || (typeof r.result === 'string' ? r.result : '')).slice(0, 600))}</div>` : '';
+    const res = r && !err ? staticResult(m, r) : '';
+    const shown = m.tool === 'static_show' && !err && r?.result?.result?.id;
+    const det = (key, label, body) => `<details data-k="${key}"${open?.has(key) ? ' open' : ''}><summary>${label}</summary>${body}</details>`;
+    return `<div class="ag-st"><div class="hd"><b>${TOOL_NAMES[m.tool] || esc(m.tool)}</b>${stt}</div><table>${rows}</table>${failed}`
+      + (shown ? `<div class="ag-viz"><button class="ag-vbtn" data-viz="${esc(r.result.result.id)}">▶ ${esc(r.result.result.id)}</button></div>` : '')
+      + (res ? det(`${k}r`, m.tool === 'static_analyze' ? 'steps and order' : 'result', res) : '')
+      + det(`${k}j`, 'JSON', `<pre>${esc(JSON.stringify({ args: m.args, result: r?.result }, null, 1))}</pre>`) + '</div>';
   }
   // Files: what the session's agent sent, by kind (a tab each; now its visualizations)
   async function drawFiles() {

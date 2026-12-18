@@ -277,6 +277,21 @@ def nspace_messages(text: str, ts) -> list[dict]:
     return out
 
 
+STATIC_RE = re.compile(r"(?:^|__)(static_(?:analyze|show|annotate|set_put))$")
+
+
+def _tool_result(p: dict):
+    """The result of a static analysis call (parsed JSON when it is JSON); other tool results are not kept."""
+    c = p.get("content")
+    text = c if isinstance(c, str) else "".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
+    if '"stats"' not in text and '"job"' not in text and '"written"' not in text and '"annotated"' not in text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text[:4000]
+
+
 def viz_of(p: dict) -> dict | None:
     """The visualization of a tool call: viz_add {scenario: {id, title}} or viz_open {id} -> {id, title, made}."""
     name, inp = str(p.get("name", "")), p.get("input") or {}
@@ -348,6 +363,14 @@ def chat_of(e: dict) -> list[dict]:
                 and isinstance((p.get("input") or {}).get("text"), str):
             # what the agent said aloud is its answer: the chat shows it as the agent's message
             out.append({"role": "assistant", "kind": "speak", "text": p["input"]["text"], "ts": ts})
+        elif p.get("type") == "tool_use" and t == "assistant" and STATIC_RE.search(str(p.get("name", ""))):
+            # a call of the static analysis: a card in the chat (what went in; its result comes with tool_result)
+            out.append({"role": "static", "tool": STATIC_RE.search(p["name"]).group(1), "call": p.get("id"),
+                        "args": p.get("input") if isinstance(p.get("input"), dict) else {}, "ts": ts})
+        elif p.get("type") == "tool_result" and t == "user" and p.get("tool_use_id"):
+            res = _tool_result(p)
+            if res is not None:
+                out.append({"role": "result", "call": p["tool_use_id"], "result": res, "error": bool(p.get("is_error")), "ts": ts})
         elif p.get("type") == "tool_use" and t == "assistant" and viz_of(p):
             # a visualization the agent made or showed: a link in the chat that opens it
             out.append({"role": "viz", **viz_of(p), "ts": ts})

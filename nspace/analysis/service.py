@@ -35,6 +35,8 @@ class Analyzer:
     extract: Callable[..., Awaitable[str]]                        # (root, inputs, out_path, log) -> facts path
     owner: str = ""
     description: str = ""
+    # the whole code for the static scenario engine: (root, {"modules": [...]}, out_path, progress) -> {"ir", "app", ...}
+    extract_ir: Callable[..., Awaitable[dict]] | None = None
 
 
 @dataclass
