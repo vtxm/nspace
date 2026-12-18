@@ -83,6 +83,15 @@ class HttpTest(unittest.IsolatedAsyncioTestCase):
                                    headers={**self.h, "Mcp-Session-Id": sid})
         self.assertIn("instance", (await r.json())["result"]["content"][0]["text"])
 
+    async def test_a_restarted_service_binds_the_connection_again(self):
+        """After a restart the service does not know the bridge's Mcp-Session-Id: the agent's session, sent with every
+        request, binds it again (else its tool calls and jobs are nobody's: no progress in its chat)."""
+        r = await self.client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                                 "params": {"name": "nspace_status", "arguments": {}}},
+                                   headers={**self.h, "Mcp-Session-Id": "from-before-the-restart", "X-Agent-Session": "S-9"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.s.mcp._bound("from-before-the-restart"), "S-9")
+
     async def test_frontend_and_batch_flow(self):
         r = await self.client.post("/api/frontends/register", json={"kind": "vscode", "meta_schema": {"branch": "string"}}, headers=self.h)
         fe = (await r.json())["id"]

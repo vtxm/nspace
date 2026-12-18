@@ -5,6 +5,8 @@ import asyncio
 import json
 import shutil
 
+from nspace.code import camel
+
 EXCLUDES = ["!.git", "!node_modules", "!.gradle", "!build", "!target", "!.venv", "!out", "!.idea", "!.nspace"]
 
 
@@ -49,12 +51,33 @@ async def _lines(args: list[str], cwd: str, limit: int, parse) -> tuple[list[dic
         raise
 
 
+def file_mask(mask: str | None):
+    """Find in Files' file mask, as IDEA's: globs split by commas (`*.java, *.kt`), `!` excludes (`!*Test.java`). A glob
+    without `/` is the file name's, one with `/` the path's (`src/**`). A predicate on a relative path, or None: all."""
+    import fnmatch
+    parts = [x.strip() for x in (mask or "").split(",") if x.strip()]
+    if not parts:
+        return None
+    inc = [x for x in parts if not x.startswith("!")]
+    exc = [x[1:].strip() for x in parts if x.startswith("!")]
+
+    def hit(g, path):
+        g = g.replace("\\", "/")
+        if "/" in g:
+            return fnmatch.fnmatch(path, g) or fnmatch.fnmatch(path, "*/" + g.lstrip("/"))
+        return fnmatch.fnmatch(path.rsplit("/", 1)[-1], g)
+    return lambda path: (not inc or any(hit(g, path) for g in inc)) and not any(hit(g, path) for g in exc)
+
+
 async def text(root: str, query: str, case_sensitive: bool = False, word: bool = False,
-               limit: int = 1500) -> tuple[list[dict], bool, str]:
+               limit: int = 1500, mask: str | None = None) -> tuple[list[dict], bool, str]:
     """(rows, limited, tool)"""
+    ok = file_mask(mask)
     if shutil.which("rg"):
         args = ["rg", "--json", "--hidden", "--fixed-strings", "--no-messages"]
         for g in EXCLUDES:
+            args += ["-g", g]
+        for g in [x.strip() for x in (mask or "").split(",") if x.strip()]:
             args += ["-g", g]
         args.append("--case-sensitive" if case_sensitive or word else "--ignore-case")
         if word:
@@ -68,7 +91,9 @@ async def text(root: str, query: str, case_sensitive: bool = False, word: bool =
             if ev.get("type") != "match":
                 return
             d = ev["data"]
-            path = (d.get("path") or {}).get("text", "").removeprefix("./").replace("\\", "/")
+            path = (d.get("path") or {}).get("text", "").replace("\\", "/").removeprefix("./")
+            if ok and not ok(path):
+                return
             full = (d.get("lines") or {}).get("text", "").rstrip("\n")
             b = full.encode("utf-8")
             for m in d.get("submatches", []):
@@ -87,7 +112,7 @@ async def text(root: str, query: str, case_sensitive: bool = False, word: bool =
 
     def parse_git(line, rows):
         parts = line.split(":", 3)
-        if len(parts) == 4 and parts[1].isdigit():
+        if len(parts) == 4 and parts[1].isdigit() and (not ok or ok(parts[0])):
             full = parts[3]
             rows.append({"path": parts[0], "line": int(parts[1]), "col": int(parts[2]), "text": full.strip(),
                          "text_full": full})
@@ -96,7 +121,6 @@ async def text(root: str, query: str, case_sensitive: bool = False, word: bool =
 
 
 async def files(root: str, needle: str, limit: int = 1500) -> tuple[list[dict], bool, str]:
-    n = needle.lower()
     if shutil.which("rg"):
         args = ["rg", "--files", "--hidden", "--no-messages"]
         for g in EXCLUDES:
@@ -107,9 +131,10 @@ async def files(root: str, needle: str, limit: int = 1500) -> tuple[list[dict], 
         tool = "git ls-files"
 
     def parse(line, rows):
-        p = line.removeprefix("./").replace("\\", "/")
-        if n in p.lower():
-            rows.append({"path": p, "line": 1, "col": 1})
+        p = line.replace("\\", "/").removeprefix("./")
+        k = camel.path_rank(needle, p)              # as IDEA: CamelHumps on the file name (camel.py)
+        if k is not None:
+            rows.append({"path": p, "line": 1, "col": 1, "_k": k})
     rows, limited = await _lines(args, root, limit, parse)
-    rows.sort(key=lambda r: (n not in r["path"].rsplit("/", 1)[-1].lower(), len(r["path"])))
+    rows.sort(key=lambda r: r.pop("_k"))
     return rows, limited, tool

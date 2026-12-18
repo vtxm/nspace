@@ -1,3 +1,4 @@
+import pytest
 import asyncio
 import os
 import shutil
@@ -90,8 +91,17 @@ class CodeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(u["groups"][1]["files"][0]["containers"][0]["container"], "Child.run")
         s = await self.q(file=str(self.wt / "src/Child.java"), kind="structure")
         self.assertEqual([r["name"] for r in s["rows"]], ["Child", "run", "helper"])
+        # File Structure shows visibility (as IDEA): Java's default is package-private
+        self.assertEqual([(r["name"], r.get("vis"), r.get("sub")) for r in s["rows"]],
+                         [("Child", "package", "class"), ("run", "package", "method"), ("helper", "package", "method")])
         nxt = await self.q(file=str(self.wt / "src/Child.java"), kind="next", line=2)
         self.assertEqual(nxt["rows"][0]["name"], "helper")
+        # a side of a diff (the file at HEAD, at a commit): the members of the given text, not of the file on disk
+        old = "class Child {\n\n  void before() {}\n  void run() {}\n}\n"
+        s = await self.q(file=str(self.wt / "src/Child.java"), kind="structure", text=old)
+        self.assertEqual([(r["name"], r["line"]) for r in s["rows"]], [("Child", 1), ("before", 3), ("run", 4)])
+        nxt = await self.q(file=str(self.wt / "src/Child.java"), kind="next", line=3, text=old)
+        self.assertEqual(nxt["rows"][0]["name"], "run")
         md = await self.q(file=str(self.repo / "README.md"), kind="structure")
         self.assertEqual([r["name"] for r in md["rows"]], ["Title", "Section"])
         files = await self.q(workspace=str(self.wt), kind="files", query="kid")
@@ -291,7 +301,7 @@ class PlainFolderTest(unittest.IsolatedAsyncioTestCase):
     async def wait_for(self, kind, query, n=1):
         for _ in range(100):
             rows = (await self.code.query({"workspace": str(self.dir), "kind": kind, "query": query}))["rows"]
-            if len(rows) >= n:
+            if len(rows) >= n and (kind != "classes" or all("name" in r for r in rows)):   # not the files' fallback
                 return rows
             await asyncio.sleep(0.1)
         self.fail(f"{kind} {query!r}: not found")
@@ -301,6 +311,14 @@ class PlainFolderTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res["main"])
         rows = await self.wait_for("classes", "Chi")
         self.assertEqual((rows[0]["name"], rows[0]["path"]), ("Child", "src/Child.java"))   # the file's real letter case
+        # names as IDEA matches them (CamelHumps): capitals go to word starts
+        for n in ("RaftManager", "ClusterManagementApi"):
+            (self.dir / f"src/{n}.java").write_text(f"class {n} {{}}\n")
+        await self.code.changed([str(self.dir / "src/RaftManager.java"), str(self.dir / "src/ClusterManagementApi.java")])
+        rows = await self.wait_for("classes", "CMA")
+        self.assertEqual([r["name"] for r in rows], ["ClusterManagementApi"])
+        rows = await self.wait_for("classes", "RMana")
+        self.assertEqual([r["name"] for r in rows], ["RaftManager"])
         self.assertEqual((await self.code.query({"workspace": str(self.dir), "kind": "classes", "query": "Generated"}))["rows"], [])
         s = await self.code.query({"file": str(self.dir / "src/Child.java"), "kind": "structure"})
         self.assertEqual([r["name"] for r in s["rows"]], ["Child", "helper"])
@@ -319,3 +337,70 @@ class PlainFolderTest(unittest.IsolatedAsyncioTestCase):
         (other / "x.java").write_text("class X {}\n")
         with self.assertRaises(ValueError):
             await self.code.query({"file": str(other / "x.java"), "kind": "structure", "lsp": False})
+
+
+@unittest.skipUnless(HAVE_TS, "needs tree-sitter grammars")
+class ModifiersTest(unittest.TestCase):
+    """The visibility marks of File Structure: explicit modifiers and the implicit ones of each language."""
+
+    def test_java_and_kotlin(self):
+        from nspace.code import treesitter as T
+        T._grammars.setdefault(".java", ("tree_sitter_java", "language"))
+        T._grammars.setdefault(".kt", ("tree_sitter_kotlin", "language"))
+        java = ("public class A {\n  private int x; protected static final String Y = \"\"; int z;\n  public A() {}\n"
+                "  @Override private static void f() {}\n  interface I { void g(); }\n  enum E { Q }\n}\n")
+        rows = T.symbols("A.java", java)
+        got = {r["name"]: (r["vis"], r["sub"], r["mods"]) for r in reversed(rows)}       # the first of a name wins
+        self.assertEqual(got["A"][:2], ("public", "class"))
+        self.assertEqual([r["sub"] for r in rows if r["name"] == "A"], ["class", "constructor"])
+        self.assertEqual(got["x"][0], "private")
+        self.assertEqual(got["Y"], ("protected", "field", ["protected", "static", "final"]))
+        self.assertEqual(got["z"][0], "package")
+        self.assertEqual(got["f"], ("private", "method", ["private", "static"]))      # no annotations among them
+        self.assertEqual(got["I"][1], "interface")
+        self.assertEqual(got["g"][0], "public")                                       # a member of an interface
+        self.assertEqual(got["E"][1], "enum")
+        kt = {r["name"]: r["vis"] for r in T.symbols("K.kt", "class K { private val a = 1\n internal fun b() {}\n fun c() {} }")}
+        self.assertEqual(kt, {"K": "public", "a": "private", "b": "internal", "c": "public"})
+
+
+@unittest.skipUnless(shutil.which("pyright-langserver") or shutil.which("basedpyright-langserver"), "no Pyright")
+@pytest.mark.slow
+class PythonLanguageTest(unittest.IsolatedAsyncioTestCase):
+    """"давай установим lsp сервер для питона и сделаем языковой плагин": the index and Pyright for .py files."""
+
+    async def asyncSetUp(self):
+        self.s, self.tmp = make_service({"code": {"parse_workers": 0, "poll_seconds": 3600, "first_sync_wait": 10},
+                                         "plugins": {"lang_python": {"server": True}}})
+        await self.s.start()
+        self.code = self.s.code
+        self.dir = self.tmp / "py"
+        (self.dir / "pkg").mkdir(parents=True)
+        (self.dir / "pkg/__init__.py").write_text("")
+        (self.dir / "pkg/base.py").write_text("class RaftManager:\n    def start(self, n: int) -> int:\n        return n\n")
+        (self.dir / "pkg/use.py").write_text("from pkg.base import RaftManager\n\n\ndef go():\n    return RaftManager().start(1)\n")
+
+    async def asyncTearDown(self):
+        await self.s.stop()
+
+    async def test_index_and_pyright(self):
+        await self.code.open(str(self.dir))
+        for _ in range(200):
+            rows = (await self.code.query({"workspace": str(self.dir), "kind": "classes", "query": "RMana"}))["rows"]
+            if rows and "name" in rows[0]:
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual((rows[0]["name"], rows[0]["path"]), ("RaftManager", "pkg/base.py"))
+        f = str(self.dir / "pkg/use.py")
+        d = {}
+        for _ in range(120):                                       # the server starts and analyses the folder
+            d = await self.code.query({"file": f, "kind": "definition", "line": 5, "col": 30})   # start
+            if d.get("source") == "lsp" and d.get("rows"):
+                break
+            await asyncio.sleep(0.5)
+        self.assertEqual(d["source"], "lsp")
+        self.assertEqual((d["rows"][0]["path"], d["rows"][0]["line"]), ("pkg/base.py", 2))
+        u = await self.code.query({"file": str(self.dir / "pkg/base.py"), "kind": "usages", "line": 1, "col": 7})
+        self.assertEqual(u["source"], "lsp")
+        self.assertEqual({(r["path"], r["line"], r["category"]) for r in u["rows"] if r["path"] == "pkg/use.py"},
+                         {("pkg/use.py", 1, "Imports and packages"), ("pkg/use.py", 5, "Calls")})

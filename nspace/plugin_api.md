@@ -69,6 +69,33 @@ def setup(ctx):
 `call` (a ToolCall) has `session_id` (the agent session, for tools), `frontend_id` (the window, for rpc).
 `ctx.service.code` is the code index service (symbols, files, references), `ctx.service.languages` the languages.
 
+## Secrets: API tokens and passwords
+
+A plugin that needs a token declares it; it never keeps it itself. The IDE asks the user for the missing ones on the
+plugin's first start (a dialog with a password field; or `nspace secret set NAME` in a terminal), the value is stored
+encrypted by the OS for this user (Windows DPAPI; macOS Keychain, Linux Secret Service hold the key of AES-GCM files)
+in `<data>/secrets/` (see `nspace paths`), outside every project.
+
+```python
+SECRETS = {"teamcity.token": {"title": "TeamCity access token", "help": "read-only is enough",
+                              "url": "https://teamcity.example.com/profile.html?item=accessTokens"}}
+# or in plugin.toml:  [secrets."teamcity.token"]  title = "..."  help = "..."  url = "..."  optional = false
+
+token = ctx.secrets.get("teamcity.token")     # at the moment of the request; raises SecretMissing until it is set
+env = ctx.secrets.env({"TEAMCITY_TOKEN": "teamcity.token"})   # for ctx.run(..., env=env): the child process only
+await ctx.secrets.ask("teamcity.token", "the server rejected it")   # drop it and ask the user again
+ctx.secrets.has("teamcity.token")
+@ctx.secrets.on_change                          # fn(name, is_set): the user entered (or removed) one
+```
+
+- Only declared names: `get` of another one raises PermissionError. Every read goes to the access log
+  (`nspace secret log`: time, name, plugin - no values). Nothing is cached: read it again for the next request.
+- Never write a secret to a file, a log, a URL, an event, a tool result or the chat. The agent sees names only
+  (`secrets_list`) and asks the user through the IDE (`secret_ask`), never in the chat.
+- A CLI that keeps its own login (gh, tc, az...) needs no secret: `ctx.run([...])`.
+- `plugin_scaffold(name, parts=["collector"])` makes the skeleton of a data collector: a schedule, SECRETS, and the
+  places to fill in for the user's infrastructure.
+
 ## Window: `activate(ide)`
 
 Everything registered through `ide` belongs to the plugin and is removed on reload. Exceptions thrown in callbacks
@@ -83,7 +110,7 @@ export function activate(ide) {
   ide.menus.add('Analysis', 'my.show');   // a new top-level menu is created when needed
 
   ide.views.register('my.view', {
-    title: 'My View', area: 'right',      // left | right | bottom | float; the user can drag it elsewhere
+    title: 'My View', area: 'right',      // left | right | bottom | editor (under the editors) | float; the user can drag it
     description: 'tooltip',
     create(el, view) {                    // el: an empty element; any DOM, <canvas>, WebGL, <iframe>
       el.innerHTML = '<div class="pl-pad">...</div>';
@@ -91,6 +118,14 @@ export function activate(ide) {
       return { dispose() {}, focus() {}, shown() {}, hidden() {} };
     },
     disposeOnHide: false,                 // true: create() again each time it is shown
+    keys: {                               // the view's own keys: only these, only while the focus is in the view;
+      'Ctrl+F': () => {},                 // they come before the IDE's keymap (names as in the keymap: Ctrl+Alt+Shift+X)
+    },
+     switcher: 'T',                        // Ctrl+T in the switcher (Ctrl+Tab / Ctrl+E) opens it; digits 1-9 are the IDE's
+    global: false,                        // a view belongs to the active project: switching the project puts it away
+                                          // and brings back the new project's panels (also into a collapsed area);
+                                          // keep the view's own state per project with ide.events.on('project');
+                                          // true: one view for all projects
   });
   ide.views.show('my.view'); ide.views.hide('my.view'); ide.views.move('my.view', 'float'); ide.views.isOpen(id);
   ide.views.collapse('bottom', true);     // panels left | right | bottom: collapse keeps the tabs; show() expands
@@ -105,13 +140,21 @@ export function activate(ide) {
 
   ide.agent.send('text');                 // into the project's agent session
   ide.agent.skill('nspace-visualize', { id: 'x' }, 'note');
+  ide.agent.use(sessionId);               // make it the project's session (voice, ide.agent.send go there)
+  await ide.agent.current();              // the project's session (or null)
 
   ide.editor.open('src/A.java', { line: 10, end_line: 12, highlight: 'my', message: 'here' });  // relative to the project
   ide.editor.active();                    // {project, file, line, col, selection, visible}
   ide.editor.highlight('my', { path, line, end_line, col, end_col }, 'message', 'info' | 'focus' | 'warning');
   ide.editor.clear('my');
+  // a diff of two texts in a tab of its own (the visualizer walks a change's code this way); side: 'before' | 'after'
+  await ide.editor.diff({ key, path, title, left, right });     // opens the tab (or shows it again)
+  ide.editor.diffMark(key, 'after', 'my', { line, end_line, col, end_col }, 'info' | 'focus' | 'call');
+  ide.editor.diffUnmark(key | null, 'my');  ide.editor.diffShow(key, 'before', line);  ide.editor.hasDiff(key);
+  ide.editor.blinkTab(key, ms);              // a tab blinks: the code goes on in that file
 
   ide.events.on('tab' | 'cursor' | 'save' | 'project', (data) => {});
+  ide.events.on('voice', (v) => {});   // {state: idle | recording | sending | transcribing, session: {id, name}, heard?, skipped?}
   ide.ui.toast('...'); ide.ui.status('...');
   await ide.ui.pick({ title, items: [{ title, detail, ...any }] | async (q) => [...] });   // -> item | null
   await ide.ui.input('Name', 'value'); await ide.ui.confirm('Sure?');
@@ -127,6 +170,17 @@ The page's CSS variables (`--bg`, `--bg2`, `--bg3`, `--panel`, `--fg`, `--fg2`, 
 the color scheme; classes `btn`, `tb`, `pl-pad`, `mut` are there to use. Fonts follow the settings too: a view that
 shows text (code, logs) uses `font: var(--ed-size)/var(--ed-lh) var(--ed-font)`, a tool view `var(--ui-size)` and
 `var(--ui-font)` (the page's default). Size things in `calc(var(--ui-size) ...)`, not fixed px, so they grow with the font.
+
+Each plugin window has its own font size (Ctrl+wheel over it, Settings → Appearance → Plugin windows): it is set on
+the view's element, so size text in `em` or inherit it, and use `var(--ed-size)` for code inside the view.
+
+What the user looks at, for the agent: a voice message (Ctrl+Alt+Space) carries the place in the editor and the window
+that has the focus. A view says what is in it by a function on any of its elements, the nearest one above the focus
+answers; without it the agent gets the view's title and the selected text:
+
+```js
+el.nsContext = () => ({ panel: 'Build', job: 'deploy-42', selected_step: 'tests', failed: ['A.java:12'] });
+```
 
 ## Agent tools for the window
 

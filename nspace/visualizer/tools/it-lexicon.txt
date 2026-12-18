@@ -1,0 +1,39 @@
+# General programming / IT words, read the way developers say them in Russian.
+# Only words the English dictionaries (CMUdict, misaki) and the split read differently from that.
+# No product names or terms here: a single word of one scenario goes to its "pronounce" map.
+# Format: word, spaces, the reading (+ before the stressed vowel; spaces split letter names). Case is ignored.
+# Checked with: python tools/translit.py --explain word
+id          ай+ди
+ui          ю+ай
+io          ай+оу
+ip          ай+пи
+json        дж+ейсон
+yaml        +ямл
+url         ю ар +эл
+uri         ю ар +ай
+uuid        ю ю ай+ди
+gpu         джи пи +ю
+oom         оу оу +эм
+pid         пид
+eof         и оу +эф
+utf         ю ти +эф
+dto         ди ти +оу
+orm         оу ар +эм
+lru         эл ар +ю
+wal         вал
+enum        +инам
+regex       р+еджекс
+mutex       м+ьютекс
+boolean     б+улеан
+iterator    +итерэйтор
+println     принт+лайн
+stdin       эс ти ди +ин
+stdout      эс ти ди +аут
+stderr      эс ти ди +эррор
+sudo        с+удо
+fsync       эф+синк
+mmap        эм+мап
+# single letters as variable names, read the way mathematicians and developers say them
+x           +икс
+y           +игрек
+z           з+ет

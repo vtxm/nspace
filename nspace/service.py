@@ -68,7 +68,97 @@ class Service:
         self.speech = None
         from nspace.code.languages import Registry
         self.languages = Registry()      # code languages registered by plugins (lang_java, lang_kotlin, ...)
+        # which provider serves a language when several do (Settings -> Languages; [code.languages] in the config)
+        self.languages.choice = {**(config.get("code.languages") or {}), **self._language_prefs().get("choice", {})}
         self.code = None                 # nspace.code.service.CodeService, set by the `code` plugin
+        from nspace.secrets import SecretStore
+        # plugins' secrets (API tokens): encrypted files, the key with the OS (nspace/secrets.py)
+        self.secrets = SecretStore(config.data_dir / "secrets", access_log=config.log_dir / "secrets-access.log")
+        self.secret_asks: dict[str, dict] = {}   # secrets asked for outside a plugin's declaration (the agent)
+
+    # ------------------------------------------------------------------ languages: the user's choices
+    def _language_prefs(self) -> dict:
+        import json
+        try:
+            return json.loads((self.config.data_dir / "languages.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _save_language_prefs(self, prefs: dict) -> None:
+        import json
+        p = self.config.data_dir / "languages.json"
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(prefs, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(p)
+
+    async def choose_language(self, language: str, provider: str | None) -> list[dict]:
+        """Settings -> Languages: the provider (a plugin's language server) for a language; None: the default.
+        The running servers of the language stop; the next request starts the chosen one."""
+        if provider and not any(s.owner == provider for s in self.languages.providers.get(language, [])):
+            raise ValueError(f"no provider {provider!r} for {language}")
+        prefs = self._language_prefs()
+        ch = prefs.setdefault("choice", {})
+        if provider:
+            ch[language] = provider
+        else:
+            ch.pop(language, None)
+        self._save_language_prefs(prefs)
+        self.languages.choose(language, provider)
+        await self.bus.emit("code.languages.changed", {"language": language, "provider": provider}, source="code",
+                            persist=False)
+        return self.languages.info()
+
+    def custom_servers(self) -> list[dict]:
+        return list(self._language_prefs().get("custom", []))
+
+    async def set_custom_servers(self, servers: list[dict]) -> list[dict]:
+        """Language servers the user added in Settings -> Languages (lang_custom registers them)."""
+        prefs = self._language_prefs()
+        prefs["custom"] = servers
+        self._save_language_prefs(prefs)
+        await self.plugins.reload("lang_custom")
+        return self.languages.info()
+
+    # ------------------------------------------------------------------ secrets
+    def secrets_status(self) -> list[dict]:
+        """Every secret the plugins declare (or the agent asked for) and every stored one: set or not, who needs it.
+        Never the values."""
+        rows: dict[str, dict] = {}
+        for name, lp in self.plugins.loaded.items():
+            for sn, spec in lp.ctx.secrets.declared.items():
+                r = rows.setdefault(sn, {"name": sn, **spec, "plugins": []})
+                r["plugins"].append(name)
+                r["optional"] = r.get("optional", True) and spec.get("optional", False)
+        for sn, spec in self.secret_asks.items():
+            rows.setdefault(sn, {"name": sn, **spec, "plugins": []})
+        stored = {x["name"]: x for x in self.secrets.names()}
+        for sn, x in stored.items():
+            rows.setdefault(sn, {"name": sn, "title": sn, "help": "", "url": "", "optional": True, "plugins": []})
+        for r in rows.values():
+            r["set"] = r["name"] in stored
+            r["updated"] = stored.get(r["name"], {}).get("updated")
+        return sorted(rows.values(), key=lambda r: (r["set"], r["name"]))
+
+    def secrets_missing(self) -> list[dict]:
+        return [r for r in self.secrets_status() if not r["set"] and (not r.get("optional") or r["name"] in self.secret_asks)]
+
+    async def secrets_announce(self, reason: str = "") -> None:
+        """The IDE asks the user for the secrets that are missing (a plugin's first start, or a plugin / the agent
+        asked again)."""
+        missing = self.secrets_missing()
+        if missing:
+            await self.bus.emit("secrets.needed", {"secrets": missing, "reason": reason}, source="secrets", persist=False)
+
+    async def secret_set(self, name: str, value: str, who: str = "") -> None:
+        self.secrets.set(name, value)
+        self.secrets._audit("set", name, who)
+        self.secret_asks.pop(name, None)
+        await self.bus.emit("secrets.changed", {"name": name, "set": True}, source="secrets", persist=False)
+
+    async def secret_delete(self, name: str, who: str = "") -> bool:
+        ok = self.secrets.delete(name, who)
+        await self.bus.emit("secrets.changed", {"name": name, "set": False}, source="secrets", persist=False)
+        return ok
 
     def _instance_id(self) -> str:
         p = self.config.data_dir / f"instance-{self.config.mode}.id"

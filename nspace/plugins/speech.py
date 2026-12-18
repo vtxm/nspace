@@ -5,8 +5,11 @@ The user holds push-to-talk in a frontend (VS Code: `nspace: Talk`), the fronten
 session as a `voice` message with that context and the instruction to answer briefly in plain text via `speak`.
 `speak(text)` says the answer aloud (Russian text with English words is transliterated for Silero).
 
-Runs where the microphone is ([speech] enabled = true on that machine: the local full service or the collector).
-On a backend without speech, `speak` forwards the text with the event `speech.say` to the agent's machine.
+Runs where the microphone is: the local full service or the collector. [speech] enabled = "auto" (the default): on
+when its packages are installed; when they are not, GET status says what is missing and POST install installs them
+and downloads the models (nspace.speech.setup, in the background), then the plugin reloads and loads the models -
+the IDE offers this on the first Ctrl+Alt+Space. enabled = false: off. On a backend without speech, `speak` forwards
+the text with the event `speech.say` to the agent's machine.
 
 HTTP (under /api/p/speech/): POST listen/start {session, context, frontend}, POST listen/stop {context?},
 POST listen/cancel (drop the recording, send nothing),
@@ -31,18 +34,36 @@ VOICE_PROMPT = {
            "текстом без форматирования: без markdown, списков, кода и ссылок; идентификаторы называй словами, как их "
            "произносят. Ответ передай инструментом speak(text) — пользователь слышит только его. Если нужна долгая "
            "работа, сначала коротко скажи через speak, что делаешь. Чтобы показать код, о котором говоришь, используй "
-           "editor_show: он прокрутит редактор, выделит место и только потом произнесёт фразу шага."),
+           "editor_show: он прокрутит редактор, выделит место и только потом произнесёт фразу шага. Сказанное "
+           "через speak чат показывает сам: не пересказывай его текстом и не описывай, что ответил голосом."),
     "en": ("Voice message. The user listens to your answer through text-to-speech. Answer briefly, in plain text: "
            "no markdown, lists, code or links; say identifiers the way people say them. Pass the answer to the tool "
            "speak(text): the user hears only that. For longer work, first say briefly via speak what you are doing. "
-           "To show the code you talk about, use editor_show: it scrolls the editor, selects the place, then speaks."),
+           "To show the code you talk about, use editor_show: it scrolls the editor, selects the place, then speaks. "
+           "The chat shows what you say via speak: do not repeat it in text or describe that you answered aloud."),
 }
+
+
+def _focus(f: dict) -> str:
+    """The focused window (git history, a diff, a plugin view), as the IDE described it."""
+    parts = [f"window: {f['panel']}"] if f.get("panel") else []
+    for k, v in f.items():
+        if k == "panel" or v in (None, "", [], {}):
+            continue
+        if isinstance(v, list):
+            v = "; ".join(str(x) for x in v)
+        parts.append(f"{k.replace('_', ' ')}: {v}")
+    return "; ".join(parts)
 
 
 def describe_context(c: dict | None) -> str:
     if not c:
         return ""
     parts = []
+    if c.get("focus"):        # the user looks at this window; the editor's place below is what is open beside it
+        parts.append(_focus(c["focus"]))
+        if c.get("file"):
+            parts.append("open in the editor:")
     if c.get("file"):
         loc = c["file"]
         if c.get("line") is not None:
@@ -60,26 +81,129 @@ def describe_context(c: dict | None) -> str:
         parts.append(f"cursor on `{c['word']}`")
     if c.get("visible"):
         parts.append(f"visible lines {c['visible'][0] + 1}-{c['visible'][1] + 1}")
+    if c.get("clicked"):
+        parts.append(f"clicked on: «{c['clicked']}»")
     for k, v in (c.get("extra") or {}).items():
         parts.append(f"{k}: {v}")
     return "; ".join(parts)
 
 
-def voice_message(text: str, lang: str, context: dict | None) -> str:
-    out = [VOICE_PROMPT.get(lang, VOICE_PROMPT["en"])]
+def place_refs(words: list, marks: list) -> tuple[str, list[dict]]:
+    """Put [1], [2]... into the recognized words: after the word that sounded when the user clicked (`marks`:
+    {t: seconds from the start of the recording, context}); a click in a pause goes to the word before it. Returns
+    the text and the marks that got a number, in order."""
+    if not words:
+        return "", []
+    after: dict[int, list[int]] = {}
+    refs = []
+    for m in sorted(marks, key=lambda m: m["t"]):
+        t = m["t"]
+        i = next((k for k, (a, b, _) in enumerate(words) if a - 0.05 <= t <= b + 0.05), None)
+        if i is None:                                   # between words: the last word before the click
+            before = [k for k, (a, _, _) in enumerate(words) if a <= t]
+            i = before[-1] if before else 0
+        refs.append({**m, "n": len(refs) + 1, "word": words[i][2]})
+        after.setdefault(i, []).append(len(refs))
+    out = []
+    for k, (_, _, w) in enumerate(words):
+        out.append(w + "".join(f" [{n}]" for n in after.get(k, [])))
+    return " ".join(out), refs
+
+
+def voice_message(text: str, lang: str, context: dict | None, refs: list[dict] | None = None) -> str:
+    """What the user said comes first: a notification that is cut short (a Monitor event) keeps the words, then what
+    the numbers in it point at, then where the user looks, then the instruction about the spoken answer."""
+    ru = lang == "ru"
+    out = [("Пользователь сказал: " if ru else "The user said: ") + text]
+    if refs:
+        out.append("[n] в тексте: куда пользователь указал (кликнул, выделил) в момент этих слов:" if ru else
+                   "[n] in the text: what the user pointed at (clicked, selected) as they said those words:")
+        for r in refs:
+            out.append(f"[{r['n']}] {r['t']:.1f} s: {describe_context(r.get('context')) or '?'}")
     where = describe_context(context)
     if where:
-        out.append(("Куда смотрит пользователь: " if lang == "ru" else "Where the user is looking: ") + where)
-    out.append(("Пользователь сказал: " if lang == "ru" else "The user said: ") + text)
+        out.append(("Куда смотрит пользователь: " if ru else "Where the user is looking: ") + where)
+    out.append(VOICE_PROMPT.get(lang, VOICE_PROMPT["en"]))
     return "\n".join(out)
 
+
+def _install_state(service) -> dict:
+    """The installation's state, on the service: a reload of the plugin (after the installation) imports this module
+    anew, a module global would start empty."""
+    if not hasattr(service, "_speech_install"):
+        service._speech_install = {"running": False, "log": [], "ok": None, "error": None}
+    return service._speech_install
+
+
+def _install_routes(ctx, lacking: list[str], off: bool) -> None:
+    """Speech off: what is missing, and its installation in the background (pip + the models, a few minutes and
+    about 1 GB the first time); done, the plugin reloads and is on."""
+    import sys
+    INSTALL = _install_state(ctx.service)
+
+    @ctx.route("GET", "status")
+    async def status_off(req):
+        return {"available": False, "off": off, "missing": lacking, "installing": INSTALL["running"],
+                "install": {k: (v[-12:] if k == "log" else v) for k, v in INSTALL.items()}}
+
+    @ctx.route("POST", "install")
+    async def install(req):
+        if off:
+            return web.json_response({"error": "speech is off in the config ([speech] enabled = false)"}, status=409)
+        if INSTALL["running"]:
+            return {"installing": True}
+        INSTALL.update(running=True, log=[], ok=None, error=None)
+        s = ctx.service
+
+        async def run():
+            try:
+                cmd = s.config.get("speech.install_command") or [sys.executable, "-u", "-m", "nspace.speech.setup"]
+                p = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+                async for raw in p.stdout:
+                    line = raw.decode("utf-8", "replace").rstrip()
+                    if line:
+                        INSTALL["log"] = (INSTALL["log"] + [line])[-200:]
+                        await s.bus.emit("speech.install", {"line": line}, source=NAME, persist=False)
+                rc = await p.wait()
+                INSTALL.update(ok=rc == 0, error=None if rc == 0 else f"the installation failed (exit code {rc})")
+            except BaseException as e:  # noqa: BLE001 - cancelled too: say so, the installation did not finish
+                INSTALL.update(ok=False, error=f"{type(e).__name__}: {e}")
+                if not isinstance(e, Exception):
+                    INSTALL["running"] = False
+                    raise
+            finally:
+                INSTALL["running"] = False
+            await s.bus.emit("speech.install", {"done": True, "ok": INSTALL["ok"], "error": INSTALL["error"]},
+                             source=NAME, persist=False)
+            if INSTALL["ok"]:
+                import importlib
+                importlib.invalidate_caches()             # the new packages, for this process
+                await s.plugins.reload(NAME)              # on now: the models load in the background
+        asyncio.get_running_loop().create_task(run())
+        return {"installing": True}
+
+
+_PLAYERS: list = []
+
+
+def teardown(ctx) -> None:
+    """The plugin is unloaded (the service stops, or it reloads): what it is saying stops at once."""
+    while _PLAYERS:
+        try:
+            _PLAYERS.pop().close()
+        except Exception:  # noqa: BLE001
+            ctx.log.exception("speech: stop playing")
 
 def setup(ctx):
     s = ctx.service
     cfg = dict(s.config.get("speech", {}))
-    enabled = bool(cfg.get("enabled"))
+    from nspace.speech import setup as speech_setup
+    want = cfg.get("enabled", "auto")
+    lacking = speech_setup.missing() if want not in (False, "false", "off") else []
+    enabled = want not in (False, "false", "off") and not lacking
 
     if not enabled:
+        _install_routes(ctx, lacking, off=want in (False, "false", "off"))
         @ctx.tool("speak", "Say a short plain-text answer aloud to the user (voice conversations)",
                   {"text": {"type": "string"}, "lang": {"type": "string", "enum": ["ru", "en"]}}, required=["text"])
         async def speak_remote(args, call):
@@ -95,14 +219,26 @@ def setup(ctx):
 
     rec = Recorder(int(cfg.get("sample_rate", 16000)), float(cfg.get("max_record_seconds", 120)))
     player = Player()
+    _PLAYERS.append(player)               # teardown() silences it: the service stops, the voice stops with it
     voice = Voice(cfg)
     state = {"stt": None, "session": None, "context": None, "lang": None}
     audio_in: dict[str, object] = {}
 
+    import threading
+    stt_lock = threading.Lock()
+
     def get_stt():
-        if state["stt"] is None:
-            state["stt"] = stt_mod.load(cfg)
-        return state["stt"]
+        # loaded once: the preload at the start and a first recording that ends before it are the same load (the
+        # recording waits for it - the microphone itself starts at once, the model is needed only to transcribe)
+        with stt_lock:
+            if state["stt"] is None:
+                try:
+                    state["stt"] = stt_mod.load(cfg)
+                    state["stt_error"] = None
+                except Exception as e:
+                    state["stt_error"] = str(e)
+                    raise
+            return state["stt"]
 
     if cfg.get("preload", True):
         async def preload():
@@ -111,23 +247,39 @@ def setup(ctx):
                 await asyncio.to_thread(voice.engine, "ru")
                 ctx.log.info("speech models loaded")
             except Exception as e:  # noqa: BLE001
-                ctx.log.warning("speech preload failed: %s (run scripts/setup_speech.py)", e)
+                ctx.log.warning("speech preload failed: %s (python -m nspace.speech.setup)", e)
         asyncio.get_running_loop().create_task(preload())
 
     @ctx.job("speech.transcribe", lane="speech.in")
     async def transcribe(job):
         audio = audio_in.pop(job.params["audio"], None)
         if audio is None or len(audio) < 1600:
+            await ctx.emit("speech.transcribed", {"text": "", "skipped": "too short", "session": job.params.get("session")})
             return {"text": "", "skipped": "too short"}
         t0 = time.perf_counter()
-        text, lang = await asyncio.to_thread(get_stt().transcribe, audio)
-        await job.stage("transcribed", {"text": text, "lang": lang, "seconds": round(time.perf_counter() - t0, 2)})
-        await ctx.emit("speech.transcribed", {"text": text, "lang": lang, "session": job.params.get("session")})
+        marks = job.params.get("marks") or []
+        refs = []
+        if marks:                          # clicks while speaking: the time of each word places them
+            try:
+                text, lang, words = await asyncio.to_thread(get_stt().transcribe, audio, words=True)
+                text_refs, refs = place_refs(words, marks)
+                text = text_refs or text
+            except TypeError:              # an engine without word times: the marks go under the text, in order
+                text, lang = await asyncio.to_thread(get_stt().transcribe, audio)
+                refs = [{**m, "n": i + 1} for i, m in enumerate(sorted(marks, key=lambda m: m["t"]))]
+                if text.strip() and refs:
+                    text += " " + " ".join(f"[{r['n']}]" for r in refs)
+        else:
+            text, lang = await asyncio.to_thread(get_stt().transcribe, audio)
+        await job.stage("transcribed", {"text": text, "lang": lang, "refs": len(refs),
+                                        "seconds": round(time.perf_counter() - t0, 2)})
+        await ctx.emit("speech.transcribed", {"text": text, "lang": lang, "session": job.params.get("session"),
+                                              **({"skipped": "no speech"} if not text.strip() else {})})
         if not text.strip():
             return {"text": ""}
         session = job.params.get("session")
         if session:
-            msg = await s.send_to_session(session, voice_message(text, lang, job.params.get("context")), kind="voice",
+            msg = await s.send_to_session(session, voice_message(text, lang, job.params.get("context"), refs), kind="voice",
                                           meta={"reply_with": "speak", "lang": lang, "transcript": text,
                                                 "context": job.params.get("context"),
                                                 "frontend": job.params.get("frontend")}, source="speech")
@@ -149,10 +301,11 @@ def setup(ctx):
             await ctx.emit("speech.done", {"text": text})
         return {"lang": lang, "spoken": prepared if translit else None}
 
-    async def start_transcribe(audio, session, context) -> dict:
+    async def start_transcribe(audio, session, context, marks=None) -> dict:
         key = uuid.uuid4().hex
         audio_in[key] = audio
         job = await s.jobs.submit("speech.transcribe", {"audio": key, "session": session, "context": context,
+                                                        "marks": marks or [],
                                                         "frontend": state.get("frontend")}, owner="speech")
         return {"job": job["id"], "seconds": round(len(audio) / rec.rate, 1)}
 
@@ -186,10 +339,16 @@ def setup(ctx):
     @ctx.route("POST", "listen/stop")
     async def listen_stop(req):
         b = await req.json() if req.can_read_body else {}
+        started = rec.started
         audio = await asyncio.to_thread(rec.stop)
         ctxt = b.get("context") or state["context"]
-        await ctx.emit("speech.recorded", {"seconds": round(len(audio) / rec.rate, 1)})
-        return web.json_response(await start_transcribe(audio, b.get("session") or state["session"], ctxt), status=202)
+        # the clicks while speaking (epoch seconds, the same clock: the IDE runs where the microphone is) -> seconds
+        # into the recording
+        dur = len(audio) / rec.rate
+        marks = [{"t": round(min(max(float(m["at"]) - started, 0), dur), 2), "context": m.get("context")}
+                 for m in (b.get("marks") or []) if m.get("at")]
+        await ctx.emit("speech.recorded", {"seconds": round(dur, 1)})
+        return web.json_response(await start_transcribe(audio, b.get("session") or state["session"], ctxt, marks), status=202)
 
     @ctx.route("POST", "listen/cancel")
     async def listen_cancel(req):
@@ -222,5 +381,6 @@ def setup(ctx):
 
     @ctx.route("GET", "status")
     async def status_route(req):
-        return {"recording": rec.active, "speaking": bool(state.get("speaking")), "stt_loaded": state["stt"] is not None,
+        return {"available": True, "install": _install_state(s), "recording": rec.active, "speaking": bool(state.get("speaking")),
+                "stt_loaded": state["stt"] is not None, "stt_error": state.get("stt_error"),
                 "tts_loaded": list(voice.engines), "session": state["session"]}

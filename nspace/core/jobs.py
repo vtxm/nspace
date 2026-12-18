@@ -46,7 +46,8 @@ class Job:
         st = {"stage": name, "ts": time.time(), "data": data}
         self.stages.append(st)
         await self.mgr._update(self.id, progress=self.stages)
-        await self.mgr.bus.emit("job.progress", {"id": self.id, "kind": self.kind, **st}, source="jobs")
+        await self.mgr.bus.emit("job.progress", {"id": self.id, "kind": self.kind, "owner": self.owner, **st}, source="jobs",
+                                persist=False)
 
 
 class JobManager:
@@ -191,13 +192,14 @@ class JobManager:
             await self._update(job_id, status="failed", error=f"unknown job kind {row['kind']}", finished_at=time.time())
             return
         await self._update(job_id, status="running", started_at=time.time())
-        await self.bus.emit("job.started", {"id": job_id, "kind": row["kind"]}, source="jobs")
+        await self.bus.emit("job.started", {"id": job_id, "kind": row["kind"], "owner": row.get("owner")}, source="jobs")
         job = Job(self, row)
         try:
             r = k.func(job)
             result = await r if inspect.isawaitable(r) else r
             await self._update(job_id, status="done", result=result, finished_at=time.time())
-            await self.bus.emit("job.done", {"id": job_id, "kind": row["kind"], "result": result}, source="jobs")
+            await self.bus.emit("job.done", {"id": job_id, "kind": row["kind"], "owner": row.get("owner"), "result": result},
+                                source="jobs")
         except asyncio.CancelledError:
             await self._update(job_id, status="failed", error="cancelled by shutdown", finished_at=time.time())
             raise
@@ -205,7 +207,8 @@ class JobManager:
             tb = traceback.format_exc()
             log.error("job %s (%s) failed: %s\n%s", job_id, row["kind"], e, tb)
             await self._update(job_id, status="failed", error=tb, finished_at=time.time())
-            await self.bus.emit("job.failed", {"id": job_id, "kind": row["kind"], "error": f"{type(e).__name__}: {e}"},
+            await self.bus.emit("job.failed", {"id": job_id, "kind": row["kind"], "owner": row.get("owner"),
+                                               "error": f"{type(e).__name__}: {e}"},
                                 source="jobs")
         finally:
             for key, jid in list(self._active.items()):

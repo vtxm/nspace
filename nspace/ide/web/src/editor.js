@@ -1,7 +1,7 @@
 // The editor component of the nspace IDE window: CodeMirror 6 behind a small API the app uses.
 // Built with esbuild into dist/ (npm run build); languages are separate chunks, loaded when a file needs them.
 // Syntax colors are CSS classes (tok-*), so a color scheme is only CSS variables (app.css).
-import { EditorState, Compartment, StateEffect, StateField, EditorSelection, RangeSet } from '@codemirror/state';
+import { EditorState, Compartment, StateEffect, StateField, EditorSelection, RangeSet, Facet } from '@codemirror/state';
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, Decoration,
   WidgetType, gutter, GutterMarker, highlightSpecialChars, rectangularSelection, crosshairCursor, dropCursor,
@@ -108,6 +108,55 @@ const highlightField = StateField.define({
   provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
 });
 
+// ------------------------------------------------------------------------------------------- changes against git (gutter)
+// As in IDEA: a bar in the gutter where the text differs from HEAD (blue: modified, green: added, gray triangle:
+// deleted), F7 / F6 move between them.
+const setChanges = StateEffect.define();
+const gutterMenuFacet = Facet.define({ combine: (v) => v[0] || null });
+const changesField = StateField.define({
+  create: () => [],
+  update(v, tr) {
+    for (const e of tr.effects) if (e.is(setChanges)) return e.value;
+    return v;
+  },
+});
+class ChangeMarker extends GutterMarker {
+  constructor(kind) { super(); this.kind = kind; }
+  eq(o) { return o.kind === this.kind; }
+  toDOM() { const d = document.createElement('div'); d.className = `cm-chg cm-chg-${this.kind}`; return d; }
+}
+const CHG = { add: new ChangeMarker('add'), mod: new ChangeMarker('mod'), del: new ChangeMarker('del') };
+const changeGutter = gutter({
+  class: 'cm-vcs-gutter',
+  domEventHandlers: {
+    contextmenu(view, line, e) { const f = view.state.facet(gutterMenuFacet); return f ? f(view, line, e) : false; },
+  },
+  markers: (view) => {
+    const b = [], doc = view.state.doc;
+    for (const c of view.state.field(changesField)) {
+      for (let l = c.from; l <= c.to && l <= doc.lines; l++) if (l >= 1) b.push(CHG[c.kind].range(doc.line(l).from));
+    }
+    return RangeSet.of(b, true);
+  },
+  initialSpacer: () => CHG.mod,
+});
+let chunkBuild = null;
+async function loadChunks() {
+  if (!chunkBuild) chunkBuild = (await import('@codemirror/merge')).Chunk.build;
+  return chunkBuild;
+}
+// the changed line ranges of `doc` against `base`: [{from, to, kind}] (1-based lines of doc; del: the line after)
+function lineChanges(build, base, doc) {
+  const out = [];
+  for (const c of build(base, doc)) {
+    const insA = c.fromA === c.toA ? 0 : 1, insB = c.fromB === c.toB ? 0 : 1;
+    if (!insB) { const l = Math.min(doc.lines, doc.lineAt(Math.min(c.fromB, doc.length)).number); out.push({ from: l, to: l, kind: 'del' }); continue; }
+    const from = doc.lineAt(c.fromB).number, to = doc.lineAt(Math.max(c.fromB, Math.min(c.toB, doc.length) - 1)).number;
+    out.push({ from, to, kind: insA ? 'mod' : 'add' });
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------------------------------- gutter marks (threads)
 const setMarks = StateEffect.define();
 class MarkWidget extends GutterMarker {
@@ -126,6 +175,13 @@ const marksField = StateField.define({
   update(v, tr) { for (const e of tr.effects) if (e.is(setMarks)) return e.value; return v; },
 });
 
+// ------------------------------------------------------------------------------------------- the selection shows
+// The current line's background is drawn over CodeMirror's selection layer: while text is selected the editor drops
+// it (as IDEA does), so the selection is always visible.
+const selClass = EditorView.updateListener.of((u) => {
+  if (u.selectionSet || u.docChanged || u.focusChanged) u.view.dom.classList.toggle('cm-has-sel', u.state.selection.ranges.some((r) => !r.empty));
+});
+
 // ------------------------------------------------------------------------------------------- Ctrl+hover: a link
 // Holding Ctrl over a name that leads somewhere underlines it and shows the hand cursor, as in IDEA. Whether it leads
 // somewhere is asked (opts.linkAt) while the mouse rests; the answer is what Ctrl+click then uses.
@@ -140,10 +196,75 @@ const linkField = StateField.define({
 });
 
 // ------------------------------------------------------------------------------------------- the editor
+// ------------------------------------------------------------------------------------------- bookmarks (Ctrl+Shift+digit)
+// A digit in the gutter; it moves with its line as the text is edited.
+const setBookmarks = StateEffect.define();
+class BookmarkMarker extends GutterMarker {
+  constructor(digit) { super(); this.digit = digit; }
+  eq(o) { return o.digit === this.digit; }
+  toDOM() { const d = document.createElement('div'); d.className = 'cm-bm'; d.textContent = this.digit; d.title = `Bookmark ${this.digit} (Ctrl+${this.digit})`; return d; }
+}
+const bookmarksField = StateField.define({
+  create: () => RangeSet.empty,
+  update(v, tr) {
+    v = v.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setBookmarks)) {
+        const doc = tr.state.doc;
+        v = RangeSet.of(e.value.filter((b) => b.line >= 1 && b.line <= doc.lines)
+          .map((b) => new BookmarkMarker(b.digit).range(doc.line(b.line).from)), true);
+      }
+    }
+    return v;
+  },
+});
+
+// ------------------------------------------------------------------------------------------- blame (annotations)
+// Right of the line numbers: a thin strip (the menu: Annotate with Git Blame); annotated, it widens and shows who
+// changed each line and when, colored by age (newer: brighter).
+const setBlame = StateEffect.define();
+const blameField = StateField.define({
+  create: () => null,
+  update(v, tr) {
+    for (const e of tr.effects) if (e.is(setBlame)) return e.value;
+    if (v && tr.docChanged) {                 // keep the rows with their lines: inserted lines are "not committed"
+      const rows = [];
+      const old = v.rows;
+      let last = 0;
+      tr.changes.iterChangedRanges((fA, tA, fB, tB) => {
+        const a1 = tr.startState.doc.lineAt(fA).number, a2 = tr.startState.doc.lineAt(tA).number;
+        const b1 = tr.state.doc.lineAt(fB).number, b2 = tr.state.doc.lineAt(tB).number;
+        while (last < a1 - 1) rows.push(old[last++]);
+        rows.push(old[a1 - 1]);
+        for (let i = b1 + 1; i <= b2; i++) rows.push({ hash: null, author: 'Not committed yet', time: 0, summary: '' });
+        last = a2;
+      });
+      while (last < old.length) rows.push(old[last++]);
+      return { ...v, rows };
+    }
+    return v;
+  },
+});
+const fmtDate = (t) => { const d = new Date(t * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+class BlameMarker extends GutterMarker {
+  constructor(row, age, first) { super(); this.row = row; this.age = age; this.first = first; }
+  eq(o) { return o.row === this.row && o.first === this.first; }
+  toDOM() {
+    const d = document.createElement('div');
+    const r = this.row;
+    d.className = `cm-blame${this.first ? ' first' : ''}${r.hash ? '' : ' new'}`;
+    d.style.setProperty('--age', String(this.age));
+    d.textContent = r.hash ? `${fmtDate(r.time)} ${r.author}` : 'not committed';
+    d.title = r.hash ? `${r.hash.slice(0, 10)}  ${r.author}  ${new Date(r.time * 1000).toLocaleString()}\n${r.summary}\n\nClick: the change in that commit` : 'Not committed yet';
+    return d;
+  }
+}
+
 export class Editor {
   /**
    * opts: {doc, language, readOnly, onChange(view), onCursor({line, col, selection}), onCtrlClick({line, col}),
-   *        onMarkClick(line), keys: [{key, run}] (editor-local bindings), wrap}
+   *        onMarkClick(line), keys: [{key, run}] (editor-local bindings), wrap,
+   *        onGutterMenu(line, event, blameOn) (right click right of the line numbers), onBlameClick(row)}
    */
   constructor(parent, opts = {}) {
     this.opts = opts;
@@ -178,6 +299,43 @@ export class Editor {
     window.addEventListener('keydown', this._keys, true);
     window.addEventListener('keyup', this._keys, true);
     window.addEventListener('blur', this._blur);
+    const bookmarkGutter = gutter({
+      class: 'cm-bm-gutter',
+      markers: (view) => view.state.field(bookmarksField),
+    });
+    const gutterMenu = (view, line, e) => {
+      if (!opts.onGutterMenu) return false;
+      e.preventDefault();
+      opts.onGutterMenu(view.state.doc.lineAt(line.from).number, e, !!view.state.field(blameField));
+      return true;
+    };
+    const blameGutter = gutter({
+      class: 'cm-blame-gutter',
+      markers: (view) => {
+        const b = view.state.field(blameField);
+        if (!b) return RangeSet.empty;
+        const doc = view.state.doc, out = [];
+        const times = b.rows.filter((r) => r?.hash).map((r) => r.time);
+        const lo = Math.min(...times), hi = Math.max(...times);
+        for (let i = 0; i < b.rows.length && i < doc.lines; i++) {
+          const r = b.rows[i]; if (!r) continue;
+          const age = r.hash && hi > lo ? (r.time - lo) / (hi - lo) : 1;
+          out.push(new BlameMarker(r, age.toFixed(2), i === 0 || b.rows[i - 1]?.hash !== r.hash).range(doc.line(i + 1).from));
+        }
+        return RangeSet.of(out);
+      },
+      initialSpacer: () => null,
+      domEventHandlers: {
+        contextmenu: gutterMenu,
+        mousedown(view, line, e) {
+          const b = view.state.field(blameField);
+          if (e.button !== 0 || !b || !opts.onBlameClick) return false;
+          const r = b.rows[view.state.doc.lineAt(line.from).number - 1];
+          if (r?.hash) opts.onBlameClick(r);
+          return !!r?.hash;
+        },
+      },
+    });
     const marksGutter = gutter({
       class: 'cm-threads-gutter',
       markers: (view) => {
@@ -243,18 +401,19 @@ export class Editor {
       state: EditorState.create({
         doc: opts.doc || '',
         extensions: [
-          lineNumbers(), marksGutter, foldGutter(), highlightActiveLineGutter(), highlightSpecialChars(), history(),
+          gutterMenuFacet.of(gutterMenu), bookmarksField, blameField, bookmarkGutter, lineNumbers(), blameGutter, changeGutter, marksGutter, foldGutter(), highlightActiveLineGutter(), highlightSpecialChars(), history(),
           drawSelection(), dropCursor(), EditorState.allowMultipleSelections.of(true), indentOnInput(),
           syntaxHighlighting(classHighlighter), bracketMatching(), closeBrackets(),
           autocompletion({ activateOnTyping: true, override: [lspSource, wordSource], maxRenderedOptions: 80 }),
           lintGutter(), hover, docField,
-          rectangularSelection(), crosshairCursor(), highlightActiveLine(), highlightSelectionMatches(), search({ top: true }),
+          rectangularSelection(), crosshairCursor(), highlightActiveLine(), selClass, highlightSelectionMatches(), search({ top: true }),
           indentUnit.of('    '), EditorState.tabSize.of(4),
           keymap.of([...(opts.keys || []), ...ideKeys, ...closeBracketsKeymap, ...base, ...searchKeymap, ...historyKeymap,
             ...foldKeymap, ...completionKeymap, indentWithTab]),
           this.lang.of([]), this.ro.of(EditorState.readOnly.of(!!opts.readOnly)),
           this.wrap.of(opts.wrap ? EditorView.lineWrapping : []),
-          highlightField, marksField, linkField, updates, clicks,
+          highlightField, marksField, linkField, updates, clicks, changesField,
+          EditorView.updateListener.of((u) => { if (u.docChanged && this._base) this._recalc(); }),
         ],
       }),
     });
@@ -418,6 +577,43 @@ export class Editor {
     this.view.dispatch(setDiagnostics(this.view.state, list));
   }
 
+  /** The text this one is compared with (the file at HEAD), for the change bars; null: none */
+  async setBase(text) {
+    if (text == null) { this._base = null; this.view.dispatch({ effects: setChanges.of([]) }); return; }
+    await loadChunks();
+    this._base = EditorState.create({ doc: text }).doc;
+    this._recalcNow();
+  }
+  _recalc() { clearTimeout(this._chgT); this._chgT = setTimeout(() => this._recalcNow(), 250); }
+  _recalcNow() {
+    if (!this._base || !chunkBuild) return;
+    this.view.dispatch({ effects: setChanges.of(lineChanges(chunkBuild, this._base, this.view.state.doc)) });
+  }
+  /** F7 / F6: the caret to the next / previous change; false when there are none */
+  nextChange(dir = 1) {
+    const ch = this.view.state.field(changesField);
+    if (!ch.length) return false;
+    const st = this.view.state, cur = st.doc.lineAt(st.selection.main.head).number;
+    let c = dir > 0 ? ch.find((x) => x.from > cur) : [...ch].reverse().find((x) => x.to < cur);
+    if (!c) c = dir > 0 ? ch[0] : ch[ch.length - 1];      // wrap around, as IDEA does
+    const pos = st.doc.line(Math.min(c.from, st.doc.lines)).from;
+    this.view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
+    this.view.focus();
+    return true;
+  }
+  changeCount() { return this.view.state.field(changesField).length; }
+
+  /** Bookmarks: [{digit, line}] shown in the gutter (they move with their lines); bookmarks() reads them back */
+  setBookmarks(list) { this.view.dispatch({ effects: setBookmarks.of(list || []) }); }
+  bookmarks() {
+    const out = [], doc = this.view.state.doc;
+    this.view.state.field(bookmarksField).between(0, doc.length, (from, _to, m) => { out.push({ digit: m.digit, line: doc.lineAt(from).number }); });
+    return out;
+  }
+  /** Blame annotations: rows (one per line: {hash, author, time, summary}) or null to close them */
+  setBlame(rows) { this.view.dispatch({ effects: setBlame.of(rows ? { rows } : null) }); }
+  blameOn() { return !!this.view.state.field(blameField); }
+
   /** Marks in the gutter (discussion threads): [{line, count, status, draft, title}] */
   setMarks(marks) { this.view.dispatch({ effects: setMarks.of(marks) }); }
 
@@ -433,23 +629,103 @@ export function renderDoc(md) {
 }
 
 // ------------------------------------------------------------------------------------------- diff (lazy)
+// IDEA colors the lines of a chunk by its kind: modified (blue on both sides), inserted (green, right), deleted (gray, left)
+function chunkKinds(getChunks, side) {
+  const mark = { mod: Decoration.line({ class: 'cm-ch-mod' }), add: Decoration.line({ class: 'cm-ch-add' }), del: Decoration.line({ class: 'cm-ch-del' }) };
+  const build = (state) => {
+    const r = getChunks(state);
+    if (!r) return Decoration.none;
+    const b = [], doc = state.doc;
+    for (const c of r.chunks) {
+      const kind = c.fromA === c.toA ? 'add' : c.fromB === c.toB ? 'del' : 'mod';
+      const from = side === 'a' ? c.fromA : c.fromB, to = side === 'a' ? c.toA : c.toB;
+      if (to <= from) continue;
+      const l1 = doc.lineAt(Math.min(from, doc.length)).number, l2 = doc.lineAt(Math.max(from, Math.min(to, doc.length) - 1)).number;
+      for (let l = l1; l <= l2; l++) b.push(mark[kind].range(doc.line(l).from));
+    }
+    return Decoration.set(b, true);
+  };
+  return StateField.define({
+    create: build,
+    update: (v, tr) => build(tr.state),
+    provide: (f) => EditorView.decorations.from(f),
+  });
+}
+
 export async function createMerge(parent, { left, right, language, editable = false, onChange }) {
-  const { MergeView, goToNextChunk, goToPreviousChunk } = await import('@codemirror/merge');
+  const { MergeView, goToNextChunk, goToPreviousChunk, getChunks } = await import('@codemirror/merge');
   const ext = await loadLanguage(language);
-  const common = [lineNumbers(), highlightSpecialChars(), drawSelection(), syntaxHighlighting(classHighlighter), ext, highlightActiveLine()];
+  // the side the caret was in last: Find, Go to Line, the structure and Alt+Up/Down act on it (focus may be in its search bar)
+  let last = 'b';
+  const focusOf = (name) => EditorView.focusChangeEffect.of((_s, on) => { if (on) last = name; return null; });
+  // as in the editor: Alt-Up/Down are the app's (previous / next method), not CodeMirror's move line
+  const keys = defaultKeymap.filter((k) => !['Alt-ArrowUp', 'Alt-ArrowDown', 'Mod-Alt-ArrowUp', 'Mod-Alt-ArrowDown'].includes(k.key));
+  const common = [lineNumbers(), highlightSpecialChars(), drawSelection(), syntaxHighlighting(classHighlighter), ext, highlightActiveLine(), selClass,
+    highlightSelectionMatches(), search({ top: true }), highlightField];
   const mv = new MergeView({
     parent,
-    a: { doc: left, extensions: [...common, EditorState.readOnly.of(true)] },
-    b: { doc: right, extensions: [...common, EditorState.readOnly.of(!editable), history(), keymap.of([...defaultKeymap, ...historyKeymap]),
+    a: { doc: left, extensions: [...common, focusOf('a'), chunkKinds(getChunks, 'a'), EditorState.readOnly.of(true), keymap.of([...searchKeymap, ...keys])] },
+    b: { doc: right, extensions: [...common, focusOf('b'), chunkKinds(getChunks, 'b'), EditorState.readOnly.of(!editable), history(),
+      keymap.of([...searchKeymap, ...keys, ...historyKeymap]),
       EditorView.updateListener.of((u) => { if (u.docChanged && onChange) onChange(u.state.doc.toString()); })] },
-    highlightChanges: true, gutter: true, collapseUnchanged: { margin: 4, minSize: 8 },
+    highlightChanges: true, gutter: true,          // unchanged lines stay expanded, as in IDEA
   });
+  const side = () => (last === 'a' ? mv.a : mv.b);
+  const cursor = () => {
+    const v = side(), head = v.state.selection.main.head, l = v.state.doc.lineAt(head);
+    const w = v.state.wordAt(head);
+    return { side: last, line: l.number, col: head - l.from + 1, word: w ? v.state.sliceDoc(w.from, w.to) : '' };
+  };
+  const reveal = ({ line, col = 1 }) => {
+    const v = side(), doc = v.state.doc, l = doc.line(Math.max(1, Math.min(line, doc.lines)));
+    const p = Math.min(l.from + Math.max(0, col - 1), l.to);
+    v.dispatch({ selection: { anchor: p }, effects: EditorView.scrollIntoView(p, { y: 'center' }) });
+    v.focus();
+  };
+  // F7 / F6: the next / previous chunk; past the last one: around to the first (goToNextChunk stops there)
+  const go = (dir) => {
+    const v = mv.b, r = getChunks(v.state);
+    if (!r || !r.chunks.length) return false;
+    const head = v.state.selection.main.head;
+    const c = dir > 0 ? r.chunks.find((x) => x.fromB > head) : [...r.chunks].reverse().find((x) => x.fromB < head && !(head >= x.fromB && head <= x.toB));
+    if (!c) return false;                 // past the last (first) change: the caller goes to the next file or wraps
+    goTo(c);
+    return true;
+  };
+  const goTo = (c) => {
+    const v = mv.b, p = Math.min(c.fromB, v.state.doc.length);
+    v.dispatch({ selection: { anchor: p }, effects: EditorView.scrollIntoView(p, { y: 'center' }) });
+    v.focus();
+  };
+  const edge = (last) => { const r = getChunks(mv.b.state); if (r && r.chunks.length) goTo(last ? r.chunks[r.chunks.length - 1] : r.chunks[0]); };
+  // highlights on one side (the visualizer walks the code of a change: the lines of a step, the call it goes through)
+  const viewOf = (s) => (s === 'a' ? mv.a : mv.b);
+  const posOf = (v, line, col) => { const d = v.state.doc, l = d.line(Math.max(1, Math.min(line, d.lines))); return Math.min(l.from + Math.max(0, (col || 1) - 1), l.to); };
+  const mark = (s, id, { line, end_line, col, end_col }, kind = 'focus') => {
+    const v = viewOf(s), whole = !col;
+    const from = posOf(v, line, col || 1);
+    const to = whole ? v.state.doc.line(Math.max(1, Math.min(end_line || line, v.state.doc.lines))).to : posOf(v, end_line || line, end_col);
+    v.dispatch({ effects: setHighlight.of({ id, from, to, message: '', kind, whole }) });
+  };
+  const unmark = (id) => { for (const v of [mv.a, mv.b]) v.dispatch({ effects: setHighlight.of(id ? { id, clear: true } : { clearAll: true }) }); };
+  const show = (s, line) => { const v = viewOf(s); v.dispatch({ effects: EditorView.scrollIntoView(posOf(v, line, 1), { y: 'center' }) }); };
   return {
     view: mv,
-    next: () => goToNextChunk(mv.b),
-    prev: () => goToPreviousChunk(mv.b),
+    mark, unmark, show,
+    next: () => go(1),
+    prev: () => go(-1),
+    first: () => edge(false),
+    last: () => edge(true),
+    count: () => getChunks(mv.b.state)?.chunks.length || 0,
     rightText: () => mv.b.state.doc.toString(),
-    focus: () => mv.b.focus(),
+    side: () => last,
+    sideText: () => side().state.doc.toString(),
+    lines: () => side().state.doc.lines,
+    cursor,
+    reveal,
+    find: (replace) => { const v = side(); v.focus(); openSearchPanel(v);
+      if (replace) setTimeout(() => v.dom.querySelector('.cm-search [name=replace]')?.focus(), 0); },
+    focus: () => side().focus(),
     destroy: () => mv.destroy(),
   };
 }

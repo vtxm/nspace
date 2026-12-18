@@ -1,0 +1,79 @@
+{
+  "dsl": "execviz/1",
+  "id": "IGN-VACUUM",
+  "kind": "proof",
+  "title": "Ignite 3: вакуум состояния транзакции удаляет его только после того, как все write intents разрешены",
+  "summary": "Почему persistent tx state на commit partition можно удалить: удаление стоит в конце цепочки happens-before, которая начинается с переключения write intents на всех партициях.",
+  "initial": "K — координатор транзакции T; A — нода с primary commit partition P1 транзакции T и менеджером вакуума; B — нода с primary партиции P2, где у T есть write intent ключа x.",
+  "claims": [
+    {"id": "C1", "text": "write intent на B переключён раньше, чем удалено persistent состояние T", "before": ["wiSwitchedB", "persistRemoved"]},
+    {"id": "C2", "text": "write intent на P1 переключён раньше, чем удалено persistent состояние T", "before": ["wiSwitchedA", "persistRemoved"]},
+    {"id": "C3", "text": "читатель, увидевший write intent, успел до удаления: его resolution получает COMMITTED", "before": ["readerSeesWI", "persistRemoved"]},
+    {"id": "C4", "text": "volatile состояние удаляется только после persistent", "before": ["persistRemoved", "volatileRemoved"]}
+  ],
+  "actors": [
+    {"id": "K", "type": "client", "name": "coordinator K"},
+    {"id": "A", "type": "node", "name": "node A"},
+    {"id": "B", "type": "node", "name": "node B"},
+    {"id": "p1", "type": "component", "name": "replica P1 (commit partition)", "in": "A"},
+    {"id": "cl", "type": "component", "name": "cleanup sender", "in": "A"},
+    {"id": "vac", "type": "thread", "name": "vacuum manager", "in": "A"},
+    {"id": "p2", "type": "component", "name": "replica P2", "in": "B"},
+    {"id": "rd", "type": "thread", "name": "reader", "in": "B"}
+  ],
+  "objects": [
+    {"id": "ts", "type": "state", "name": "tx state T (persistent)", "at": "p1", "state": "PENDING"},
+    {"id": "wa", "type": "record", "name": "write intent y", "at": "p1", "state": "intent of T"},
+    {"id": "wb", "type": "record", "name": "write intent x", "at": "p2", "state": "intent of T"},
+    {"id": "vm", "type": "state", "name": "tx meta T (volatile)", "at": "A", "state": "PENDING"}
+  ],
+  "steps": [
+    {"text": "Координатор K коммитит T и отправляет finish на commit partition P1.", "ops": [
+      {"op": "send", "from": "K", "to": "p1", "id": "fin", "label": "finish T, commit"}
+    ]},
+    {"text": "P1 записывает через raft состояние T: COMMITTED. С этого момента любой, кто спросит про T, получит COMMITTED.", "ops": [
+      {"op": "set", "id": "ts", "state": "COMMITTED", "ev": "stateCommitted"},
+      {"op": "set", "id": "vm", "state": "COMMITTED", "by": "p1"}
+    ]},
+    {"text": "Тем временем читатель на ноде B натыкается на write intent ключа x и спрашивает у commit partition, в каком состоянии T.", "ops": [
+      {"op": "link", "type": "refers", "from": "rd", "to": "wb", "label": "read x", "ev": "readerSeesWI"},
+      {"op": "send", "from": "rd", "to": "p1", "id": "q", "label": "tx state of T?"}
+    ]},
+    {"text": "P1 отвечает из persistent состояния: COMMITTED. Читатель берёт значение из write intent как закоммиченное.", "ops": [
+      {"op": "send", "from": "p1", "to": "rd", "id": "qa", "label": "COMMITTED", "kind": "response"},
+      {"op": "unlink", "type": "refers", "from": "rd", "to": "wb"}
+    ]},
+    {"text": "Cleanup sender на A рассылает cleanup: P1 и P2 должны переключить write intents T в обычные закоммиченные значения.", "ops": [
+      {"op": "send", "from": "cl", "to": "p1", "id": "c1", "label": "cleanup T", "after": "stateCommitted"},
+      {"op": "send", "from": "cl", "to": "p2", "id": "c2", "label": "cleanup T"}
+    ]},
+    {"text": "Обе реплики переключают write intents и реплицируют это через raft. После этого спрашивать про T больше некому: intents нет.", "ops": [
+      {"op": "set", "id": "wa", "state": "committed y", "ev": "wiSwitchedA"},
+      {"op": "set", "id": "wb", "state": "committed x", "ev": "wiSwitchedB"}
+    ]},
+    {"text": "Каждая реплика сообщает cleanup sender, что cleanup реплицирован.", "ops": [
+      {"op": "send", "from": "p1", "to": "cl", "id": "r1", "label": "cleanup replicated", "kind": "response"},
+      {"op": "send", "from": "p2", "to": "cl", "id": "r2", "label": "cleanup replicated", "kind": "response"}
+    ]},
+    {"text": "Когда пришли ответы от всех партиций, cleanup sender ставит в volatile meta cleanupCompletionTimestamp t1.", "ops": [
+      {"op": "set", "id": "vm", "state": "COMMITTED, cleanup done at t1", "by": "cl", "ev": "cleanupDone"}
+    ]},
+    {"text": "Проходит TTL. Поток вакуума видит в volatile meta: состояние финальное, cleanup завершён в t1, t1 плюс TTL уже в прошлом. Только тогда T идёт в персистентный вакуум.", "ops": [
+      {"op": "link", "type": "refers", "from": "vac", "to": "vm", "label": "t1 + TTL < now", "after": "cleanupDone", "ev": "vacuumSees"}
+    ]},
+    {"text": "Вакуум проверяет у placement driver, что primary P1 сейчас на этой же ноде, и шлёт локальной реплике VacuumTxStateReplicaRequest.", "ops": [
+      {"op": "send", "from": "vac", "to": "p1", "id": "vr", "label": "vacuum T (lease token)"}
+    ]},
+    {"text": "P1 выполняет через raft VacuumTxStatesCommand: persistent состояние T удалено.", "ops": [
+      {"op": "destroy", "id": "ts", "text": "vacuumized", "ev": "persistRemoved"}
+    ]},
+    {"text": "Ответ приходит в поток вакуума. Он удаляет volatile meta, но только если cleanupCompletionTimestamp всё ещё t1: так повторный cleanup не потеряется.", "ops": [
+      {"op": "send", "from": "p1", "to": "vac", "id": "va", "label": "vacuumized", "kind": "response"},
+      {"op": "unlink", "type": "refers", "from": "vac", "to": "vm"},
+      {"op": "destroy", "id": "vm", "by": "vac", "text": "cleanup ts still t1", "ev": "volatileRemoved"}
+    ]},
+    {"text": "Итог. Удаление состояния T стоит в конце цепочки: переключение write intents на всех партициях, ответы cleanup, отметка t1, TTL, проверка lease, команда вакуума. Поэтому никто, кто видел write intent T, не остался без ответа.", "result": true, "ops": [
+      {"op": "success", "at": ["p1"], "text": "состояние T удалено только после того, как все его write intents разрешены"}
+    ]}
+  ]
+}

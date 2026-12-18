@@ -11,10 +11,17 @@ import sys
 
 
 def main() -> int:
+    for f in (sys.stdin, sys.stdout):        # UTF-8, not the Windows pipe's cp1251 (Cyrillic came out as U+FFFD)
+        try:
+            f.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     try:
         payload = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         return 0
+    if payload.get("hook_event_name") == "PostToolUse":      # after every tool call: only who and where, not the data
+        payload = {k: payload.get(k) for k in ("hook_event_name", "session_id", "cwd", "transcript_path")}
     try:
         from nspace.client import base_url, request
         url, token = base_url()

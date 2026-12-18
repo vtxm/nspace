@@ -1,0 +1,32 @@
+{
+ "dsl": "execviz/1",
+ "id": "REQRESP-1",
+ "kind": "normal",
+ "title": "Клиент читает значение через сервер, сервер спрашивает хранилище",
+ "initial": "C — клиент; S — сервер; D — хранилище; M — монитор.",
+ "actors": [
+  {"id": "C", "type": "client", "name": "client"},
+  {"id": "S", "type": "service", "name": "server"},
+  {"id": "D", "type": "service", "name": "store"},
+  {"id": "M", "type": "service", "name": "monitor"}
+ ],
+ "objects": [
+  {"id": "v", "type": "value", "name": "x", "at": "D", "state": "42"}
+ ],
+ "steps": [
+  {"text": "Клиент читает x: сервер спрашивает хранилище и отвечает клиенту. Монитор тем временем шлёт heartbeat.", "ops": [
+   {"op": "request", "id": "r1", "from": "C", "to": "S", "label": "get x"},
+   {"op": "request", "id": "r2", "from": "S", "to": "D", "label": "read x"},
+   {"op": "response", "re": "r2", "label": "42"},
+   {"op": "response", "re": "r1", "label": "x = 42"},
+   {"op": "send", "from": "M", "to": "S", "label": "heartbeat"}
+  ]},
+  {"text": "Клиент спрашивает ещё раз, ответ придёт позже.", "ops": [
+   {"op": "request", "id": "r3", "from": "C", "to": "S", "label": "get x again"}
+  ]},
+  {"text": "Сервер отвечает.", "result": true, "ops": [
+   {"op": "response", "re": "r3", "label": "x = 42"},
+   {"op": "success", "text": "клиент получил x", "at": ["C"]}
+  ]}
+ ]
+}

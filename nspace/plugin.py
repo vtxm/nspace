@@ -59,7 +59,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Awaitable, Callable
+from typing import Any, Callable
 
 from nspace.config import expand
 from nspace.core.store import PluginStore
@@ -242,6 +242,62 @@ class AgentBridge:
         return await self.send(body, session, {"skill": name})
 
 
+class SecretsBridge:
+    """The plugin's secrets (API tokens): only the ones it declared (SECRETS / [secrets] in plugin.toml), read when
+    needed and not kept. A missing one: the IDE asks the user (on the plugin's first start, and again on a read).
+
+        SECRETS = {"teamcity.token": {"title": "TeamCity access token", "url": "https://tc/profile.html?item=accessTokens"}}
+        token = ctx.secrets.get("teamcity.token")                   # raises SecretMissing until the user sets it
+        await ctx.run(["tc", "..."], env=ctx.secrets.env({"TEAMCITY_TOKEN": "teamcity.token"}))
+        await ctx.secrets.ask("teamcity.token", "the server rejected the token")   # expired: ask the user again
+    """
+
+    def __init__(self, ctx: "PluginContext"):
+        self.ctx = ctx
+        self.declared: dict[str, dict] = {}
+
+    def _check(self, name: str) -> None:
+        if name not in self.declared:
+            raise PermissionError(f"plugin {self.ctx.name} did not declare the secret {name!r} "
+                                  f"(SECRETS = {{{name!r}: {{...}}}} in the plugin)")
+
+    def has(self, name: str) -> bool:
+        self._check(name)
+        return self.ctx.service.secrets.has(name)
+
+    def get(self, name: str) -> str:
+        from nspace.secrets import SecretMissing
+        self._check(name)
+        try:
+            return self.ctx.service.secrets.get(name, who=f"plugin:{self.ctx.name}")
+        except SecretMissing:
+            asyncio.ensure_future(self.ctx.service.secrets_announce(f"{self.ctx.name} needs it"))
+            raise
+
+    def env(self, mapping: dict[str, str]) -> dict[str, str]:
+        """{ENV_VAR: secret name} -> {ENV_VAR: value}, for ctx.run(..., env=...): the value goes to the child process
+        only."""
+        return {var: self.get(name) for var, name in mapping.items()}
+
+    async def ask(self, name: str, reason: str = "") -> None:
+        """Ask the user for the secret again (it was rejected, it expired): the stored one is dropped."""
+        self._check(name)
+        await self.ctx.service.secret_delete(name, who=f"plugin:{self.ctx.name}")
+        await self.ctx.service.secrets_announce(reason or f"{self.ctx.name} asks for {name} again")
+
+    def on_change(self, fn: Callable) -> Callable:
+        """fn(name, is_set) when one of the plugin's secrets is set or removed (e.g. start collecting)."""
+        async def h(ev):
+            d = ev.get("data") if isinstance(ev, dict) else getattr(ev, "data", None)
+            d = d or {}
+            if d.get("name") in self.declared:
+                r = fn(d["name"], d.get("set"))
+                if inspect.isawaitable(r):
+                    await r
+        self.ctx.service.bus.subscribe("secrets.changed", h, owner=self.ctx.name)
+        return fn
+
+
 class PluginContext:
     def __init__(self, service, name: str, config: dict, origin: str):
         self.service = service
@@ -261,6 +317,7 @@ class PluginContext:
         self.dir: Path | None = None     # the plugin's folder, when it is a package
         self.ui = UiBridge(self)
         self.agent = AgentBridge(self)
+        self.secrets = SecretsBridge(self)
 
     def on_unload(self, fn: Callable) -> Callable:
         """Run `fn()` (sync or async) when the plugin is unloaded or reloaded (e.g. unregister a language)."""
@@ -387,7 +444,7 @@ class PluginManager:
         return [p for p in (expand(d) for d in self.service.config.get("plugins.dirs", []) or []) if p.is_dir()]
 
     def _import(self, ref: str, reload: bool = False) -> ModuleType:
-        if not os.path.sep in ref and not ref.endswith(".py") and "/" not in ref:
+        if os.path.sep not in ref and not ref.endswith(".py") and "/" not in ref:
             mod = importlib.import_module(ref)
             return importlib.reload(mod) if reload else mod
         path = Path(ref)
@@ -438,6 +495,13 @@ class PluginManager:
             return None
         ctx = PluginContext(self.service, name, cfg, ref)
         ctx.dir = d
+        try:
+            from nspace.secrets import declared_secrets
+            ctx.secrets.declared = declared_secrets(mod, manifest)
+        except Exception as e:  # noqa: BLE001
+            self.failed[name] = f"secrets: {e}"
+            self.logs.add(name, "error", f"secrets: {e}", "load")
+            return None
         self._contexts[name] = ctx
         lp = LoadedPlugin(name, mod, ctx, ref, dir=d, manifest=manifest, version=f"{int(time.time() * 1000):x}")
         try:
@@ -453,6 +517,8 @@ class PluginManager:
         self.failed.pop(name, None)
         self.loaded[name] = lp
         self.loaded_at[name] = time.time()
+        if any(not self.service.secrets.has(n) and not sp["optional"] for n, sp in ctx.secrets.declared.items()):
+            asyncio.ensure_future(self.service.secrets_announce(f"{name} needs it"))   # the first start: ask the user
         log.info("plugin %s loaded (%s)%s", name, origin, " collecting" if ctx.collects else "")
         return lp
 

@@ -79,6 +79,9 @@ class CodeService:
         self._not_repo: dict[str, tuple[float, str]] = {}   # folder -> (when, why): files outside git
         self.pool = LspPool(int(config.get("lsp_max_per_language", 2)), float(config.get("lsp_idle_minutes", 30)),
                             on_status=self._lsp_status)
+        # another provider for a language (Settings -> Languages): its running servers stop, the next request starts
+        # the chosen one
+        self.languages.on_change = lambda name: asyncio.ensure_future(self._stop_language(name))
         workers = int(config.get("parse_workers", max(1, min(4, (os.cpu_count() or 2) - 1))))
         self.executor: concurrent.futures.Executor = (
             concurrent.futures.ProcessPoolExecutor(max_workers=workers) if workers > 0
@@ -137,6 +140,12 @@ class CodeService:
 
     async def _lsp_status(self, name: str, state: str) -> None:
         await self.s.bus.emit("code.lsp.status", {"server": name, "state": state}, source="code", persist=state != "indexing")
+
+    async def _stop_language(self, name: str) -> None:
+        for key, e in list(self.pool.entries.items()):
+            if e.language == name:
+                self.pool.entries.pop(key, None)
+                await e.client.stop()
 
     def register_language(self, spec: LanguageSpec, owner: str = "") -> None:
         self.languages.register(spec, owner)
@@ -473,7 +482,8 @@ class CodeService:
                         "synced_at": row.get("synced_at"), **st})
         return {"workspaces": wss, "lsp": self.pool.info(),
                 "index_dir": str(self.cache), "languages": [{"name": l.name, "extensions": l.extensions, "tree_sitter": bool(l.tree_sitter),
-                               "lsp": l.server is not None, "owner": l.owner} for l in self.languages.languages.values()]}
+                               "lsp": l.server is not None, "owner": l.owner} for l in self.languages.languages.values()],
+                "providers": self.languages.info()}
 
     # ------------------------------------------------------------------ text of files
     async def file_text(self, ws: Workspace, rel: str) -> str | None:
@@ -541,7 +551,7 @@ class CodeService:
                 t = await self.file_text(ws, p) if not r.get("external") else None
                 if t is None and r.get("external"):
                     try:
-                        t = await asyncio.to_thread(lambda: Path(p).read_text(encoding="utf-8", errors="replace"))
+                        t = await asyncio.to_thread(lambda p=p: Path(p).read_text(encoding="utf-8", errors="replace"))
                     except OSError:
                         t = ""
                 cache[p] = (t or "").split("\n")
@@ -597,6 +607,20 @@ class CodeService:
                 seen.add(key)
                 rows.append(r)
         return rows
+
+    async def _add_modifiers(self, ws: Workspace, rel: str, rows: list[dict]) -> None:
+        """A language server's outline has no modifiers: they come from the file's own parse (the same names on the same
+        lines), for the visibility marks of File Structure."""
+        try:
+            text = await self.file_text(ws, rel) or ""
+            syms = (await self._parse([("tmp", rel, text)]))[0][1] or []
+        except Exception:  # noqa: BLE001 - no grammar: no marks
+            return
+        by = {(x["line"], x["name"]): x for x in syms}
+        for r in rows:
+            x = by.get((r.get("line"), r.get("name")))
+            if x and "vis" in x:
+                r["mods"], r["vis"], r["sub"] = x.get("mods", []), x["vis"], x.get("sub")
 
     def _doc_symbols(self, ws: Workspace, rel: str, items: list) -> list[dict]:
         rows: list[dict] = []
@@ -693,8 +717,13 @@ class CodeService:
         rows: list[dict] | None = None
         spec = self.languages.for_path(rel) if rel else None
 
+        # 0. the members of a given text (a side of a diff: the file at HEAD, at a commit), not of the file on disk
+        if kind in ("structure", "previous", "next") and p.get("text") is not None and rel:
+            rows = [dict(s, path=rel) for s in (await self._parse([("tmp", rel, p["text"])]))[0][1] or []]
+            out["source"] = "parse"
+
         # 1. the language server
-        if rel and spec and kind in ("definition", "implementation", "usages", "hierarchy", "parent", "structure",
+        if rows is None and rel and spec and kind in ("definition", "implementation", "usages", "hierarchy", "parent", "structure",
                                      "previous", "next", "calls") and p.get("lsp", True):
             lkind = "structure" if kind in ("previous", "next") else kind
             if lkind == "parent" and await self._is_method_at(ws, rel, line, query):
@@ -703,6 +732,8 @@ class CodeService:
                 rows = await self._lsp_query(ws, lkind, rel, line, col, spec, float(self.cfg.get("lsp_wait", 3)), lap)
                 if rows:
                     out["source"] = "lsp"
+                    if lkind == "structure":
+                        await self._add_modifiers(ws, rel, rows)
                     await self._fill_text(ws, rows)
                     lap("fill_text")
                     if kind == "usages":
@@ -756,9 +787,9 @@ class CodeService:
         repo, wt = ws.repo, ws.wt
         if kind == "text":
             if ready or p.get("index_only"):
-                rows, lim = await repo.text(wt, query, bool(p.get("case_sensitive")), limit=limit)
+                rows, lim = await repo.text(wt, query, bool(p.get("case_sensitive")), limit=limit, mask=p.get("mask"))
                 return rows, "index", lim
-            rows, lim, tool = await S.text(ws.root, query, bool(p.get("case_sensitive")), limit=limit)
+            rows, lim, tool = await S.text(ws.root, query, bool(p.get("case_sensitive")), limit=limit, mask=p.get("mask"))
             return rows, tool, lim
         if kind == "files":
             if ready:
@@ -790,7 +821,7 @@ class CodeService:
             return await repo.hierarchy(wt, kind, rel or "", line, query), "index", False
         if kind in ("structure", "previous", "next"):
             syms = await repo.file_symbols(wt, rel) if rel else []
-            if syms is None:                       # not indexed yet: parse it now
+            if syms is None or (kind == "structure" and syms and "vis" not in syms[0]):   # not indexed yet / an old index: parse
                 text = await self.file_text(ws, rel) or ""
                 syms = [dict(s, path=rel) for s in (await self._parse([("tmp", rel, text)]))[0][1] or []]
             return syms, "index", False

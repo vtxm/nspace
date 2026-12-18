@@ -200,7 +200,7 @@ class Bus:
                     ev["id"] = i
                     if not fut.done():
                         fut.set_result(i)
-            except Exception as e:  # noqa: BLE001
+            except Exception:  # noqa: BLE001
                 log.exception("cannot persist %d events", len(batch))
                 for ev, fut in batch:
                     ev["id"] = -next(self._local_ids)

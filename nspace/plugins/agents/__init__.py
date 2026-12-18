@@ -1,0 +1,305 @@
+"""Agents: the agent sessions of a project in the IDE (ui.js: the list on the left, the chat of a session on the
+right).
+
+A project is connected to an agent (Claude Code for now): from then on the service follows the agent's sessions in
+the project's folder - their transcripts are read as they grow (a quick scan of that project's transcripts every
+few seconds, besides the claude plugin's scan of all of them), so the list and the chat stay current.
+
+rpc:
+  agents {root}                      -> the agents connected to the project, the agents that can be
+  connect {root, agent} / disconnect {root, agent}
+  sessions {root, archived?}         -> the project's sessions, newest first, with their children (subagents);
+                                        archived and scheduler-made sessions only with archived=true
+  chat {id, child?, offset?}         -> {messages, offset, queued}: the chat from a transcript, from where the last call
+                                        stopped; queued = messages sent to the session and not taken yet
+  send {id, text}                    -> into the session's inbox (as voice and plugins do: hooks, MCP, pipe deliver it)
+The agent can call them too: plugin_call('agents', 'send', {...}).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from pathlib import Path
+
+from nspace.agent.claude import project_dir_name, read_chat, scan_transcripts, subagents_of
+
+NAME = "agents"
+DESCRIPTION = "agent sessions of the project and a session's chat in the IDE"
+MODES = ("full",)
+DEFAULTS = {"follow": "every 10s"}
+AGENTS = {"claude": "Claude Code"}
+
+
+def _inside(path: str | None, root: str) -> bool:
+    if not path:
+        return False
+    a, b = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(root))
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def setup(ctx):
+    s = ctx.service
+    seen: dict = {}
+    tried: dict = {}                       # project -> when its MCP registration was last tried
+    checked: set = set()                   # projects whose MCP registration was checked since the start
+
+    def _list(v) -> list:
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                v = []
+        return list(v or [])
+
+    async def connected(root: str) -> list[str]:
+        return _list((await ctx.store.props("project", os.path.realpath(root))).get(f"{ctx.name}.agents"))
+
+    async def set_connected(root: str, agents: list[str]) -> None:
+        await ctx.store.set_prop("project", os.path.realpath(root), "agents", sorted(set(agents)))
+
+    async def roots() -> list[str]:
+        rows = await s.db.aquery("SELECT entity_id, value FROM props WHERE plugin = ? AND entity = 'project' AND name = 'agents'",
+                                 (ctx.name,))
+        return [r["entity_id"] for r in rows if _list(r.get("value"))]
+
+    async def follow_project(root: str) -> int:
+        """Read the transcripts of a project that changed (its folder under ~/.claude/projects, and its worktrees')."""
+        base = ctx.path(s.config.get("agent.projects_dir"))
+        name = project_dir_name(os.path.realpath(root))
+        n = 0
+        for d in Path(base).glob(f"{name}*"):
+            infos, new = await asyncio.to_thread(scan_transcripts_dir, d, seen)
+            seen.update(new)
+            for i in infos:
+                await s.register_session(i["id"], name=i["title"], cwd=i["cwd"], branch=i["branch"],
+                                         transcript=i["transcript"], status="seen", seen=i["last_seen"],
+                                         data={"started": i["started_at"], "messages": i["messages"], "model": i["model"]})
+                n += 1
+        return n
+
+    @ctx.schedule("follow", ctx.config["follow"])
+    async def follow(ev):
+        n = 0
+        try:
+            for r in await roots():
+                if r not in checked:
+                    checked.add(r)
+                    await ensure_mcp(r)
+                n += await follow_project(r)
+        except Exception:  # noqa: BLE001
+            ctx.log.exception("follow")
+        return {"sessions": n}
+
+    async def ensure_mcp(root: str) -> bool:
+        """A project connected to Claude has nspace's MCP server registered for it. A project connected before Connect
+        registered it (or whose registration was removed) gets it here: the panel asks on every show, the follow
+        task on start, so a new session in the project has nspace without a reconnect."""
+        from nspace.agent import claude_mcp
+        if "claude" not in await connected(root):
+            return False
+        if await asyncio.to_thread(claude_mcp.registered, root):
+            return True
+        if time.time() - tried.get(root, 0) < 300:             # the chat asks every 1.5 s: one try in 5 minutes
+            return False
+        tried[root] = time.time()
+        try:
+            r = await asyncio.to_thread(claude_mcp.register, root)
+            ctx.log.info("MCP for %s registered: %s", root, r)
+        except Exception:  # noqa: BLE001
+            ctx.log.exception("MCP for %s", root)
+        return await asyncio.to_thread(claude_mcp.registered, root)
+
+    @ctx.rpc("agents")
+    async def agents(args, call):
+        root = args.get("root") or ""
+        return {"connected": await connected(root) if root else [], "available": AGENTS,
+                "mcp": bool(root) and await ensure_mcp(root)}
+
+    @ctx.rpc("connect")
+    async def connect(args, call):
+        root, agent = args["root"], args.get("agent") or "claude"
+        if agent not in AGENTS:
+            raise ValueError(f"no agent {agent} (there is: {', '.join(AGENTS)})")
+        await set_connected(root, [*await connected(root), agent])
+        # the agent gets nspace's tools and messages: the MCP server, registered for this project only (no hooks)
+        from nspace.agent import claude_mcp
+        mcp = await asyncio.to_thread(claude_mcp.register, root)
+        ctx.log.info("connect %s: MCP %s", root, mcp)
+        await follow_project(root)
+        await ctx.ui.emit("changed", {"root": root})
+        return {**await agents({"root": root}, call), "mcp": mcp}
+
+    @ctx.rpc("disconnect")
+    async def disconnect(args, call):
+        root, agent = args["root"], args.get("agent") or "claude"
+        await set_connected(root, [a for a in await connected(root) if a != agent])
+        from nspace.agent import claude_mcp
+        await asyncio.to_thread(claude_mcp.unregister, root)
+        await ctx.ui.emit("changed", {"root": root})
+        return await agents({"root": root}, call)
+
+    @ctx.rpc("sessions")
+    async def sessions(args, call):
+        root = args["root"]
+        archived = bool(args.get("archived"))
+        rows = [r for r in await s.sessions.list(limit=1000) if _inside(r.get("cwd"), root)]
+        # one app session, several transcripts (a new one after each compaction or resume): one row - the newest
+        # transcript, which holds the conversation as it goes on
+        latest: dict = {}
+        for r in rows:
+            k = ((r.get("data") or {}).get("app_id")) or r["id"]
+            if k not in latest or (r.get("last_seen") or 0) > (latest[k].get("last_seen") or 0):
+                latest[k] = r
+        same = {r["id"]: latest[((r.get("data") or {}).get("app_id")) or r["id"]]["id"] for r in rows}
+        rows = sorted(latest.values(), key=lambda r: r.get("last_seen") or 0, reverse=True)
+        out = []
+        for r in rows:
+            d = r.get("data") or {}
+            if not archived and (d.get("archived") or d.get("scheduled")):
+                continue
+            out.append({"id": r["id"], "title": d.get("app_title") or r.get("name") or r["id"][:8],
+                        "last_seen": r.get("last_seen"), "cwd": r.get("cwd"), "branch": r.get("branch"),
+                        "messages": d.get("messages"), "model": d.get("model"), "archived": bool(d.get("archived")),
+                        "parent": same.get(d.get("parent"), d.get("parent")), "agent": r.get("agent") or "claude",
+                        "active": bool(r.get("last_seen") and time.time() - r["last_seen"] < 120),
+                        "children": await asyncio.to_thread(subagents_of, r["transcript"]) if r.get("transcript") else []})
+        # sessions started by another session (the app's parent link) go under it
+        by = {x["id"]: x for x in out}
+        top = []
+        for x in out:
+            p = by.get(x.get("parent") or "")
+            (p.setdefault("sessions", []) if p else top).append(x)
+        return {"sessions": top}
+
+    def shown(m: dict) -> str:
+        """What the chat shows of a message: of a voice message only the user's words, not the instruction for the
+        agent that comes with them."""
+        meta = m.get("meta") or {}
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except ValueError:
+                meta = {}
+        return meta.get("transcript") or m["text"] if m.get("kind") == "voice" else m["text"]
+
+    # ------------------------------------------------------------------ what the agent runs in nspace, live
+    # The tools it calls and the jobs they start (a visualization: the scenario, the voice-over...), per session: the
+    # chat shows them under its input as they go; a finished one stays a while, a visualization with a Play button.
+    activity: dict[str, list[dict]] = {}          # session id or app id -> items, newest last
+    app_of: dict[str, str] = {}                   # session id -> app id (a session's transcripts share it)
+    jobs_of: dict[str, dict] = {}                 # job id -> its item
+
+    def keep(item: dict, *keys: str | None) -> None:
+        for k in {k for k in keys if k}:
+            rows = activity.setdefault(k, [])
+            if item not in rows:
+                rows.append(item)
+            del rows[:-12]
+
+    JOB_TITLES = {"viz.add": "visualization", "speech.say": "speaking", "speech.transcribe": "recognizing speech"}
+
+    @ctx.subscribe("agent.tool.*")
+    async def on_tool(ev):
+        d = ev.get("data") or {}
+        sid, app = d.get("session"), d.get("app_id")
+        if app:
+            app_of[sid] = app
+        rows = activity.get(sid) or []
+        item = next((x for x in rows if x.get("call") == d.get("call")), None)
+        if ev["topic"].endswith(".started"):
+            keep({"call": d.get("call"), "kind": "tool", "name": d.get("name"), "args": d.get("args"), "state": "running",
+                  "ts": ev.get("ts") or time.time()}, sid, app)
+        elif item:
+            item.update(state="failed" if d.get("error") else "done", ms=d.get("ms"), error=d.get("error"),
+                        ended=ev.get("ts") or time.time())
+            if d.get("job"):
+                item["job"] = d["job"]
+
+    @ctx.subscribe("job.*")
+    async def on_job(ev):
+        d = ev.get("data") or {}
+        owner, jid = d.get("owner"), d.get("id")
+        if not owner or not jid:
+            return
+        item = jobs_of.get(jid)
+        if item is None:
+            if ev["topic"] in ("job.done", "job.failed", "job.cancelled") and d.get("kind") not in JOB_TITLES:
+                return
+            item = jobs_of[jid] = {"job": jid, "kind": "job", "name": JOB_TITLES.get(d.get("kind"), d.get("kind")),
+                                   "job_kind": d.get("kind"), "state": "running", "ts": ev.get("ts") or time.time()}
+            keep(item, owner, app_of.get(owner))
+            while len(jobs_of) > 200:
+                jobs_of.pop(next(iter(jobs_of)))
+        t = ev["topic"]
+        if t == "job.progress":
+            item["stage"] = d.get("stage")
+        elif t in ("job.done", "job.failed", "job.cancelled"):
+            res = d.get("result") if isinstance(d.get("result"), dict) else {}
+            ok = t == "job.done" and res.get("ok", True) is not False
+            item.update(state="done" if ok else "failed", ended=ev.get("ts") or time.time(),
+                        error=d.get("error") or (None if ok else (res.get("error") or res.get("stderr") or "failed")))
+            if ok and d.get("kind") == "viz.add" and res.get("id"):
+                item.update(title=f"visualization {res['id']} is ready", play={"command": "viz", "args": {"id": res["id"]}})
+
+    def activity_of(sess: dict) -> list[dict]:
+        keys = {sess["id"], (sess.get("data") or {}).get("app_id")}
+        now = time.time()
+        rows = {id(x): x for k in keys if k for x in activity.get(k, [])}.values()
+        # running ones; finished ones for a minute; a ready visualization for 15 minutes
+        live = [x for x in rows if x["state"] == "running" or now - x.get("ended", now) < (900 if x.get("play") else 60)]
+        return sorted(live, key=lambda x: x["ts"])[-8:]
+
+    @ctx.rpc("chat")
+    async def chat(args, call):
+        sess = await s.sessions.resolve(args["id"])
+        if not sess:
+            raise KeyError(f"no session {args['id']}")
+        path = sess.get("transcript")
+        if args.get("child"):
+            kid = next((c for c in subagents_of(path) if c["id"] == args["child"]), None) if path else None
+            path = kid and kid["transcript"]
+        r = await asyncio.to_thread(read_chat, path, args.get("offset")) if path else {"messages": [], "offset": 0, "missing": True}
+        rows = await s.sessions.messages(sess["id"], 30)
+        r["queued"] = [{"id": m["id"], "text": shown(m), "ts": m["created_at"]} for m in reversed(rows) if m["status"] == "pending"]
+        # taken by the agent but maybe not in its transcript yet (a listener takes a message at once, the agent's turn
+        # writes it later): the panel shows these until the transcript has them (its messages carry inbox_id)
+        r["sent"] = [{"id": m["id"], "text": shown(m), "ts": m["created_at"]} for m in reversed(rows)
+                     if m["status"] != "pending" and time.time() - (m["created_at"] or 0) < 1800]
+        r["delivery"] = delivery(sess)
+        r["activity"] = activity_of(sess)
+        if r["delivery"] == "none":
+            # registered for its project: the session is older than the registration (or ran without it) - restart it
+            cwd = sess.get("cwd")
+            for root in await roots():
+                if _inside(cwd, root) and await ensure_mcp(root):
+                    r["delivery"] = "restart"
+        return r
+
+    def delivery(sess: dict) -> str:
+        """How a message reaches the session now: channel (pushed at once), mcp (with its next nspace tool call),
+        listen (`nspace listen` in the session), none (nothing of nspace runs in it)."""
+        sid, app = sess["id"], (sess.get("data") or {}).get("app_id")
+        mine = lambda x, y: (x and x == sid) or (app and y == app)          # noqa: E731
+        kinds = {(l.meta or {}).get("kind") for l in s.bus.listeners()
+                 if mine((l.meta or {}).get("session") or l.session_id, (l.meta or {}).get("app"))}
+        if "channel" in kinds:
+            return "channel"
+        if any(mine(m.get("session_id"), m.get("app_id")) for m in s.mcp.sessions.values()):
+            return "mcp"
+        return "listen" if "listen" in kinds else "none"
+
+    @ctx.rpc("send")
+    async def send(args, call):
+        text = (args.get("text") or "").strip()
+        if not text:
+            raise ValueError("an empty message")
+        meta = {"source": "nspace-ide", **({"frontend": call.frontend_id} if call.frontend_id else {})}
+        m = await s.sessions.send(args["id"], text, meta=meta, source="nspace-ide")
+        return {"id": m["id"], "session": m["session_id"]}
+
+
+def scan_transcripts_dir(d: Path, seen: dict) -> tuple[list[dict], dict]:
+    """scan_transcripts of one project folder (its *.jsonl)."""
+    return scan_transcripts(d.parent, seen, only=d.name)

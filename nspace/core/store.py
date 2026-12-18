@@ -16,14 +16,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import os
 import shutil
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
-from nspace.db import Database, dumps, loads, row_dict
+from nspace.db import Database, dumps, row_dict
 
 log = logging.getLogger("nspace.store")
 

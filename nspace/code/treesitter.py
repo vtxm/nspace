@@ -88,6 +88,46 @@ def _bases(node) -> list[str]:
     return names
 
 
+VIS = ("public", "protected", "private", "internal")
+
+
+def _mods(node, ext: str, name: str) -> tuple[list[str], str]:
+    """The modifiers of a declaration (no annotations) and its visibility, as IDEA shows it in File Structure:
+    public | protected | private | package (Java's default) | internal (Kotlin). Implicit ones count: members of a
+    Java interface are public, Kotlin's default is public, a Python / JS name with a leading _ is private."""
+    words: list[str] = []
+    for m in _children(node, {"modifiers"}):
+        words += [w for w in m.text.decode("utf-8", "replace").split() if not w.startswith("@") and w.isalpha()]
+    vis = next((w for w in words if w in VIS), "")
+    if not vis:
+        if ext == ".java":
+            p, inside_interface = node.parent, False
+            while p is not None and p.type not in ("class_body", "interface_body", "enum_body", "annotation_type_body", "program"):
+                p = p.parent
+            inside_interface = p is not None and p.type in ("interface_body", "annotation_type_body")
+            vis = "public" if inside_interface else "package"
+        elif ext in (".kt", ".kts"):
+            vis = "public"
+        else:
+            vis = "private" if name.startswith("_") and not (name.startswith("__") and name.endswith("__")) else "public"
+    return words, vis
+
+
+def _subkind(node, kind: str) -> str:
+    """class | interface | enum | record | annotation | object for a type; method | constructor for a method."""
+    t = node.type
+    if kind == "type":
+        for k in ("interface", "enum", "record", "annotation", "object"):
+            if k in t:
+                return k
+        if t == "class_declaration" and any(c.type == "interface" for c in node.children):   # Kotlin: interface X
+            return "interface"
+        return "class"
+    if kind == "method":
+        return "constructor" if "constructor" in t else "method"
+    return kind
+
+
 def _names(node):
     name = node.child_by_field_name("name")
     if name:
@@ -148,7 +188,9 @@ def symbols(path: str, text: str) -> list[dict]:
                                  col=utf16_col(lines[r], c) + 1 if r < len(lines) else c + 1,
                                  begin=node.start_point[0] + 1, end=node.end_point[0] + 1, depth=len(scopes),
                                  owner=owner, container=".".join(p for p, _ in scopes), types=ptypes,
-                                 bases=_bases(node) if kind == "type" else []))
+                                 bases=_bases(node) if kind == "type" else [],
+                                 **dict(zip(("mods", "vis"), _mods(node, ext, value))),
+                                 sub=_subkind(node, kind)))
             if kind in ("type", "method") and value:
                 scopes = scopes + [(value, kind)]
             if kind == "type" and value:

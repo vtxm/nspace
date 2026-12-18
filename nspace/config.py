@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import copy
 import os
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +60,7 @@ DEFAULTS: dict[str, Any] = {
         "gc_grace_hours": 6,
     },
     "speech": {
-        "enabled": False,
+        "enabled": "auto",          # auto: on when its packages are installed (the IDE offers to install them)
         "stt": "faster-whisper",
         "stt_model": "small",
         "stt_device": "cpu",

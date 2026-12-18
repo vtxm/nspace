@@ -1,9 +1,10 @@
 """Execution graphs: the rules, the graph over facts (no Java needed), and end to end on a small Java project with
 CompletableFuture chains and messaging (needs a JDK; WALA is downloaded on first use - skipped when unavailable)."""
 import os
-import shutil
 import subprocess
 import unittest
+
+import pytest
 from pathlib import Path
 
 from nspace.analysis.facts import Call, Klass, Method, Program
@@ -185,6 +186,7 @@ def find_jdk() -> str | None:
     return str(javac) if javac.exists() else None
 
 
+@pytest.mark.slow
 @unittest.skipUnless(os.environ.get("NSPACE_TEST_JAVA", "1") != "0" and find_jdk(), "needs a JDK (and WALA from Maven Central)")
 class JavaEndToEndTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

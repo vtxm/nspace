@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from nspace.analysis.facts import Program, method_label, split_target
+from nspace.analysis.facts import Program, method_label
 from nspace.analysis.graph import GraphBuilder
 from nspace.analysis.semantics import RuleStore
 

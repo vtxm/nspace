@@ -22,3 +22,4 @@ def build_id() -> str:
 
 
 _BUILD: str | None = None
+build_id()      # now, at the start: computed later it would fingerprint code edited after this process loaded its own

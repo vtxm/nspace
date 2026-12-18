@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import shutil
-from pathlib import Path
 
 from nspace.code.languages import LanguageSpec, ServerLaunch
 from nspace.plugins.lang_java import data_homes, find_jdk
@@ -52,5 +51,5 @@ def setup(ctx):
         return ServerLaunch(cmd, env=env)
 
     ctx.service.languages.register(LanguageSpec("kotlin", (".kt", ".kts"), "kotlin", ("tree_sitter_kotlin", "language"),
-                                                launch), ctx.name)
+                                                launch, title="JetBrains Kotlin LSP"), ctx.name)
     ctx.on_unload(lambda: ctx.service.languages.unregister_owner(ctx.name))

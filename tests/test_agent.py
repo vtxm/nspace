@@ -49,6 +49,11 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         await self.s.sessions.send("h1", "and Y")
         out = await handle_hook(self.s, {"hook_event_name": "UserPromptSubmit", "session_id": "h1"})
         self.assertIn("and Y", out["hookSpecificOutput"]["additionalContext"])
+        # sent while the agent works: after its next tool call, not at the end of its turn
+        self.assertEqual(await handle_hook(self.s, {"hook_event_name": "PostToolUse", "session_id": "h1"}), {})
+        await self.s.sessions.send("h1", "now Z")
+        out = await handle_hook(self.s, {"hook_event_name": "PostToolUse", "session_id": "h1"})
+        self.assertIn("now Z", out["hookSpecificOutput"]["additionalContext"])
 
     async def test_batch_and_replies(self):
         await self.s.sessions.register("s2", name="GG-9 work")
@@ -69,7 +74,7 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         t = await self.s.threads.get(b["threads"][0])
         self.assertEqual([m["role"] for m in t["messages"]], ["user", "agent"])
         # a follow-up in the same thread carries its history
-        b2 = await self.s.threads.send_batch("s2", [{"thread_id": b["threads"][0], "text": "more?"}])
+        await self.s.threads.send_batch("s2", [{"thread_id": b["threads"][0], "text": "more?"}])
         text = (await self.s.sessions.take("s2", "mcp"))[0]["text"]
         self.assertIn("Earlier in this thread", text)
         self.assertIn("because", text)
@@ -121,6 +126,27 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(r["result"]["isError"])
         r, _ = await m.handle({"jsonrpc": "2.0", "id": 5, "method": "nope"}, sid)
         self.assertEqual(r["error"]["code"], -32601)
+
+    async def test_a_look_at_another_session_does_not_take_its_messages(self):
+        """"проверка чужой сессии забирает её сообщения": session_info of another session from a bound connection
+        left its message #4 marked delivered; the other session never got it."""
+        m = self.s.mcp
+        _, sid = await m.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, None)
+        await self.s.sessions.register("mine-1c03")
+        await self.s.sessions.register("other-7921")
+        msg = await self.s.sessions.send("other-7921", "видишь мое сообщение? это из иде")
+        call = lambda i, name, args: m.handle({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                                               "params": {"name": name, "arguments": args}}, sid)
+        await call(2, "session_bind", {"session": "mine-1c03"})
+        r, _ = await call(3, "session_info", {"session": "other-7921"})
+        texts = [c["text"] for c in r["result"]["content"]]
+        self.assertEqual(len(texts), 1, texts)                     # nothing rode along
+        self.assertIn('"id": "other-7921"', texts[0])
+        self.assertIn('"pending": 1', texts[0])
+        r, _ = await call(4, "inbox_read", {"session": "other-7921"})
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(await self.s.sessions.pending_count("other-7921"), 1)
+        self.assertEqual(msg["session_id"], "other-7921")
 
     async def test_plugin_scaffold_and_reload(self):
         r = await self.s.tools.call("plugin_scaffold", {"name": "demo"}, None)

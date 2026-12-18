@@ -12,7 +12,6 @@ import asyncio
 import difflib
 import os
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from rich.text import Text
 from textual import events, on, work

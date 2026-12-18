@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 import os
 import shutil
@@ -10,6 +11,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from glob import escape as glob_escape
 from urllib.parse import quote
 
 from nspace.agent.sessions import format_inbox
@@ -98,14 +100,16 @@ def parse_transcript(path: str | Path, max_lines: int = 200000) -> dict | None:
     return info
 
 
-def scan_transcripts(projects_dir: str | Path, seen: dict[str, list] | None = None) -> tuple[list[dict], dict[str, list]]:
-    """Parse transcripts that changed since `seen` ({path: [size, mtime]}). Returns (infos, new seen)."""
+def scan_transcripts(projects_dir: str | Path, seen: dict[str, list] | None = None,
+                     only: str | None = None) -> tuple[list[dict], dict[str, list]]:
+    """Parse transcripts that changed since `seen` ({path: [size, mtime]}). Returns (infos, new seen).
+    `only`: the folder of one project (its name under projects_dir)."""
     seen = dict(seen or {})
     out = []
     root = Path(projects_dir)
     if not root.is_dir():
         return out, seen
-    for p in root.glob("*/*.jsonl"):
+    for p in root.glob(f"{glob_escape(only)}/*.jsonl" if only else "*/*.jsonl"):
         try:
             st = p.stat()
         except OSError:
@@ -160,7 +164,9 @@ the way its header asks (reply_with=reply_threads / speak / inbox_ack). For a li
 
 
 async def handle_hook(service, payload: dict, host: str | None = None) -> dict:
-    """Claude Code hook (SessionStart, UserPromptSubmit, Stop, SessionEnd). Returns the hook's JSON output."""
+    """Claude Code hook (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd). Returns the hook's JSON output.
+    PostToolUse: a message sent while the agent works (from the IDE's chat) reaches it after its next tool call, not
+    at the end of its turn."""
     ev = payload.get("hook_event_name") or payload.get("event") or ""
     sid = payload.get("session_id")
     if not sid:
@@ -182,6 +188,14 @@ async def handle_hook(service, payload: dict, host: str | None = None) -> dict:
         if pending:
             return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                            "additionalContext": "Messages from nspace:\n" + format_inbox(pending)}}
+        return {}
+    if ev == "PostToolUse":
+        pending = await sessions.take(sid, "hook")
+        if pending:
+            await sessions.register(sid, status="active", **reg)
+            return {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                           "additionalContext": "New messages from nspace (sent while you work):\n"
+                                                                + format_inbox(pending)}}
         return {}
     if ev == "Stop":
         pending = await sessions.take(sid, "hook")
@@ -223,3 +237,170 @@ async def run_pipe(claude_bin: str, session_id: str, cwd: str | None, text: str,
     if proc.returncode:
         res["stderr"] = err.decode("utf-8", "replace")[-4000:]
     return res
+
+
+# ---------------------------------------------------------------------------------------------- a session as a chat
+def project_dir_name(root: str) -> str:
+    """The folder of a project's transcripts under ~/.claude/projects (E:\\projects\\x -> E--projects-x)."""
+    import re
+    return re.sub(r"[^A-Za-z0-9]", "-", root.rstrip("\\/"))
+
+
+def _short_input(inp) -> str:
+    if not isinstance(inp, dict):
+        return ""
+    for k in ("command", "file_path", "path", "pattern", "query", "url", "description", "prompt"):
+        if inp.get(k):
+            v = str(inp[k]).replace("\n", " ")
+            return v[:160] + ("…" if len(v) > 160 else "")
+    return ""
+
+
+_NSPACE_MSG = re.compile(r"\[nspace message #(\d+) kind=(\w+)[^\]]*\](?:\\n|\n)(.*?)(?=\[nspace message #\d+ |</event>|</channel>|$)", re.S)
+
+
+def nspace_messages(text: str, ts) -> list[dict]:
+    """The user's messages from nspace (the IDE's chat, voice) in what woke the agent: a Monitor event of
+    `nspace listen` (a task notification; its lines have \\n for newlines) or a channel event."""
+    if "[nspace message #" not in text or not ("<task-notification" in text or "<channel" in text):
+        return []
+    out = []
+    for m in _NSPACE_MSG.finditer(text):
+        body = m.group(3).strip()
+        if "<task-notification" in text:
+            body = body.replace("\\n", "\n")
+        if m.group(2) == "voice":                 # the user's words only: the first line, without the instruction
+            said = re.search(r"(?m)^(?:Пользователь сказал|The user said):[ \t]*(.*)$", body)   # first now, last before
+            body = said.group(1).strip() if said else body
+        if body:
+            out.append({"role": "user", "text": body, "ts": ts, "via": "nspace", "kind": m.group(2), "inbox_id": int(m.group(1))})
+    return out
+
+
+def chat_of(e: dict) -> list[dict]:
+    """The chat messages of one transcript entry: user / assistant text, the agent's tool calls (one line each)."""
+    t = e.get("type")
+    if t == "attachment":                         # a message the user sent while the agent was working
+        a = e.get("attachment") or {}
+        if a.get("type") == "queued_command" and isinstance(a.get("prompt"), str) and a["prompt"].strip():
+            return [{"role": "user", "text": a["prompt"].strip(), "ts": _ts(e.get("timestamp"))}]
+        return []
+    if e.get("isCompactSummary"):                 # the summary the agent wrote for itself: not the user's words
+        return [{"role": "note", "text": "context compacted", "ts": _ts(e.get("timestamp"))}]
+    if t not in ("user", "assistant") or e.get("isMeta"):
+        return []
+    msg = e.get("message") or {}
+    content = msg.get("content")
+    ts = _ts(e.get("timestamp"))
+    out = []
+    parts = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
+    for p in parts:
+        if not isinstance(p, dict):
+            continue
+        if p.get("type") == "text":
+            txt = (p.get("text") or "").strip()
+            if t == "user" and txt.startswith("<"):    # system reminders, command wrappers - and nspace's messages
+                out.extend(nspace_messages(txt, ts))
+                continue
+            if not txt:
+                continue
+            out.append({"role": t, "text": txt, "ts": ts})
+        elif p.get("type") == "image" and t == "user":
+            if out and out[-1]["role"] == "user":
+                out[-1]["text"] += "\n[image]"
+            else:
+                out.append({"role": "user", "text": "[image]", "ts": ts})
+        elif p.get("type") == "tool_use" and t == "assistant" and str(p.get("name", "")).endswith("__speak") \
+                and isinstance((p.get("input") or {}).get("text"), str):
+            # what the agent said aloud is its answer: the chat shows it as the agent's message
+            out.append({"role": "assistant", "kind": "speak", "text": p["input"]["text"], "ts": ts})
+        elif p.get("type") == "tool_use" and t == "assistant":
+            out.append({"role": "tool", "text": f"{p.get('name')}  {_short_input(p.get('input'))}".rstrip(), "ts": ts})
+    merged: list[dict] = []                         # one user message of one entry: its text and its pictures together
+    for m in out:
+        if merged and m["role"] == "user" and merged[-1]["role"] == "user":
+            merged[-1]["text"] = f"{merged[-1]['text']}\n{m['text']}"
+        else:
+            merged.append(m)
+    return merged
+
+
+def read_chat(path: str | Path, offset: int | None = None, tail_bytes: int = 4 << 20, limit: int = 500) -> dict:
+    """The chat of a transcript from byte `offset` (None: its last `tail_bytes`): {messages, offset} - `offset` is
+    where the next call goes on (only whole lines are read, a line being written is left for the next call)."""
+    path = Path(path)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return {"messages": [], "offset": offset or 0, "missing": True}
+    start = max(0, size - tail_bytes) if offset is None else min(offset, size)
+    msgs: list[dict] = []
+    with open(path, "rb") as f:
+        f.seek(start)
+        data = f.read(size - start)
+    if offset is None and start > 0:                      # from the middle of a line: drop it
+        nl = data.find(b"\n")
+        data, start = (data[nl + 1:], start + nl + 1) if nl >= 0 else (b"", size)
+    end = data.rfind(b"\n")
+    whole, nxt = (data[:end + 1], start + end + 1) if end >= 0 else (b"", start)
+    for line in whole.decode("utf-8", "replace").splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        msgs.extend(chat_of(e))
+    return {"messages": msgs[-limit:], "offset": nxt}
+
+
+def subagents_of(transcript: str | Path) -> list[dict]:
+    """The child sessions of a session: its subagents' transcripts (<session id>/subagents/*.jsonl beside it)."""
+    p = Path(transcript)
+    d = p.with_suffix("") / "subagents"
+    out = []
+    if not d.is_dir():
+        return out
+    for f in sorted(d.glob("*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True):
+        info = parse_transcript(f, max_lines=4000) or {}
+        title = info.get("first_prompt") or f.stem
+        out.append({"id": f.stem, "title": title, "transcript": str(f), "last_seen": info.get("last_seen"),
+                    "messages": info.get("messages", 0)})
+    return out
+
+
+def app_sessions_dirs() -> list[Path]:
+    """Where the Claude desktop app keeps its sessions (title, archived, scheduled) - Windows and macOS."""
+    out = []
+    for base in (os.environ.get("LOCALAPPDATA"), str(Path.home() / "Library" / "Application Support")):
+        if base:
+            for d in Path(base).glob("Claude-Data/*/claude-code-sessions"):
+                out.append(d)
+    return out
+
+
+def app_sessions(dirs: list[Path] | None = None) -> dict[str, dict]:
+    """The desktop app's view of its sessions, by Claude Code session id: {app_id, title, archived, scheduled, parent}."""
+    import re
+    rows: dict[str, dict] = {}
+    by_app: dict[str, str] = {}
+    raw = []
+    for d in (dirs if dirs is not None else app_sessions_dirs()):
+        for f in d.glob("**/*.json"):
+            try:
+                x = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(x, dict) or not x.get("cliSessionId"):
+                continue
+            raw.append(x)
+            by_app[x.get("sessionId") or ""] = x["cliSessionId"]
+    for x in raw:
+        scheduled = any(v for k, v in x.items() if re.search(r"schedul", k, re.I) and k != "scheduledTasks"
+                        and v not in (None, False, "", [], {}))
+        parent = None
+        for k, v in x.items():
+            if re.search(r"parent|spawnedby|startedby|origin.?session", k, re.I) and isinstance(v, str) and v in by_app:
+                parent = by_app[v]
+        rows[x["cliSessionId"]] = {"app_id": x.get("sessionId"), "title": x.get("title"), "archived": bool(x.get("isArchived")),
+                                   "scheduled": scheduled, "parent": parent, "cwd": x.get("cwd"),
+                                   "last_activity": (x.get("lastActivityAt") or 0) / 1000 or None}
+    return rows

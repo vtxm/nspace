@@ -104,7 +104,9 @@ def _msk():
     if _MSK is None:
         _MSK = {}
         try:
-            import json, os, misaki
+            import json
+            import os
+            import misaki
             d = os.path.join(os.path.dirname(misaki.__file__), 'data')
             for name in ('us_silver.json', 'us_gold.json'):      # gold wins
                 with open(os.path.join(d, name), encoding='utf-8') as f:

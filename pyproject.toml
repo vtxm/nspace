@@ -7,17 +7,20 @@ name = "nspace"
 version = "0.1.0"
 description = "Workspace service for an engineer working with many AI agent sessions"
 requires-python = ">=3.11"
-dependencies = ["aiohttp>=3.9", "watchfiles"]
+# cryptography: plugins' secrets on macOS / Linux (AES-GCM; the key in the OS keyring). Windows uses DPAPI.
+dependencies = ["aiohttp>=3.9", "watchfiles", "cryptography>=41; sys_platform != 'win32'"]
 
 [project.optional-dependencies]
 # Local speech service. torch is expected to be installed already; scripts/setup_speech.py installs the rest.
 # Code navigation: symbols (tree-sitter) and instant reaction to file changes (watchfiles). ripgrep and git are
 # external programs; language servers: scripts/setup_lsp.py.
-code = ["tree-sitter>=0.25,<0.27", "tree-sitter-java>=0.23,<0.24", "tree-sitter-kotlin>=1.1,<2", "watchfiles"]
+code = ["tree-sitter>=0.25,<0.27", "tree-sitter-java>=0.23,<0.24", "tree-sitter-kotlin>=1.1,<2", "tree-sitter-python>=0.23,<0.26", "watchfiles"]
 # The IDE: the window uses the system webview through pywebview (else Edge / Chrome in app mode); the terminal view
 # uses Textual. The editor bundle (nspace/ide/web/dist) is prebuilt: no Node.js needed.
 ide = ["pywebview", "textual>=0.80"]
 speech = ["numpy", "sounddevice", "soundfile", "faster-whisper", "omegaconf"]
+# Development: the tests (the window ones run in a browser) and the linter (tests/test_hygiene.py runs it).
+dev = ["pytest", "playwright", "ruff"]
 
 [project.scripts]
 nspace = "nspace.cli:main"
@@ -32,5 +35,28 @@ include = ["nspace*"]
 "nspace" = ["agent_guide.md", "plugin_api.md"]
 "nspace.plugins" = ["*/ui.js", "*/*.js", "*/*.css", "*/*.java", "*/plugin.toml", "*/assets/*", "*/skills/*/*"]
 "nspace.web" = ["static/*"]
-"nspace.ide" = ["web/icon.png", "web/icon.ico", "web/*.html", "web/*.css", "web/*.js", "web/dist/*.js", "web/dist/chunks/*.js"]
+"nspace.ide" = ["web/icon.png", "web/icon.ico", "web/*.html", "web/*.css", "web/*.js", "web/dist/*.js", "web/dist/chunks/*.js", "web/sounds/*.ogg"]
 "nspace.speech" = ["it-lexicon.txt"]
+"nspace.visualizer" = ["index.html", "*.md", "voice.ini", "latest_silero_models.yml", "package.json", "src/*", "vendor/*",
+                       "tools/*", "schema/*"]
+
+[tool.pytest.ini_options]
+# two groups: the fast tests run by default (`pytest`); the slow ones (the window in a browser, the TUI, a JDK)
+# after a series of big changes: `pytest -m slow`, or everything: `pytest -m ""`
+markers = ["slow: the window in a real browser, the TUI, end-to-end runs (minutes)"]
+addopts = "-m 'not slow'"
+
+# Code hygiene, not strict: real mistakes (syntax, undefined or unused names, mutable defaults, a loop variable caught
+# by a closure) and trailing whitespace; style choices (short names, `a; b` on one line) are left alone.
+#   python -m ruff check .          python -m ruff check --fix .
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+extend-exclude = ["nspace/ide/web", "nspace/visualizer", "**/node_modules"]   # the visualizer: adapted from exec-visualizer
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "W291", "W293"]
+ignore = ["E701", "E702", "E731", "E741", "B007", "B008", "B904", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B011", "B017"]

@@ -48,10 +48,13 @@ class Player:
 
     def __init__(self):
         self._lock = threading.Lock()
+        self.closed = False
 
     def play(self, audio, rate: int) -> None:
         import sounddevice as sd
         with self._lock:
+            if self.closed:                 # the service is stopping: nothing more is said
+                return
             sd.stop()
             sd.play(audio, rate)
         sd.wait()
@@ -59,3 +62,9 @@ class Player:
     def stop(self) -> None:
         import sounddevice as sd
         sd.stop()
+
+    def close(self) -> None:
+        """For good (the service stops): what is playing stops, and nothing plays after it."""
+        with self._lock:
+            self.closed = True
+        self.stop()

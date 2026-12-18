@@ -1,0 +1,4 @@
+name = "agents"
+title = "Agents"
+description = "agent sessions of the project (left) and a session's chat (right): connect an agent, read, write, talk"
+version = "0.1.0"

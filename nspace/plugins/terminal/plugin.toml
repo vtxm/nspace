@@ -1,0 +1,4 @@
+name = "terminal"
+title = "Terminal"
+description = "a terminal panel: commands in the project's folder, output streamed into the window"
+version = "0.1.0"

@@ -27,10 +27,11 @@ WEB = Path(__file__).parent / "web"
 METHODS = {
     "open_paths", "set_active_project", "close_project", "read_file", "save_file", "stat", "open_tab", "close_tab",
     "activate_tab", "recent", "navigate", "cursor", "list_dir", "tree_status", "commit_tree", "git_log",
-    "git_commit_files", "git_diff", "git_stage", "git_commit", "git_branch", "code", "view_result",
-    "complete", "hover", "diagnostics", "buffer", "agent_sessions", "set_agent_session", "voice_toggle", "voice_cancel",
+    "git_commit_files", "git_diff", "git_base", "git_stage", "git_commit", "git_branch", "git_branches", "git_checkout", "switch_worktree", "git_default_branch", "git_merge_base", "languages", "language_choose", "language_custom", "secrets_list", "secret_set", "secret_delete", "secrets_log", "open_url", "code", "view_result", "speech_install",
+    "complete", "hover", "diagnostics", "buffer", "agent_sessions", "set_agent_session", "voice_session", "git_blame", "voice_toggle", "voice_cancel",
     "voice_status", "recent_projects", "forget_recent", "browse", "stop_service",
     "plugin_ui", "plugin_rpc", "tool_call", "plugin_log", "agent_send",
+    "big_open", "big_lines", "big_search", "big_find", "big_close",
 }
 
 
@@ -86,15 +87,27 @@ class IdeServer:
         return web.json_response({"ok": True, "windows": len(self.sockets), "opened": res.get("opened")})
 
     async def viz(self, req):
-        """The exec-visualizer player, served from [plugins.visualizer] viewer of the nspace config."""
+        """The execviz player (nspace/visualizer, or [plugins.visualizer] viewer of the config); /viz/data/...: the
+        scenarios and their voice-over, from the user's data folder."""
+        rel = req.match_info["tail"] or "index.html"
+        if rel.startswith("data/"):
+            from nspace.visualizer import data_dir
+            root = data_dir().resolve()
+            p = (root / rel[len("data/"):]).resolve()
+            if root not in p.parents or not p.is_file():
+                raise web.HTTPNotFound()
+            return web.FileResponse(p, headers={"Content-Type": mimetypes.guess_type(p.name)[0] or "application/octet-stream",
+                                                "Cache-Control": "no-cache"})
         root = self.viewer_root()
         if not root:
-            raise web.HTTPNotFound(text="exec-visualizer viewer is not configured")
-        rel = req.match_info["tail"] or "index.html"
+            raise web.HTTPNotFound(text="the visualizer is not found")
         p = (root / rel).resolve()
         if root.resolve() not in p.parents and p != root.resolve() or not p.is_file():
             raise web.HTTPNotFound()
-        return web.FileResponse(p, headers={"Content-Type": mimetypes.guess_type(p.name)[0] or "application/octet-stream"})
+        # no-cache: the browser asks again each time (a 304 when unchanged), so a changed player file is never stale
+        # behind the ?v= stamps of an index.html nobody restamped
+        return web.FileResponse(p, headers={"Content-Type": mimetypes.guess_type(p.name)[0] or "application/octet-stream",
+                                            "Cache-Control": "no-cache"})
 
     async def plugin_file(self, req):
         """A plugin's window files (ui.js, its modules, assets), from the service: same origin for the window,
@@ -114,8 +127,9 @@ class IdeServer:
             self._viewer = None
             try:
                 from nspace.config import Config, expand
-                v = Config.load().get("plugins.visualizer.viewer") or "E:/projects/exec-visualizer/viewer"
-                p = expand(v)
+                from nspace.visualizer import VIEWER
+                v = Config.load().get("plugins.visualizer.viewer")
+                p = expand(v) if v else VIEWER
                 self._viewer = p if (p / "index.html").exists() else None
             except Exception:  # noqa: BLE001
                 pass
@@ -188,9 +202,9 @@ class IdeServer:
         return await r if asyncio.iscoroutine(r) else r
 
     def _viz_list(self) -> list[dict]:
-        root = self.viewer_root()
+        from nspace.visualizer import data_dir
         out = []
-        for p in sorted((root / "scenarios").glob("*.json")) if root else []:
+        for p in sorted((data_dir() / "scenarios").glob("*.json")):
             try:
                 j = json.loads(p.read_text(encoding="utf-8"))
                 out.append({"id": j.get("id", p.stem), "title": j.get("title"), "kind": j.get("kind")})

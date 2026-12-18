@@ -2,6 +2,7 @@
 // Startup: nothing but the active tab is read; the tree lists the root of the active project; everything else on demand.
 import { Editor, createMerge, createPreview } from './dist/editor.js';
 import { Dock, PluginHost } from './host.js';
+import { BigView } from './bigview.js';
 
 const T0 = performance.timeOrigin ? 0 : performance.now();
 const $ = (s, el = document) => el.querySelector(s);
@@ -11,14 +12,32 @@ const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = se
 // scroll only the list that holds the element (scrollIntoView would also move the page by a few pixels)
 function ensureVisible(el) {
   if (!el) return;
+  // a tab: the tab strip scrolls sideways to it (it has no scrolling parent upwards: this came after a return)
+  if (el.closest('#tabs')) {
+    const t = $('#tabs'), er = el.getBoundingClientRect(), tr = t.getBoundingClientRect();
+    if (er.left < tr.left) t.scrollLeft -= tr.left - er.left + 24; else if (er.right > tr.right) t.scrollLeft += er.right - tr.right + 24;
+    return;
+  }
   let p = el.parentElement;
   while (p && !(p.scrollHeight > p.clientHeight && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
   if (!p) return;
   const r = el.getBoundingClientRect(), pr = p.getBoundingClientRect();
   if (r.top < pr.top) p.scrollTop -= pr.top - r.top;
   else if (r.bottom > pr.bottom) p.scrollTop += r.bottom - pr.bottom;
-  if (el.closest('#tabs')) { const t = $('#tabs'); const er = el.getBoundingClientRect(), tr = t.getBoundingClientRect();
-    if (er.left < tr.left) t.scrollLeft -= tr.left - er.left; else if (er.right > tr.right) t.scrollLeft += er.right - tr.right; }
+}
+// file icons, as in IDEA: a folder; a colored letter badge by file type (java orange, kotlin violet, build files green...)
+const FTYPE = {
+  java: ['J', 'java'], kt: ['K', 'kt'], kts: ['K', 'kt'], py: ['P', 'py'], js: ['JS', 'js'], mjs: ['JS', 'js'], ts: ['TS', 'ts'], tsx: ['TS', 'ts'],
+  md: ['M', 'md'], json: ['{}', 'json'], xml: ['<>', 'xml'], html: ['<>', 'xml'], gradle: ['G', 'gradle'], properties: ['≡', 'conf'],
+  yaml: ['Y', 'conf'], yml: ['Y', 'conf'], toml: ['T', 'conf'], txt: ['≡', 'txt'], log: ['≡', 'txt'], bat: ['>', 'sh'], sh: ['>', 'sh'],
+  ps1: ['>', 'sh'], css: ['#', 'css'], sql: ['S', 'sql'], c: ['C', 'c'], h: ['H', 'c'], cpp: ['C', 'c'], go: ['Go', 'go'], rs: ['R', 'rs'],
+};
+const FOLDER_SVG = '<svg viewBox="0 0 16 16" width="15" height="15"><path d="M1.5 3.5h4.2l1.5 1.5h7.3v8.5H1.5z" fill="var(--ic-folder)" stroke="var(--ic-folder-line)" stroke-width="1"/></svg>';
+function ficon(name, dir) {
+  if (dir) return `<span class="ic dir">${FOLDER_SVG}</span>`;
+  const ext = (name || '').includes('.') ? name.split('.').pop().toLowerCase() : '';
+  const [l, k] = FTYPE[ext] || [name && /^(license|notice|readme|gradlew)/i.test(name) ? '≡' : '·', 'txt'];
+  return `<span class="ic ft ft-${k}">${esc(l)}</span>`;
 }
 const icon = (name, dir) => dir ? '▸' : ({ java: 'J', kt: 'K', kts: 'K', py: 'P', js: 'J', ts: 'T', md: 'M', json: '{', xml: '<', gradle: 'G' }[name.split('.').pop()] || '·');
 
@@ -176,7 +195,9 @@ const host = new PluginHost({
         accept: (r) => { done = true; resolve(r); },
       });
       const prev = popupClose;
-      popupClose = () => { prev && prev(); if (!done) resolve(null); };
+      // the picker closes the popup before it calls accept: wait a tick, else every pick resolved null (a plugin's
+      // picker never got the choice)
+      popupClose = () => { prev && prev(); setTimeout(() => { if (!done) resolve(null); }, 0); };
     }),
   },
   editor: {
@@ -201,10 +222,42 @@ const host = new PluginHost({
       return !!t?.editor;
     },
     clear(id) { for (const t of S.tabs.values()) t.editor?.clearHighlights(id); },
+    // a diff of two texts in a tab of its own (the visualizer walks the code of a change: before / after)
+    async diff({ key, path, title, left, right }) {
+      const k = `xdiff:${key}`;
+      let t = S.tabs.get(k);
+      if (!t) {
+        t = ensureTab({ path: k, name: base(path || key), kind: 'diff' });
+        t.title = title || path || key;
+        t.source = { path: null, rel: path || null };
+        t.diff = await createMerge(t.pane, { left: left || '', right: right || '', language: langOfPath(path || ''), editable: false });
+      }
+      if (S.active !== k) await showTab(k);
+      return k;
+    },
+    diffMark(key, side, id, range, kind = 'focus') { const t = S.tabs.get(`xdiff:${key}`); if (t?.diff) t.diff.mark(side === 'before' || side === 'a' ? 'a' : 'b', id, range, kind); return !!t; },
+    diffUnmark(key, id) { const t = key ? S.tabs.get(`xdiff:${key}`) : null; for (const x of t ? [t] : S.tabs.values()) x.diff?.unmark?.(id); },
+    diffShow(key, side, line) { const t = S.tabs.get(`xdiff:${key}`); if (t?.diff) t.diff.show(side === 'before' || side === 'a' ? 'a' : 'b', line); },
+    hasDiff: (key) => S.tabs.has(`xdiff:${key}`),
+    // a tab blinks (the visualizer: the code goes on in that file)
+    blinkTab(key, ms = 700) {
+      const k = S.tabs.has(`xdiff:${key}`) ? `xdiff:${key}` : key;
+      const el = [...document.querySelectorAll('#tabs .tab')].find((x) => x.dataset.p === k);
+      if (!el) return false;
+      ensureVisible(el);
+      el.classList.remove('blink'); void el.offsetWidth; el.classList.add('blink');
+      setTimeout(() => el.classList.remove('blink'), ms);
+      return true;
+    },
   },
   project: () => { const p = curProject(); return p ? { id: p.id, name: p.name, root: p.root } : null; },
   projects: () => (S.snap?.projects || []).map((p) => ({ id: p.id, name: p.name, root: p.root })),
 });
+// the language of a file by its extension (tabs whose text does not come from the core: a visualizer's diff)
+const EXT_LANG = { java: 'java', kt: 'kotlin', kts: 'kotlin', groovy: 'groovy', gradle: 'groovy', js: 'javascript', mjs: 'javascript',
+  jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', json: 'json', md: 'markdown', xml: 'xml', html: 'html',
+  css: 'css', sql: 'sql', yaml: 'yaml', yml: 'yaml', sh: 'shell', rs: 'rust', go: 'go', c: 'cpp', h: 'cpp', cpp: 'cpp', hpp: 'cpp' };
+const langOfPath = (p) => EXT_LANG[String(p).split('.').pop().toLowerCase()] || 'text';
 function chooseView() {
   picker({
     title: 'Windows', allowEmpty: true,
@@ -230,9 +283,22 @@ function renderProjects() {
     || '<span class="mut">No project: File → Open Folder (Ctrl+Shift+O)</span>';
   for (const el of document.querySelectorAll('.proj')) el.onclick = () => switchProject(el.dataset.id);
 }
+// the active project changes: its panels come back, the old one's are put away (Dock.switchProject), and what the
+// switcher brings back (Ctrl+Tab 3 Find Usages, 9 history) is the project's own
+function setProject(id, fire = true) {
+  const old = S.project;
+  if (old === id) return;
+  S.perProject = S.perProject || new Map();
+  if (old != null) S.perProject.set(old, { lastUsages: S.lastUsages, lastHistory: S.lastHistory });
+  const mine = S.perProject.get(id) || {};
+  S.lastUsages = mine.lastUsages || null; S.lastHistory = mine.lastHistory || null;
+  S.project = id;
+  dock.switchProject(id);
+  if (fire) host.fire('project', host.d.project());
+}
 async function switchProject(id) {
   S.snap = await call('set_active_project', { pid: id });
-  S.project = id;
+  setProject(id, false);
   host.fire('project', host.d.project());
   renderProjects();
   renderLeft();
@@ -246,7 +312,91 @@ const visibleTab = (t) => !t.project || !S.project || t.project === S.project ||
 async function updateBranch() {
   if (!S.project) { $('#branch').textContent = ''; return; }
   const b = await call('git_branch', { pid: S.project }).catch(() => null);
-  $('#branch').textContent = b ? `⎇ ${b}` : '';
+  const wt = S.snap.projects.find((p) => p.id === S.project)?.worktree;
+  $('#branch').innerHTML = b ? `⎇ ${esc(b)}${wt ? ` <span class="br-wt" title="${esc(wt)}">⧉ ${esc(base(wt))}</span>` : ''}` : '';
+}
+// ------------------------------------------------------------------------------------------- branches
+// One switcher for branches and worktrees (Ctrl+Shift+`, or a click on the branch in the top bar): git does not check
+// out a branch that another worktree has, so such a branch shows that worktree in the same project.
+// a branch of another worktree: the project shows that worktree (still the same project - its panels, its name); the
+// open files move to the same files there (one the other tree does not have closes)
+async function openWorktree(path) {
+  await autosaveAll();
+  const pid = S.project;
+  const r = await call('switch_worktree', { pid, path });
+  S.snap = { ...S.snap, ...r };
+  const reopen = [];
+  for (const [old, now] of Object.entries(r.moved || {})) {
+    const t = S.tabs.get(old);
+    if (!t) continue;
+    const at = t.editor?.cursor?.();
+    dropTab(old);
+    if (now) reopen.push([now, at]);
+  }
+  for (const [now, at] of reopen) await openFile(now, at ? { line: at.line, col: at.col, center: true } : {}, false).catch(() => {});
+  if (S.snap.active_tab && S.tabs.has(S.snap.active_tab)) await showTab(S.snap.active_tab, null, true);
+  else { S.active = null; for (const x of S.tabs.values()) x.pane.classList.remove('on'); }
+  S.trees.delete(pid);
+  renderProjects(); renderLeft(); renderTabs(); updateBranch();
+  const p = S.snap.projects.find((x) => x.id === pid);
+  status(p?.worktree ? `Worktree ${p.worktree}` : `Main checkout ${p?.root || ''}`);
+}
+async function checkoutBranch(name, opts = {}) {
+  const pid = S.project;
+  let r = await call('git_checkout', { pid, branch: name, ...opts });
+  if (!r.ok && r.worktree) {
+    if (await confirmDialog(`${name} is checked out in another worktree:\n${r.worktree}\n\nOpen that worktree?`, 'Open worktree')) return openWorktree(r.worktree);
+    return;
+  }
+  if (!r.ok && r.dirty) {
+    if (!await confirmDialog(`Local changes would be overwritten by ${name}.\n\nStash them, switch, and put them back (smart checkout)?`, 'Smart checkout')) return;
+    r = await call('git_checkout', { pid, branch: name, ...opts, stash: true });
+  }
+  if (!r.ok) return toast(`Checkout ${name}: ${r.error}`);
+  status(`Switched to ${r.branch}`);
+  if (r.stash_conflict) toast(`Switched to ${r.branch}; putting the local changes back conflicted - they are kept in git stash. ${r.stash_conflict}`);
+  updateBranch();
+  checkDisk().catch(() => {});
+  if (S.leftMode === 'commit') renderCommit();
+}
+async function branchSwitcher() {
+  if (!S.project) return toast('No project');
+  let data;
+  try { data = await call('git_branches', { pid: S.project }); } catch (e) { return toast(String(e.message || e)); }
+  const ago = (t) => { const d = Date.now() / 1000 - t; return d < 3600 ? `${Math.max(1, Math.floor(d / 60))}m` : d < 86400 ? `${Math.floor(d / 3600)}h` : `${Math.floor(d / 86400)}d`; };
+  const others = data.worktrees.filter((w) => !w.here);
+  picker({
+    title: `Branches · ${data.current || ''}`, placeholder: 'filter, or a name for a new branch', allowEmpty: true, delay: 0,
+    footer: 'Enter: check out (a branch of another worktree opens it) · Esc close',
+    source: async (q) => {
+      const has = (n) => !q || !!camelMatch(q, n) || n.toLowerCase().includes(q.toLowerCase());
+      const rows = [];
+      const exact = [...data.local, ...data.remote].some((b) => b.name === q);
+      rows.push({ kind: 'new', name: q && !exact ? q : '' });
+      const locals = [...data.local].sort((a, b) => (b.name === data.current) - (a.name === data.current));   // the current first
+      for (const b of locals) if (has(b.name)) rows.push({ kind: 'local', ...b, current: b.name === data.current });
+      for (const w of others) if (!w.branch && has(w.path)) rows.push({ kind: 'wt', name: base(w.path), worktree: w.path });
+      for (const b of data.remote) if (has(b.name)) rows.push({ kind: 'remote', ...b });
+      return rows;
+    },
+    render: (r, q) => {
+      if (r.kind === 'new') return `<span class="nm">+ ${r.name ? `New branch <b>${esc(r.name)}</b>` : 'New branch'}</span><span class="ex">from ${esc(data.current || 'HEAD')}</span>`;
+      const mark = r.current ? '✓ ' : r.kind === 'remote' ? '☁ ' : '';
+      const wt = r.worktree ? `<span class="br-wt" title="${esc(r.worktree)}">⧉ worktree ${esc(base(r.worktree))}</span>` : '';
+      const where = r.kind === 'remote' ? 'remote' : (r.upstream ? `→ ${r.upstream}` : '');
+      return `<span class="nm br-${r.kind}${r.current ? ' br-cur' : ''}">${mark}${hl(r.name, q)}</span>${wt}<span class="ex">${esc(where)}${r.time ? ` · ${ago(r.time)}` : ''}${r.subject ? ` · ${esc(r.subject)}` : ''}</span>`;
+    },
+    accept: async (r) => {
+      try {
+        if (r.kind === 'new') {
+          const name = r.name || await prompt_('New branch', '', `from ${data.current || 'HEAD'}`);
+          if (name) await checkoutBranch(name.trim(), { create: true });
+        } else if (r.current) status(`Already on ${r.name}`);
+        else if (r.worktree) await openWorktree(r.worktree);
+        else await checkoutBranch(r.name);
+      } catch (e) { fail(e); }
+    },
+  });
 }
 function curProject() { return S.snap.projects.find((p) => p.id === S.project); }
 
@@ -264,10 +414,36 @@ function ensureTab(info) {
   }
   return t;
 }
+// the git status of a tab's file (the tree's status of its project): the tab's name is colored as in the tree
+function tabStatus(t) {
+  if (t.kind !== 'file') return null;
+  const norm = (x) => x.replace(/\\/g, '/').toLowerCase();
+  const fp = norm(t.path);
+  const p = (S.snap?.projects || []).find((x) => x.id === t.project) || (S.snap?.projects || []).find((x) => fp.startsWith(`${norm(x.root)}/`));
+  if (!p) return null;
+  const ts = treeState(p.id);
+  if (!ts.status) {
+    if (!ts.statusLoading) {
+      ts.statusLoading = call('tree_status', { pid: p.id }).then((r) => { ts.status = r.status; renderTabs(); if (S.project === p.id && S.leftMode === 'project') drawTree(); })
+        .catch(() => { ts.status = {}; }).finally(() => { ts.statusLoading = null; });   // not git: ask once
+    }
+    return null;
+  }
+  return ts.status[t.path.replace(/\\/g, '/').slice(p.root.replace(/\\/g, '/').length + 1)] || null;
+}
 function renderTabs() {
+  const strip = $('#tabs');
+  if (!strip._wheel) {             // the mouse wheel scrolls the tab strip sideways: the tabs past its edges come into view
+    strip._wheel = true;
+    strip.addEventListener('wheel', (e) => {
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      strip.scrollLeft += e.deltaY; e.preventDefault();
+    }, { passive: false });
+  }
   $('#tabs').innerHTML = S.order.filter((p) => visibleTab(S.tabs.get(p))).map((p) => {
     const t = S.tabs.get(p);
-    return `<div class="tab ${p === S.active ? 'on' : ''} ${t.dirty ? 'dirty' : ''}" data-p="${esc(p)}" title="${esc(t.kind === 'diff' ? t.title : p)}">
+    const st = tabStatus(t);
+    return `<div class="tab ${p === S.active ? 'on' : ''} ${t.dirty ? 'dirty' : ''} ${st ? `st-${st}` : ''}" data-p="${esc(p)}" title="${esc(t.kind === 'diff' ? t.title : p)}">
       <span class="nm">${esc(t.name)}</span>${t.kind === 'diff' ? '<span class="badge">diff</span>' : ''}<span class="x">✕</span></div>`;
   }).join('');
   for (const el of document.querySelectorAll('.tab')) {
@@ -284,6 +460,11 @@ async function loadTab(t) {
   t.loading = (async () => {
     const f = await call('read_file', { path: t.path });
     t.version = f.version; t.eol = f.eol || '\n'; t.language = f.language; t.readonly = f.readonly; t.project = f.project;
+    if (f.big) {                  // gigabytes, or lines of megabytes: read in parts, read-only (bigview.js)
+      t.pane.innerHTML = '';
+      t.big = new BigView(t.pane, { path: t.path, call, on: bigOn });
+      t.loaded = true; return;
+    }
     if (f.binary || f.too_large) { t.pane.innerHTML = `<div class="msg">${f.binary ? 'Binary file' : `Too large (${f.too_large} bytes)`}</div>`; t.loaded = true; return; }
     t.editor = new Editor(t.pane, {
       doc: f.text, language: f.language, readOnly: !!f.readonly,
@@ -293,11 +474,19 @@ async function loadTab(t) {
       linkAt: async (word, pos) => !!((await definitionAt(t, pos, word)).rows || []).some((r) => r.path || r.abs_path),
       complete: (p) => (S.svc?.state === 'connected' ? call('complete', { file: t.path, ...p }) : null),
       hover: async (p) => (S.svc?.state === 'connected' ? (await call('hover', { file: t.path, ...p })).markdown : ''),
+      onGutterMenu: (line, e, on) => contextMenu([
+        on ? { title: 'Close Annotations', run: () => t.editor.setBlame(null) }
+           : { title: 'Annotate with Git Blame', run: () => blame(t) },
+        { title: `Toggle Bookmark on line ${line}`, run: () => toggleBookmark(t, line) },
+      ], { x: e.clientX, y: e.clientY }),
+      onBlameClick: (row) => blameCommit(t, row),
     });
     // unsaved text goes to the language server, so errors follow the typing
     // autosave, as in IDEA: a file of an open project that exists on disk is saved a moment after the typing stops
     t.autosave = debounce(() => autosave(t), 1000);
     t.sendBuffer = debounce(() => { if (t.dirty && t.editor && S.svc?.state === 'connected') call('buffer', { path: t.path, text: t.editor.text() }).catch(() => {}); }, 400);
+    refreshBase(t);
+    applyBookmarks(t);
     if (S.diags.has(t.path)) t.editor.setDiagnostics(S.diags.get(t.path));
     else if (S.svc?.state === 'connected') call('diagnostics', { file: t.path }).then((d) => { if (d?.length) t.editor.setDiagnostics(d); }).catch(() => {});
     t.loaded = true;
@@ -318,14 +507,15 @@ async function showTab(path, reveal, quiet) {
   renderTabs();
   if (t.kind === 'file') {
     await loadTab(t);
+    if (reveal && reveal.line && t.big) t.big.reveal(reveal);
     if (reveal && reveal.line && t.editor) t.editor.reveal(reveal);
     else if (t.scrollTop != null && t.editor) t.editor.setScroll(t.scrollTop);
-    t.editor?.focus();
+    t.editor?.focus(); t.big?.focus();
     $('#st-lang').textContent = t.language;
     if (t.editor) showPos(t.editor.cursor());
     if (!reveal && !quiet) call('activate_tab', { path }).catch(() => {});
     if (t.project && t.project !== S.project && S.snap.projects.some((p) => p.id === t.project)) {
-      S.project = t.project; renderProjects(); renderLeft(); updateBranch(); renderTabs();
+      setProject(t.project); renderProjects(); renderLeft(); updateBranch(); renderTabs();
     }
   } else if (t.diff) {
     t.diff.focus();
@@ -347,14 +537,24 @@ on['tab.open'] = async (ev) => {
   const info = ev.tabs.find((x) => x.path === ev.path) || { path: ev.path };
   ensureTab(info);
   await showTab(ev.path, ev.line ? { line: ev.line, col: ev.col, end_line: ev.end_line, end_col: ev.end_col, select: ev.select } : null);
+  // a list that showed a place without leaving (a click in Find Usages): the focus goes back to it
+  const keep = S.keepFocus; S.keepFocus = null;
+  if (keep && performance.now() - keep.t < 3000 && keep.el.isConnected) keep.el.focus();
   if (j) perfDone(j);
 };
 on['tab.closed'] = (ev) => dropTab(ev.path);
+// events of big files go to every open big view
+const bigSubs = new Map();
+function bigOn(event, fn) {
+  if (!bigSubs.has(event)) { bigSubs.set(event, new Set()); on[event] = (d) => { for (const f of bigSubs.get(event)) f(d); }; }
+  bigSubs.get(event).add(fn);
+  return () => bigSubs.get(event).delete(fn);
+}
 
 function dropTab(path) {
   const t = S.tabs.get(path);
   if (!t) return;
-  t.editor?.destroy(); t.diff?.destroy(); t.pane.remove();
+  t.editor?.destroy(); t.diff?.destroy(); t.big?.destroy(); t.pane.remove();
   S.tabs.delete(path);
   S.order = S.order.filter((p) => p !== path);
 }
@@ -445,14 +645,17 @@ const reportView = debounce(() => {
 function treeState(pid) {
   if (!S.trees.has(pid)) {
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(`nspace-tree:${curProject()?.root}`) || '{}'); } catch (e) { /* */ }
-    S.trees.set(pid, { children: new Map(), expanded: new Set(saved.expanded || []), sel: saved.sel || null, status: null });
+    const root = (S.snap?.projects || []).find((x) => x.id === pid)?.root || curProject()?.root;
+    try { saved = JSON.parse(localStorage.getItem(`nspace-tree:${root}`) || '{}'); } catch (e) { /* */ }
+    const expanded = new Set(saved.expanded || []);
+    if (!saved.root) expanded.add('');          // the root row (the project) is open unless the user closed it
+    S.trees.set(pid, { children: new Map(), expanded, sel: saved.sel ?? null, status: null });
   }
   return S.trees.get(pid);
 }
 const saveTree = debounce((pid) => {
   const ts = S.trees.get(pid), p = S.snap.projects.find((x) => x.id === pid);
-  if (ts && p) try { localStorage.setItem(`nspace-tree:${p.root}`, JSON.stringify({ expanded: [...ts.expanded], sel: ts.sel })); } catch (e) { /* */ }
+  if (ts && p) try { localStorage.setItem(`nspace-tree:${p.root}`, JSON.stringify({ expanded: [...ts.expanded], sel: ts.sel, root: 1 })); } catch (e) { /* */ }
 }, 500);
 
 async function children(pid, rel) {
@@ -461,15 +664,18 @@ async function children(pid, rel) {
   return ts.children.get(rel);
 }
 
+// the tree: the project itself is its root row (rel ''), so it can be selected (its git history: Ctrl+Alt+H)
 function visibleRows(pid) {
   const ts = treeState(pid), out = [];
+  const p = (S.snap?.projects || []).find((x) => x.id === pid);
+  out.push({ name: p?.name || 'project', rel: '', dir: true, root: true, depth: 0, path: p?.root });
   const walk = (rel, depth) => {
     for (const r of ts.children.get(rel) || []) {
       out.push({ ...r, depth, status: r.status || statusOf(ts, r) });
       if (r.dir && ts.expanded.has(r.rel)) walk(r.rel, depth + 1);
     }
   };
-  walk('', 0);
+  if (ts.expanded.has('')) walk('', 1);
   return out;
 }
 function statusOf(ts, r) {
@@ -507,9 +713,13 @@ function drawTree() {
   S.treeRows = rows;
   $('#left-body').innerHTML = `<div class="tree">${rows.map((r, i) => `
     <div class="row ${r.rel === ts.sel ? 'sel' : ''} ${r.status ? 'st-' + r.status : ''}" data-i="${i}" style="padding-left:${4 + r.depth * 14}px">
-      <span class="tw">${r.dir ? (ts.expanded.has(r.rel) ? '▾' : '▸') : ''}</span><span class="ic">${r.dir ? '' : esc(icon(r.name))}</span><span class="nm">${esc(r.name)}</span></div>`).join('')}</div>`;
+      <span class="tw">${r.dir ? (ts.expanded.has(r.rel) ? '⌄' : '›') : ''}</span>${ficon(r.name, r.dir)}<span class="nm${r.root ? ' root' : ''}">${esc(r.name)}</span>${r.root ? `<span class="ex">${esc(r.path || '')}</span>` : ''}</div>`).join('')}</div>`;
   for (const el of document.querySelectorAll('#left-body .row')) {
-    el.onclick = () => treeSelect(+el.dataset.i);
+    el.onclick = (e) => {
+      const i = +el.dataset.i, r = S.treeRows[i];
+      treeSelect(i);
+      if (r?.dir && e.target.closest('.tw')) treeToggle(r);     // the arrow left of a folder opens / closes it
+    };
     el.ondblclick = () => treeActivate(+el.dataset.i);
   }
   ensureVisible($('#left-body .row.sel'));
@@ -557,6 +767,8 @@ on['tree.changed'] = (ev) => {
   if (!ts) return;
   ts.status = null; ts.children = new Map();
   if (ev.project === S.project) renderLeft();
+  renderTabs();
+  for (const t of S.tabs.values()) if (t.kind === 'file' && t.editor && t.project === ev.project) refreshBase(t);
 };
 
 async function revealInTree() {
@@ -567,6 +779,7 @@ async function revealInTree() {
   S.leftMode = 'project';
   if (dock.isCollapsed('left')) dock.collapse('left', false);
   const ts = treeState(S.project), parts = rel.split('/');
+  ts.expanded.add('');
   for (let k = 1; k < parts.length; k++) { const d = parts.slice(0, k).join('/'); await children(S.project, d); ts.expanded.add(d); }
   ts.sel = rel;
   await renderLeft();
@@ -634,7 +847,7 @@ async function renderCommit() {
     <div style="display:flex;gap:6px"><span class="mut grow">${r.count} changed, ${r.staged.length} staged</span><button class="btn pri" id="commit-go">Commit</button></div></div>`;
   for (const el of document.querySelectorAll('#left-body .row')) {
     el.onclick = (e) => { if (e.target.tagName !== 'INPUT') { S.commitSel = +el.dataset.i; renderCommitSel(); } };
-    el.ondblclick = () => openDiff(rows[+el.dataset.i]);
+    el.ondblclick = () => openDiff(rows[+el.dataset.i], null, { list: rows.filter((x) => !x.dir) });
   }
   for (const c of document.querySelectorAll('#left-body .chk')) c.onchange = () => stage([c.dataset.rel], c.checked);
   $('#commit-go').onclick = doCommit;
@@ -653,7 +866,7 @@ function commitKeys(e) {
   let i = S.commitSel ?? 0;
   if (e.key === 'ArrowDown') i = Math.min(rows.length - 1, i + 1);
   else if (e.key === 'ArrowUp') i = Math.max(0, i - 1);
-  else if (e.key === 'Enter' && rows[i]) { openDiff(rows[i]); e.preventDefault(); return; }
+  else if (e.key === 'Enter' && rows[i]) { openDiff(rows[i], null, { list: rows.filter((x) => !x.dir) }); e.preventDefault(); return; }
   else if ((e.key === ' ' || e.code === 'KeyS' || e.code === 'KeyU') && rows[i] && !rows[i].dir) {
     stage([rows[i].rel], e.code === 'KeyU' ? false : e.code === 'KeyS' ? true : !S.commit.staged.includes(rows[i].rel)); e.preventDefault(); return;
   } else return;
@@ -663,20 +876,139 @@ function commitKeys(e) {
 }
 
 // ------------------------------------------------------------------------------------------- diff tabs
-async function openDiff(node, commit) {
+// list: the files of the change list the diff was opened from (Commit panel, a commit in the history): F7 past the
+// last difference goes on to the next file of it, F6 before the first to the previous one, as in IDEA
+async function openDiff(node, commit, { list = null, at = 'first', replace = null, pid = null, base: baseRev = null } = {}) {
+  pid = pid || S.project;             // a history's diffs are of the history's project, whichever is active now
   if (!node || node.dir) return;
-  const key = `diff:${commit || 'work'}:${node.rel}`;
+  const key = `diff:${baseRev ? `${baseRev}..` : ''}${commit || 'work'}:${node.rel}`;
   const existing = S.tabs.get(key);
-  if (existing) return showTab(key);
-  const d = await call('git_diff', { pid: S.project, rel: node.rel, commit: commit || null });
+  if (existing) {
+    if (list) existing.diffList = list;
+    await showTab(key);
+    if (replace && replace !== key) closeTab(replace);
+    if (at === 'last') existing.diff.last(); else if (replace) existing.diff.first();
+    return;
+  }
+  const d = await call('git_diff', { pid, rel: node.rel, commit: commit || null, base: baseRev || null });
   const t = ensureTab({ path: key, name: base(node.rel), kind: 'diff' });
   t.title = `${node.rel}: ${d.left_title} ↔ ${d.right_title}`;
   t.diffPath = !commit && d.editable ? d.path : null;
   t.diff = await createMerge(t.pane, { left: d.left, right: d.right, language: d.language, editable: !!t.diffPath,
     onChange: () => { if (!t.dirty) { t.dirty = true; renderTabs(); } } });
   t.source = { path: d.path || null, rel: node.rel };
+  t.diffList = list; t.diffCommit = commit || null; t.diffPid = pid; t.diffBase = baseRev || null;
+  if (replace) {                       // the same place in the tab bar as the diff it replaces
+    const i = S.order.indexOf(replace);
+    if (i >= 0) { S.order.splice(S.order.indexOf(key), 1); S.order.splice(i + 1, 0, key); }
+  }
   await showTab(key);
-  setTimeout(() => t.diff.next(), 50);
+  if (replace) closeTab(replace);
+  setTimeout(() => (at === 'last' ? t.diff.last() : t.diff.first()), 50);
+}
+// the change bars of an editor: its file at HEAD (again after a commit, a checkout: tree.changed)
+// ------------------------------------------------------------------------------------------- blame
+// Right click right of the line numbers: Annotate with Git Blame / Close Annotations; a click on an annotation shows
+// that commit's change of the file
+async function blame(t) {
+  if (!t?.editor) return;
+  try {
+    const r = await call('git_blame', { path: t.path, text: t.dirty ? t.editor.text() : null });
+    t.editor.setBlame(r.lines);
+  } catch (e) { toast(`Blame: ${e.message || e}`); }
+}
+function blameCommit(t, row) {
+  const p = S.snap.projects.find((x) => x.id === t.project) || curProject();
+  if (!p) return;
+  const rel = t.path.replace(/\\/g, '/').slice(p.root.replace(/\\/g, '/').length + 1);
+  openDiff({ rel, name: base(t.path) }, row.hash, { pid: p.id }).catch(fail);
+}
+
+// ------------------------------------------------------------------------------------------- bookmarks
+// Ctrl+Shift+digit: a bookmark on the caret's line (again on the same line: removed); Ctrl+digit: go there. Every
+// project has its own; they move with their lines as the text is edited and are kept in the settings.
+const bmKey = () => curProject()?.root || '*';
+function bmStore() { S.bookmarks = S.bookmarks || {}; return (S.bookmarks[bmKey()] = S.bookmarks[bmKey()] || {}); }
+const samePath = (a, b) => a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
+function applyBookmarks(t) {
+  if (!t?.editor) return;
+  const all = S.bookmarks || {};
+  const list = [];
+  for (const store of Object.values(all)) for (const [d, b] of Object.entries(store)) if (samePath(b.path, t.path)) list.push({ digit: d, line: b.line });
+  t.editor.setBookmarks(list);
+}
+function syncBookmarks() {          // the lines as the editors moved them
+  for (const store of Object.values(S.bookmarks || {})) {
+    for (const t of S.tabs.values()) {
+      if (!t.editor || t.kind !== 'file') continue;
+      for (const m of t.editor.bookmarks()) if (store[m.digit] && samePath(store[m.digit].path, t.path)) store[m.digit].line = m.line;
+    }
+  }
+}
+const saveBookmarks = debounce(() => { syncBookmarks(); call('settings', { bookmarks: S.bookmarks }).catch(() => {}); }, 500);
+function toggleBookmark(t, line, digit) {
+  if (!t?.editor) return;
+  syncBookmarks();
+  const store = bmStore();
+  const here = Object.entries(store).find(([, b]) => samePath(b.path, t.path) && b.line === line);
+  if (here) delete store[here[0]];
+  if (digit && !(here && here[0] === digit)) {
+    store[digit] = { path: t.path, line };
+    status(`Bookmark ${digit}: ${base(t.path)}:${line} (Ctrl+${digit} goes there)`);
+  } else if (!digit && !here) {          // the gutter menu: the first free digit
+    const d = ['1', '2', '3', '4', '5', '6', '7', '8', '9'].find((x) => !store[x]);
+    if (!d) return toast('All nine bookmarks are set');
+    store[d] = { path: t.path, line };
+    status(`Bookmark ${d}: ${base(t.path)}:${line}`);
+  } else status(`Bookmark ${here[0]} removed`);
+  for (const x of S.tabs.values()) applyBookmarks(x);
+  saveBookmarks();
+}
+function setBookmarkHere(digit) {
+  const t = S.tabs.get(S.active);
+  if (!t?.editor) return toast('Bookmarks are set in an editor');
+  toggleBookmark(t, t.editor.cursor().line, digit);
+}
+async function gotoBookmark(digit) {
+  syncBookmarks();
+  const b = bmStore()[digit];
+  if (!b) return toast(`No bookmark ${digit} (Ctrl+Shift+${digit} sets it)`);
+  await openFile(b.path, { line: b.line, col: 1 });
+}
+
+function refreshBase(t) {
+  if (t.editor?.blameOn()) blame(t);        // the annotations follow a commit, a checkout
+  if (!t.editor?.setBase || t.kind !== 'file') return;
+  call('git_base', { path: t.path }).then((r) => t.editor?.setBase(r.text)).catch(() => {});
+}
+// F7 / F6 in a diff: the next / previous difference; at the end of the file, as in IDEA, the first press says where the
+// next one goes and the second one goes there (the next file of the change list, or around to the start of this one)
+function diffStep(dir) {
+  const t = S.tabs.get(S.active);
+  if (t?.kind === 'file' && t.editor?.nextChange) {
+    if (!t.editor.nextChange(dir)) status('No changes against HEAD in this file');
+    return;
+  }
+  if (t?.kind !== 'diff' || !t.diff) return;
+  if (dir > 0 ? t.diff.next() : t.diff.prev()) { S.diffEdge = null; return; }
+  const list = t.diffList || [];
+  const i = list.findIndex((x) => x.rel === t.source?.rel);
+  const nb = i >= 0 ? list[i + dir] : null;
+  const where = nb ? `${dir > 0 ? 'next' : 'previous'} file: ${nb.rel}` : (dir > 0 ? 'the first difference' : 'the last difference');
+  const k = `${t.path}:${dir}`;
+  if (S.diffEdge !== k) {
+    S.diffEdge = k;
+    status(`${dir > 0 ? 'Last' : 'First'} difference. Press ${dir > 0 ? 'F7' : 'F6'} again to go to the ${where}`);
+    return;
+  }
+  S.diffEdge = null;
+  if (!nb) { if (dir > 0) t.diff.first(); else t.diff.last(); return; }
+  if (!t.diffCommit) {                 // keep the Commit panel's selection on the file shown
+    const ci = (S.commitRows || []).findIndex((x) => x.rel === nb.rel);
+    if (ci >= 0) { S.commitSel = ci; try { renderCommitSel(); } catch (e) { /* the panel is not shown */ } }
+  }
+  status(nb.rel);
+  return openDiff(nb, t.diffCommit, { list, at: dir > 0 ? 'first' : 'last', replace: t.dirty ? null : t.path, pid: t.diffPid, base: t.diffBase });
 }
 
 // ------------------------------------------------------------------------------------------- bottom panel
@@ -693,13 +1025,40 @@ function hideBottom() {
 }
 
 // a keyboard-driven tree in the bottom panel (usages, search results)
-function listTree(nodes, onOpen) {
-  // nodes: [{label, html?, depth, group?, row?}]
+function listTree(nodes, onOpen, preview) {
+  // nodes: [{label, html?, depth, group?, row?}]; preview(row) -> {path, line, col, end_col}: the code of the selected
+  // row beside the list (Find Usages, as in IDEA)
   const el = document.createElement('div');
   el.className = 'tree';
   el.tabIndex = 0;
-  let sel = nodes.findIndex((n) => n.row);
-  const collapsed = new Set();
+  let wrap = el, prevEl = null, prevEd = null, prevPath = null;
+  if (preview) {
+    wrap = document.createElement('div');
+    wrap.className = 'tree-split';
+    prevEl = document.createElement('div');
+    prevEl.className = 'tree-preview';
+    wrap.append(el, prevEl);
+  }
+  const showPreview = debounce(async () => {
+    const n = nodes[sel];
+    if (!preview || !n?.row) return;
+    const p = preview(n.row);
+    if (!p?.path) return;
+    if (!prevEd) prevEd = createPreview(prevEl);
+    if (prevPath !== p.path) {
+      const f = await call('read_file', { path: p.path });
+      if (nodes[sel] !== n) return;
+      prevEd.setText(f.text || '', false);
+      prevEd.setLanguage(f.language);
+      prevPath = p.path;
+    }
+    prevEd.clearHighlights();
+    prevEd.reveal({ line: p.line || 1, col: p.col || 1 });
+    if (p.line) prevEd.highlight('hit', { line: p.line, col: p.col, end_line: p.line, end_col: p.end_col }, '', 'focus');
+  }, 60);
+  // the groups start collapsed: the categories show with their counts, a click / Enter / → opens one
+  const collapsed = new Set(nodes.map((n, i) => (n.group ? i : -1)).filter((i) => i >= 0));
+  let sel = 0;
   const draw = () => {
     const vis = [];
     let hideDepth = Infinity;
@@ -715,8 +1074,15 @@ function listTree(nodes, onOpen) {
     }).join('');
     el._vis = vis;
     ensureVisible(el.querySelector('.row.sel'));
+    showPreview();
   };
-  el.onclick = (e) => { const r = e.target.closest('.row'); if (!r) return; sel = +r.dataset.i; if (nodes[sel].group) { collapsed.has(sel) ? collapsed.delete(sel) : collapsed.add(sel); } draw(); if (nodes[sel].row && e.detail >= 1) onOpen(nodes[sel].row, false); };
+  el.onclick = (e) => {
+    const r = e.target.closest('.row'); if (!r) return; sel = +r.dataset.i;
+    if (e.detail >= 2 && nodes[sel].row) { onOpen(nodes[sel].row, true); return; }   // the rows are redrawn: no dblclick
+    if (nodes[sel].group) { collapsed.has(sel) ? collapsed.delete(sel) : collapsed.add(sel); }
+    draw(); el.focus();
+    if (nodes[sel].row) onOpen(nodes[sel].row, 'click');                 // a click: the place shows, the focus stays here
+  };
   el.ondblclick = (e) => { const r = e.target.closest('.row'); if (r && nodes[+r.dataset.i].row) onOpen(nodes[+r.dataset.i].row, true); };
   el.onkeydown = (e) => {
     const vis = el._vis, k = vis.indexOf(sel);
@@ -734,7 +1100,7 @@ function listTree(nodes, onOpen) {
   };
   draw();
   setTimeout(() => el.focus(), 0);
-  return el;
+  return wrap;
 }
 
 // ------------------------------------------------------------------------------------------- popups
@@ -759,8 +1125,9 @@ function picker(opts) {
   const el = document.createElement('div');
   el.className = `popup ${opts.preview ? 'wide' : ''}`;
   el.innerHTML = `<div class="head"><span class="title">${esc(opts.title)}</span><input placeholder="${esc(opts.placeholder || '')}">
+    ${opts.field ? `<input class="field" placeholder="${esc(opts.field.placeholder || '')}" title="${esc(opts.field.title || '')}" style="width:${opts.field.width || 160}px;flex:none">` : ''}
     ${(opts.options || []).map((o, i) => `<span class="opt ${o.on ? 'on' : ''}" data-o="${i}" title="${esc(o.key || '')}">${esc(o.label)}</span>`).join('')}</div>
-    <div class="body"><div class="list"></div>${opts.preview ? '<div class="preview"></div>' : ''}</div>
+    <div class="body ${opts.side ? 'with-side' : ''}">${opts.side ? `<div class="side">${opts.side}</div>` : ''}<div class="list"></div>${opts.preview ? '<div class="preview"></div>' : ''}</div>
     <div class="foot"><span class="info grow"></span><span>${esc(opts.footer || '↑↓ select · Enter open · Esc close')}</span></div>`;
   const input = $('input', el), list = $('.list', el), info = $('.info', el);
   let rows = [], sel = opts.initial || 0, gen = 0, prevEd = null;
@@ -794,9 +1161,14 @@ function picker(opts) {
       info.textContent = res.info || (rows.length ? `${rows.length}${res.limited ? '+' : ''} · ${Math.round(performance.now() - t0)} ms` : '');
       draw();
     } catch (e) { info.textContent = e.message; }
+    if (my === gen) { stale = false; const q = queued.splice(0); for (const k of q) input.onkeydown({ key: k, preventDefault() {}, stopPropagation() {} }); }
   }, opts.delay ?? 90);
-  input.oninput = () => { sel = 0; load(); };
+  // keys typed before the list caught up with the filter act on the new list, not on the old one
+  let stale = false;
+  const queued = [];
+  input.oninput = () => { sel = 0; stale = true; load(); };
   input.onkeydown = (e) => {
+    if (stale && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter'].includes(e.key)) { queued.push(e.key); e.preventDefault(); e.stopPropagation(); return; }
     if (e.key === 'ArrowDown') { sel = Math.min(rows.length - 1, sel + 1); draw(); }
     else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); draw(); }
     else if (e.key === 'PageDown') { sel = Math.min(rows.length - 1, sel + 15); draw(); }
@@ -807,8 +1179,22 @@ function picker(opts) {
     e.preventDefault();
     e.stopPropagation();
   };
-  list.onclick = (e) => { const r = e.target.closest('.row'); if (r) { sel = +r.dataset.i; draw(); } };
-  list.ondblclick = (e) => { const r = e.target.closest('.row'); if (r) { const row = rows[+r.dataset.i]; closePopup(); opts.accept(row, e); } };
+  // a click redraws the rows, so the second click of a double click lands on a new element and the browser sends no
+  // dblclick: the click count (e.detail) tells it instead
+  list.onclick = (e) => {
+    const r = e.target.closest('.row');
+    if (!r) return;
+    sel = +r.dataset.i;
+    if (e.detail >= 2) { const row = rows[sel]; closePopup(); opts.accept(row, e); return; }
+    draw();
+  };
+  // a second input next to the query (Find in Files' file mask): typing in it reloads, the list keys work from it too
+  const field = $('input.field', el);
+  if (field) {
+    field.value = opts.field.value || '';
+    field.oninput = () => { opts.field.value = field.value; opts.field.onchange?.(field.value); sel = 0; stale = true; load(); };
+    field.onkeydown = (e) => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter', 'Escape'].includes(e.key)) input.onkeydown(e); };
+  }
   el.querySelectorAll('.opt').forEach((o) => { o.onclick = () => { const op = opts.options[+o.dataset.o]; op.on = !op.on; o.classList.toggle('on', op.on); load(); input.focus(); }; });
   overlay(el, () => { prevEd?.destroy(); });
   input.focus();
@@ -817,6 +1203,48 @@ function picker(opts) {
   return { el, input, move: (d) => { sel = (sel + d + rows.length) % Math.max(1, rows.length); draw(); }, accept: () => { if (rows[sel]) { const r = rows[sel]; closePopup(); opts.accept(r, {}); } } };
 }
 
+// ------------------------------------------------------------------------------------------- secrets
+// A plugin declares the secrets it needs (an API token); on its first start the service asks for the missing ones
+// and this dialog takes them: the value goes straight to the service's encrypted store (nspace/secrets.py) and is
+// never shown again, here or anywhere. Later: asked again when a plugin needs it.
+function askSecrets(list, reason = '') {
+  list = list.filter((x) => !S.secretAsked?.has(x.name));
+  if (!list.length || $('.popup.secrets')) return;
+  (S.secretAsked ||= new Set());
+  const el = document.createElement('div');
+  el.className = 'popup secrets';
+  el.innerHTML = `<div class="dialog"><div class="sec-head"><b>Secrets for plugins</b>${reason ? ` <span class="mut">· ${esc(reason)}</span>` : ''}</div>
+    <div class="mut sec-note">Stored encrypted by the OS for your user only (${navigator.platform.startsWith('Win') ? 'Windows DPAPI' : 'the system keyring'}); plugins read their own when they need them. Nobody sees them again, the agent neither.</div>
+    ${list.map((x, i) => `<div class="sec-row" data-i="${i}">
+      <div><b>${esc(x.title || x.name)}</b> <span class="mut mono">${esc(x.name)}</span>${x.plugins?.length ? ` <span class="mut">· for ${esc(x.plugins.join(', '))}</span>` : ''}</div>
+      ${x.help ? `<div class="mut">${esc(x.help)}</div>` : ''}${x.url ? `<div><a href="#" class="sec-url">${esc(x.url)}</a></div>` : ''}
+      <div class="sec-in"><input type="password" autocomplete="off" spellcheck="false" placeholder="paste the value"><button class="btn pri">Save</button><span class="sec-ok mut"></span></div>
+    </div>`).join('')}
+    <div class="btns"><button class="btn later">Later</button></div></div>`;
+  overlay(el, () => { for (const x of list) S.secretAsked.add(x.name); });
+  el.querySelectorAll('.sec-row').forEach((row) => {
+    const x = list[+row.dataset.i], input = $('input', row), ok = $('.sec-ok', row);
+    const save = async () => {
+      const v = input.value;
+      if (!v) return;
+      input.value = '';                                  // not left in the page
+      try {
+        const r = await call('secret_set', { name: x.name, value: v });
+        if (!r.ok) throw new Error(r.error || 'not saved');
+        ok.textContent = '✓ saved'; input.disabled = true; $('button', row).disabled = true;
+        S.secretAsked.add(x.name);
+        if ([...el.querySelectorAll('.sec-row input')].every((i) => i.disabled)) setTimeout(closePopup, 500);
+        else el.querySelector('.sec-row input:not(:disabled)')?.focus();
+      } catch (e) { ok.textContent = `⚠ ${e.message || e}`; }
+    };
+    $('button', row).onclick = save;
+    input.onkeydown = (e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') closePopup(); };
+    const a = $('.sec-url', row);
+    if (a) a.onclick = (e) => { e.preventDefault(); call('open_url', { url: x.url }).catch(() => window.open(x.url)); };
+  });
+  $('.later', el).onclick = () => closePopup();
+  el.querySelector('.sec-row input')?.focus();
+}
 function confirmDialog(text, yes = 'OK', no = 'Cancel') {
   return new Promise((res) => {
     const el = document.createElement('div');
@@ -848,17 +1276,101 @@ function prompt_(title, value = '', placeholder = '') {
   });
 }
 
+// Names matched as IDEA does (CamelHumps; the same rules as nspace/code/camel.py): the pattern's letters go to the
+// starts of the name's words - RMana: Raft*Mana*ger, CMGM: Cluster*Management*Group*Manager; a lowercase letter may
+// also continue the word; * or a space before a letter: anywhere.
+const SEP = new Set([...'_.-$/\\ :<>()']);
+const isUp = (c) => c !== c.toLowerCase() && c === c.toUpperCase();
+const isLow = (c) => c !== c.toUpperCase() && c === c.toLowerCase();
+const isDig = (c) => c >= '0' && c <= '9';
+function wordStarts(name) {
+  const out = [];
+  for (let i = 0; i < name.length; i++) {
+    const c = name[i], p = name[i - 1];
+    out.push(i === 0 || SEP.has(p) || (isUp(c) && (isLow(p) || isDig(p))) || (isUp(c) && isUp(p) && i + 1 < name.length && isLow(name[i + 1]))
+      || (isDig(c) && !isDig(p)) || ((isUp(c) || isLow(c)) && isDig(p)));
+  }
+  return out;
+}
+function camelMatch(pattern, name) {
+  const pat = [];
+  let anywhere = false;
+  for (const ch of pattern) { if (ch === '*' || ch === ' ') { anywhere = true; continue; } pat.push([ch, anywhere || !/[\p{L}\p{N}]/u.test(ch)]); anywhere = false; }
+  if (!pat.length) return { score: 0, pos: [] };
+  name = String(name ?? '');
+  if (pat.length > name.length) return null;
+  const starts = wordStarts(name), low = name.toLowerCase(), n = name.length, memo = new Map();
+  const best = (pi, prev) => {
+    if (pi === pat.length) return { score: 0, pos: [] };
+    const key = pi * 100000 + prev + 1;
+    if (memo.has(key)) return memo.get(key);
+    const [c, any] = pat[pi], cl = c.toLowerCase(), up = isUp(c);
+    let top = null;
+    for (let j = prev + 1; j <= n - (pat.length - pi); j++) {
+      if (low[j] !== cl) continue;
+      const cont = pi > 0 && j === prev + 1;
+      if (up && !(starts[j] || name[j] === c)) continue;
+      if (!(cont || starts[j] || any)) continue;
+      const rest = best(pi + 1, j);
+      if (!rest) continue;
+      const sc = 1 + (starts[j] ? 4 : 0) + (name[j] === c ? 1 : 0) + (cont ? 3 : 0) + (j === 0 ? 12 : 0) + rest.score;
+      if (!top || sc > top.score) top = { score: sc, pos: [j, ...rest.pos] };
+    }
+    memo.set(key, top);
+    return top;
+  };
+  return best(0, -1);
+}
+// the items whose name matches, best first (rank: false keeps their order, as a file's structure)
+function camelFilter(q, items, key, rank = true) {
+  if (!q) return items;
+  const p = q.replace(/^[* ]+|[* ]+$/g, '').toLowerCase();
+  const out = [];
+  for (const it of items) {
+    const name = String(key(it) ?? ''), m = camelMatch(q, name);
+    if (m) out.push({ it, k: [name.toLowerCase() === p ? 0 : 1, name.toLowerCase().startsWith(p) ? 0 : 1, -m.score, name.length] });
+  }
+  if (rank) out.sort((a, b) => { for (let i = 0; i < 4; i++) if (a.k[i] !== b.k[i]) return a.k[i] - b.k[i]; return 0; });
+  return out.map((x) => x.it);
+}
 const hl = (s, q) => {
   if (!q) return esc(s);
-  const i = String(s).toLowerCase().indexOf(q.toLowerCase());
+  s = String(s ?? '');
+  const m = camelMatch(q, s);
+  if (m && m.pos.length) {                 // the matched letters
+    const at = new Set(m.pos);
+    let out = '', open = false;
+    for (let i = 0; i < s.length; i++) {
+      if (at.has(i) && !open) { out += '<mark>'; open = true; }
+      if (!at.has(i) && open) { out += '</mark>'; open = false; }
+      out += esc(s[i]);
+    }
+    return out + (open ? '</mark>' : '');
+  }
+  const i = s.toLowerCase().indexOf(q.toLowerCase());
   return i < 0 ? esc(s) : esc(s.slice(0, i)) + '<mark>' + esc(s.slice(i, i + q.length)) + '</mark>' + esc(s.slice(i + q.length));
 };
 const rowPath = (r) => r.abs_path || r.path;
 const relOf = (r) => r.path && !r.external ? r.path : (r.abs_path || r.path || r.uri || '');
 
 // ------------------------------------------------------------------------------------------- code navigation
-function here() {
+// a diff: the side the caret is in. Only the working copy (the right side of a diff of uncommitted changes) is the file
+// on disk, so only there code navigation (Ctrl+B, Alt+F7...) works; the structure and Alt+Up/Down take any side's text
+// (anySide) and stay in the diff
+function diffHere(t, anySide) {
+  if (!t?.diff?.cursor) return null;
+  const c = t.diff.cursor();
+  const live = c.side === 'b' && !!t.diffPath;
+  if (!live && !anySide) return null;
+  const p = S.snap.projects.find((x) => x.id === t.diffPid) || curProject();
+  const file = t.diffPath || t.source?.path || (p && t.source?.rel ? `${p.root}/${t.source.rel}`.replace(/[\\/]+/g, '/') : null);
+  if (!file) return null;
+  return { file, line: c.line, col: c.col, word: c.word, project: t.diffPid || S.project, diff: true, live,
+           text: live ? undefined : t.diff.sideText() };
+}
+function here(anySide = false) {
   const t = S.tabs.get(S.active);
+  if (t?.kind === 'diff') return diffHere(t, anySide);
   if (!t || !t.editor) return null;
   const c = t.editor.cursor();
   return { file: t.path, line: c.line, col: c.col, word: t.editor.wordAt(c.line, c.col), project: t.project || S.project };
@@ -915,9 +1427,32 @@ async function codeJump(kind, pos, t0) {
   status(`${kind}: ${(r.rows || []).length} · ${sourceTag(r)} · ${r.ms ?? ''} ms`);
   const rows = (r.rows || []).filter((x) => x.path || x.abs_path);
   if (!rows.length) { perfDone(j, { found: 0 }); return toast(`No ${kind} for “${r.query || p.word}”`); }
+  // Ctrl+B on the declaration itself, as in IDEA: the usages in a popup instead of a jump to where the caret already is
+  if (kind === 'definition' && rows.length === 1 && atItself(rows[0], p)) { perfDone(j, { note: 'usages' }); return usagesPopup(p); }
   if (rows.length === 1) { S.jumpPerf = j; await gotoRow(rows[0]); setTimeout(() => perfDone(j, { note: 'no tab.open' }), 5000); return; }
   perfDone(j, { found: rows.length });
   chooseLocation(`${kind[0].toUpperCase() + kind.slice(1)} of ${r.query || p.word}`, rows);
+}
+function atItself(r, p) {
+  const norm = (x) => (x || '').replace(/\\/g, '/').toLowerCase();
+  if (norm(rowPath(r)) !== norm(p.file) || r.line !== p.line) return false;
+  const len = (r.name || p.word || '').length || 1;
+  return p.col >= r.col && p.col <= r.col + len;
+}
+// the usages of the symbol at p in a popup (Ctrl+B on a declaration): one usage: straight there
+async function usagesPopup(p) {
+  status('usages…', true);
+  const r = await code({ kind: 'usages', file: p.file, line: p.line, col: p.col, project: p.project });
+  const rows = (r.rows || []).filter((x) => (x.path || x.abs_path) && x.category !== 'Declaration' && !atItself(x, p));
+  status(`usages: ${rows.length} · ${sourceTag(r)} · ${r.ms ?? ''} ms`);
+  if (!rows.length) return toast(`No usages of “${r.query || p.word}”`);
+  if (rows.length === 1) return gotoRow(rows[0]);
+  picker({
+    title: `Usages of ${r.query || p.word} (${rows.length})`, allowEmpty: true, preview: (x) => ({ path: rowPath(x), line: x.line, col: x.col }),
+    source: (q) => rows.filter((x) => !q || `${relOf(x)} ${x.container || ''} ${x.text || ''}`.toLowerCase().includes(q.toLowerCase())),
+    render: (x) => `${ficon(base(relOf(x)))}<span class="nm mono">${esc((x.text || '').trim())}</span><span class="ex">${esc(x.container || '')} ${esc(base(relOf(x)))}:${x.line}</span>`,
+    accept: (x) => gotoRow(x),
+  });
 }
 function gotoRow(r, keepFocus) {
   return openFile(rowPath(r), { line: r.line, col: r.col });
@@ -941,7 +1476,7 @@ async function findUsages() {
   for (const g of groups) {
     nodes.push({ group: true, depth: 0, html: `<span class="nm">${esc(g.category)}</span><span class="cnt">${g.count}</span>` });
     for (const f of g.files) {
-      nodes.push({ group: true, depth: 1, html: `<span class="ic">${esc(icon(base(f.path)))}</span><span class="nm">${esc(base(f.path))}</span><span class="ex">${esc(f.path)}</span>` });
+      nodes.push({ group: true, depth: 1, html: `${ficon(base(f.path))}<span class="nm">${esc(base(f.path))}</span><span class="ex">${esc(f.path)}</span>` });
       for (const c of f.containers) {
         const d = c.container ? 3 : 2;
         if (c.container) nodes.push({ group: true, depth: 2, html: `<span class="nm">${esc(c.container)}</span>` });
@@ -950,9 +1485,16 @@ async function findUsages() {
     }
   }
   const total = groups.reduce((s, g) => s + g.count, 0);
-  showBottom(`Usages of ${r.query || h.word} — ${total} · ${sourceTag(r)}`, nodes.length ? listTree(nodes, (row, open) => {
-    if (open) gotoRow(row);
-  }) : Object.assign(document.createElement('div'), { className: 'empty mut', textContent: 'No usages', style: 'padding:10px' }));
+  const utitle = `Usages of ${r.query || h.word} — ${total} · ${sourceTag(r)}`;
+  const uel = nodes.length ? listTree(nodes, (row, open) => {
+    if (open === true) return gotoRow(row);                                 // Enter, a double click: there
+    if (open === 'click') {                                                // a click: show it, stay in the list
+      S.keepFocus = { el: document.activeElement, t: performance.now() };
+      return gotoRow(row);
+    }
+  }, (row) => ({ path: rowPath(row), line: row.line, col: row.col, end_col: row.end_col })) : Object.assign(document.createElement('div'), { className: 'empty mut', textContent: 'No usages', style: 'padding:10px' });
+  S.lastUsages = { title: utitle, el: uel };                       // Ctrl+Tab, 3 brings it back
+  showBottom(utitle, uel);
   status('');
 }
 
@@ -968,33 +1510,56 @@ async function hierarchy(kind) {
   picker({
     title: kind === 'calls' ? `Calls of ${r.query}` : `Hierarchy of ${r.query}`, allowEmpty: true,
     preview: (x) => x.self ? null : { path: rowPath(x), line: x.line, col: x.col },
-    source: (q) => (kind === 'calls' ? rows : ordered).filter((x) => !q || (x.name || '').toLowerCase().includes(q.toLowerCase())),
+    source: (q) => camelFilter(q, kind === 'calls' ? rows : ordered, (x) => x.name || '', false),
     render: (x) => x.self ? `<span class="nm"><b>${esc(x.name)}</b></span>`
       : `<span style="width:${(x.depth || 0) * 14}px"></span><span class="ic">${x.direction === 'Parents' || x.direction === 'Incoming' ? '↑' : '↓'}</span><span class="nm">${esc(x.name || '')}</span><span class="ex">${esc(relOf(x))}:${x.line}</span>`,
     accept: (x) => { if (!x.self) gotoRow(x); },
   });
 }
 
+// File Structure, as in IDEA: the kind of a member (a colored badge: c class, I interface, E enum, m method, f field)
+// and its visibility (a red lock: private, a yellow key: protected, a gray package: package-private, a green circle:
+// public); a small s: static
+const VIS_SVG = {
+  private: '<svg viewBox="0 0 12 12" width="12" height="12"><rect x="2.5" y="5.5" width="7" height="5" rx="1" fill="#d9534f"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" fill="none" stroke="#d9534f" stroke-width="1.4"/></svg>',
+  protected: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="4" cy="6" r="2.6" fill="none" stroke="#e0a43a" stroke-width="1.5"/><path d="M6.5 6h4.5M9.5 6v2M11 6v1.5" stroke="#e0a43a" stroke-width="1.4"/></svg>',
+  package: '<svg viewBox="0 0 12 12" width="12" height="12"><path d="M1.5 4l4.5-2.5L10.5 4v5L6 11.5 1.5 9z" fill="none" stroke="#9aa3ad" stroke-width="1.3"/><path d="M1.5 4L6 6.5 10.5 4M6 6.5v5" stroke="#9aa3ad" stroke-width="1.1"/></svg>',
+  internal: '<svg viewBox="0 0 12 12" width="12" height="12"><path d="M1.5 4l4.5-2.5L10.5 4v5L6 11.5 1.5 9z" fill="#6a8fbf" stroke="#9ab8e0" stroke-width="1"/></svg>',
+  public: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="3.6" fill="none" stroke="#5fb85f" stroke-width="1.6"/></svg>',
+};
+function memberIcon(x) {
+  const sub = x.sub || x.kind;
+  const [l, k] = { class: ['c', 'class'], type: ['c', 'class'], interface: ['I', 'iface'], enum: ['E', 'enum'], record: ['R', 'class'],
+    annotation: ['@', 'iface'], object: ['O', 'class'], method: ['m', 'method'], constructor: ['m', 'method'], field: ['f', 'field'],
+    heading: ['#', 'other'] }[sub] || ['·', 'other'];
+  const mods = x.mods || [];
+  return `<span class="mi-kind mk-${k}${mods.includes('abstract') ? ' abstract' : ''}">${esc(l)}${mods.includes('static') ? '<i>s</i>' : ''}</span>`
+    + `<span class="mi-vis" title="${esc([x.vis, ...mods.filter((m) => m !== x.vis)].filter(Boolean).join(' '))}">${VIS_SVG[x.vis] || ''}</span>`;
+}
 async function structure() {
-  const h = here();
+  const h = here(true);
   if (!h) return;
-  const r = await code({ kind: 'structure', file: h.file, project: h.project });
+  const t = S.tabs.get(S.active);
+  const r = await code({ kind: 'structure', file: h.file, project: h.project, text: h.text });
   const rows = (r.rows || []).filter((x) => x.kind !== 'other');
   const near = rows.reduce((best, x, i) => (x.line <= h.line ? i : best), 0);
   picker({
     title: `Structure of ${base(h.file)}`, allowEmpty: true, initial: near, placeholder: 'filter',
-    source: (q) => rows.filter((x) => !q || x.name.toLowerCase().includes(q.toLowerCase())),
-    render: (x, q) => `<span style="width:${(x.depth || 0) * 14}px;flex:none"></span><span class="ic">${{ type: 'C', method: 'm', field: 'f', heading: '#' }[x.kind] || '·'}</span><span class="nm">${hl(x.name, q)}</span><span class="ln">${x.line}</span>`,
-    accept: (x) => openFile(h.file, { line: x.line, col: x.col }),
+    source: (q) => camelFilter(q, rows, (x) => x.name, false),        // F12: the file's order, filtered as IDEA
+    render: (x, q) => `<span style="width:${(x.depth || 0) * 14}px;flex:none"></span>${memberIcon(x)}<span class="nm">${hl(x.name, q)}</span>${x.detail ? `<span class="ex">${esc(x.detail)}</span>` : ''}<span class="ln">${x.line}</span>`,
+    accept: (x) => (h.diff ? t.diff.reveal({ line: x.line, col: x.col }) : openFile(h.file, { line: x.line, col: x.col })),
   });
 }
 
 async function adjacent(kind) {
-  const h = here();
+  const h = here(true);
   if (!h) return;
-  const r = await code({ kind, file: h.file, line: h.line, project: h.project });
+  const t = S.tabs.get(S.active);
+  const r = await code({ kind, file: h.file, line: h.line, project: h.project, text: h.text });
   const x = (r.rows || [])[0];
-  if (x) S.tabs.get(S.active).editor.reveal({ line: x.line, col: x.col, center: false });
+  if (!x || S.tabs.get(S.active) !== t) return;
+  if (h.diff) t.diff.reveal({ line: x.line, col: x.col });
+  else t.editor.reveal({ line: x.line, col: x.col, center: false });
 }
 
 function searchClasses(kind = 'classes', title = 'Class') {
@@ -1009,7 +1574,7 @@ function searchClasses(kind = 'classes', title = 'Class') {
       return { rows: r.rows || [], info: `${(r.rows || []).length} · ${sourceTag(r)}`, limited: r.limited };
     },
     render: (r, q) => kind === 'files' || !r.name
-      ? `<span class="ic">${esc(icon(base(r.path || '')))}</span><span class="nm">${hl(base(r.path || ''), q)}</span><span class="ex">${esc(r.path)}</span>`
+      ? `${ficon(base(r.path || ''))}<span class="nm">${hl(base(r.path || ''), q)}</span><span class="ex">${esc(r.path)}</span>`
       : `<span class="ic">${{ type: 'C', method: 'm', field: 'f' }[r.kind] || '·'}</span><span class="nm">${hl(r.name, q)}</span><span class="ex">${esc(r.container || '')} — ${esc(r.path)}</span>`,
     accept: (r) => gotoRow(r),
   });
@@ -1017,39 +1582,89 @@ function searchClasses(kind = 'classes', title = 'Class') {
 
 function findInFiles() {
   const opts = [{ label: 'Aa', key: 'match case', on: false }];
+  // the file mask, as IDEA's: `*.java, !*Test.java`; remembered (the settings) until changed
+  const mask = { value: S.snap.settings?.find_mask || '', placeholder: 'file mask: *.java, !*Test*', width: 190,
+    title: 'File mask: globs split by commas, ! excludes (*.java, !*Test.java); a glob with / is the path\'s (src/**)',
+    onchange: (v) => { (S.snap.settings ||= {}).find_mask = v; clearTimeout(S.maskSave); S.maskSave = setTimeout(() => call('settings', { find_mask: v }).catch(() => {}), 400); } };
   const sel = S.tabs.get(S.active)?.editor?.cursor().selection?.text;
   picker({
-    title: 'Find in Files', placeholder: 'text', options: opts, value: (sel && !sel.includes('\n') ? sel : S.lastFind) || '',
+    title: 'Find in Files', placeholder: 'text', options: opts, field: mask, value: (sel && !sel.includes('\n') ? sel : S.lastFind) || '',
     preview: (r) => ({ path: rowPath(r), line: r.line, col: r.col, end_col: r.end_col }), delay: 140,
     source: async (q) => {
       if (!q) return [];
       S.lastFind = q;
-      const r = await code({ kind: 'text', query: q, case_sensitive: opts[0].on, project: S.project, limit: 1000 });
+      const r = await code({ kind: 'text', query: q, case_sensitive: opts[0].on, mask: mask.value.trim() || undefined, project: S.project, limit: 1000 });
       return { rows: r.rows || [], info: `${(r.rows || []).length}${r.limited ? '+' : ''} matches · ${sourceTag(r)}`, limited: r.limited };
     },
     render: (r, q) => `<span class="nm mono">${hl(r.text || '', q)}</span><span class="ln">${esc(base(r.path))}:${r.line}</span>`,
     accept: (r) => openFile(rowPath(r), { line: r.line, col: r.col, end_line: r.line, end_col: r.end_col, select: true }),
-    footer: 'Enter open · Alt+C match case · Esc close',
+    footer: 'Enter open · Tab: the file mask · Alt+C match case · Esc close',
   });
 }
 
+// the panels of the switcher (Ctrl+Tab, then a digit with Ctrl held), as IDEA's tool windows
+const PANELS = [
+  { digit: 1, title: 'Project', open: () => { S.leftMode = 'project'; dock.collapse('left', false); renderLeft(); $('#left-body').focus(); } },
+  { digit: 3, title: 'Find Usages', has: () => !!S.lastUsages, open: () => {
+    if (!S.lastUsages) return toast('No Find Usages yet (Alt+F7)');
+    showBottom(S.lastUsages.title, S.lastUsages.el); S.lastUsages.el.querySelector('.tree')?.focus();
+  } },
+  { digit: 9, title: 'Git history', open: () => {
+    if (!S.lastHistory) return gitHistory();
+    showBottom(S.lastHistory.title, S.lastHistory.el); S.lastHistory.el.querySelector('.commits')?.focus();
+  } },
+];
+// with the views of plugins that ask for a key of the switcher (views.register spec `switcher: 'T'`)
+function switcherPanels() {
+  const extra = [...dock.views.values()].filter((v) => v.spec?.switcher)
+    .map((v) => ({ digit: String(v.spec.switcher).toUpperCase(), title: v.title, open: () => dock.show(v.id) }));
+  const order = (d) => (/\d/.test(d) ? `0${d}` : `1${d}`);         // digits first, then letters
+  return [...PANELS.map((x) => ({ ...x, digit: String(x.digit) })), ...extra].sort((a, b) => order(a.digit).localeCompare(order(b.digit)));
+}
+function openPanel(d) {
+  const x = switcherPanels().find((y) => y.digit === String(d).toUpperCase());
+  if (x) { x.open(); return true; }
+  return false;
+}
+// Ctrl+2: the agent sessions (Claude Code with the nspace hooks): which one voice and ide_* commands go to
 async function recentFiles(switcher = false) {
-  const rows = await call('recent');
+  const rows = await call('recent', { pid: S.project || null });     // this project's files (and loose ones)
   const cur = S.active;
   const list = rows.filter((r) => r.path !== cur);
-  if (cur && S.tabs.get(cur)?.kind === 'file') list.unshift(rows.find((r) => r.path === cur) || { path: cur, name: base(cur), rel: cur });
+  if (cur && S.tabs.get(cur)?.kind === 'file' && visibleTab(S.tabs.get(cur))) list.unshift(rows.find((r) => r.path === cur) || { path: cur, name: base(cur), rel: cur });
   const p = picker({
     title: switcher ? 'Switcher' : 'Recent Files', allowEmpty: true, initial: switcher && list.length > 1 ? 1 : 0, placeholder: 'filter',
-    source: (q) => list.filter((r) => !q || r.rel.toLowerCase().includes(q.toLowerCase())),
-    render: (r, q) => `<span class="ic">${esc(icon(r.name))}</span><span class="nm">${hl(r.name, q)}</span><span class="ex">${esc(r.project ? `${r.project} — ${r.rel}` : r.rel)}</span>`,
+    source: (q) => camelFilter(q, list, (r) => r.name || base(r.rel), false),
+    render: (r, q) => `${ficon(r.name)}<span class="nm">${hl(r.name, q)}</span><span class="ex">${esc(r.project ? `${r.project} — ${r.rel}` : r.rel)}</span>`,
     accept: (r) => openFile(r.path),
-    footer: switcher ? 'Tab next · Shift+Tab previous · release Ctrl to open' : undefined,
+    footer: switcher ? 'Tab next · Shift+Tab previous · a digit: that panel · release Ctrl to open' : 'Enter open · Ctrl+digit: that panel · Esc close',
+    side: true ? switcherPanels().map((x) => `<div class="pn ${x.has && !x.has() ? 'off' : ''}" data-d="${x.digit}"><b>${x.digit}</b>${esc(x.title)}</div>`).join('') : '',
   });
+  document.querySelector('#overlay .popup')?.classList.add('switcher');   // Ctrl+digit works while it is open
+  {
+    document.querySelectorAll('.popup .side .pn').forEach((d) => { d.onclick = () => { S.ctrlTab = null; closePopup(); openPanel(d.dataset.d); }; });
+  }
   return p;
 }
 
 function gotoLine() {
   const t = S.tabs.get(S.active);
+  if (t?.big) {
+    prompt_(`Go to Line (1–${t.big.lines.toLocaleString()})`, String(t.big.cur.line)).then((v) => {
+      const n = parseInt(v, 10);
+      if (n > 0) t.big.reveal({ line: Math.min(n, t.big.lines) });
+      t.big.focus();
+    });
+    return;
+  }
+  if (t?.diff?.cursor) {
+    const c = t.diff.cursor();
+    prompt_(`Go to Line[:Column] (${c.side === 'a' ? 'left' : 'right'} side, 1–${t.diff.lines()})`, `${c.line}:${c.col}`).then((v) => {
+      const m = /^(\d+)(?::(\d+))?/.exec((v || '').trim());
+      if (m) t.diff.reveal({ line: +m[1], col: +(m[2] || 1) }); else t.diff.focus();
+    });
+    return;
+  }
   if (!t?.editor) return;
   const c = t.editor.cursor();
   prompt_('Go to Line[:Column]', `${c.line}:${c.col}`).then((v) => {
@@ -1059,27 +1674,77 @@ function gotoLine() {
 }
 
 // ------------------------------------------------------------------------------------------- git history
+// Ctrl+Alt+H, as in IDEA: the history of what is selected. In the project tree: the file or the folder (the root row:
+// the whole project); elsewhere the whole project.
+function historyHere() {
+  const a = document.activeElement;
+  if ($('#left-body').contains(a) && S.leftMode === 'project') {
+    const rel = treeState(S.project)?.sel;
+    const p = curProject();
+    if (rel && p) return gitHistory(`${p.root}/${rel}`.replace(/[\\/]+/g, '/'));
+  }
+  return gitHistory();
+}
 async function gitHistory(path) {
   if (!S.project) return;
+  const pid = S.project;               // the panel stays this project's (it is put away when another one is active)
   const wrap = document.createElement('div');
   wrap.style.cssText = 'display:flex;flex-direction:column;height:100%';
-  wrap.innerHTML = `<div class="log-search"><input placeholder="search: message, author, e-mail, hash"></div>
-    <div class="log"><div class="commits" tabindex="0"></div><div class="files" tabindex="0"></div></div>`;
-  showBottom(path ? `History of ${base(path)}` : 'Git history', wrap);
+  wrap.innerHTML = `<div class="log-search hidden"><input placeholder="search: message, author, e-mail, hash (Esc: close)"></div>
+    <div class="log"><div class="commits" tabindex="0"></div><div class="files-wrap"><div class="range hidden"></div><div class="files" tabindex="0"></div></div></div>`;
+  const htitle = path ? `History of ${base(path)}` : 'Git history';
+  S.lastHistory = { title: htitle, el: wrap };                     // Ctrl+Tab, 9 brings it back
+  showBottom(htitle, wrap);
   const input = $('input', wrap), list = $('.commits', wrap), files = $('.files', wrap);
   let rows = [], sel = 0, frows = [], fsel = 0, gen = 0, ftree = [], fcollapsed = new Set();
+  // several commits (Ctrl+click, Shift+click, Shift+arrows): the files show what changed across them - from the
+  // oldest one's parent to the newest (`fromParent`), or between the oldest and the newest ("between them")
+  let msel = new Set([0]), anchor = 0, fromParent = true, range = null;
+  // a comparison from the commit's context menu (with main, with a branch): stays until another commit is picked
+  let pinned = null;
+  const rangeEl = $('.range', wrap);
+  // what the user looks at here, for the agent (voice): the selected commits, the range, the selected file
+  wrap.nsContext = () => {
+    const picked = [...msel].filter((i) => rows[i]).sort((x, y) => x - y).map((i) => rows[i]);
+    const iso = (t) => new Date(t * 1000).toISOString().slice(0, 16).replace('T', ' ');
+    const out = { panel: htitle + (path ? ` (${path})` : ''), project: S.snap?.projects?.find((x) => x.id === pid)?.root,
+      commits: picked.slice(0, 20).map((c) => `${c.hash} ${c.subject} (${c.author}, ${iso(c.time)})${c.refs ? ` [${c.refs}]` : ''}`) };
+    if (range) out.range = `${range.base}..${range.head}`;
+    if (pinned) out.comparison = pinned.title || JSON.stringify(pinned);
+    const f = frows[fsel];
+    if (f && files.contains(document.activeElement)) out.selected_file = f.path || f.name;
+    if (input.value) out.search = input.value;
+    return out;
+  };
   const fmt = (t) => new Date(t * 1000).toLocaleString(undefined, { year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   const draw = () => {
-    list.innerHTML = rows.map((c, i) => `<div class="crow ${i === sel ? 'sel' : ''}" data-i="${i}" title="${esc(c.subject + '\n\n' + c.body)}">
+    list.innerHTML = rows.map((c, i) => `<div class="crow ${msel.has(i) ? 'sel' : ''}${i === sel && msel.size > 1 ? ' cur' : ''}" data-i="${i}" title="${esc(c.subject + '\n\n' + c.body)}">
       <span>${c.refs ? c.refs.split(', ').filter(Boolean).map((r) => `<span class="ref">${esc(r)}</span>`).join('') : ''}${hl(c.subject, input.value)}</span>
       <span class="mut">${hl(c.author, input.value)}</span><span class="mut">${fmt(c.time)}</span><span class="mut mono">${hl(c.short, input.value)}</span></div>`).join('') || '<div class="empty mut" style="padding:10px">No commits</div>';
     ensureVisible(list.querySelector('.sel'));
   };
   const loadFiles = debounce(async () => {
     const c = rows[sel];
-    if (!c) { files.innerHTML = ''; return; }
-    const list_ = await call('git_commit_files', { pid: S.project, commit: c.hash });
-    if (rows[sel] !== c) return;
+    if (!c) { files.innerHTML = ''; rangeEl.classList.add('hidden'); return; }
+    const picked = [...msel].filter((i) => rows[i]).sort((x, y) => x - y);
+    range = null;
+    if (pinned) {
+      range = pinned;
+      rangeEl.innerHTML = `<span>${esc(pinned.label)}</span><a href="#" class="range-off">✕</a>`;
+      $('.range-off', rangeEl).onclick = (ev) => { ev.preventDefault(); pinned = null; loadFiles(); };
+      rangeEl.classList.remove('hidden');
+    } else if (picked.length > 1) {                      // the list is newest first: the last picked is the oldest
+      const newest = rows[picked[0]], oldest = rows[picked[picked.length - 1]];
+      range = { head: newest.hash, base: fromParent ? `${oldest.hash}^` : oldest.hash, n: picked.length,
+        newest, oldest };
+      rangeEl.innerHTML = `<span>${picked.length} commits: <b>${esc(fromParent ? `${oldest.short}^` : oldest.short)}</b> → <b>${esc(newest.short)}</b></span>
+        <label title="off: the changes of the oldest selected commit itself are left out (the difference between the two)"><input type="checkbox" ${fromParent ? 'checked' : ''}> with the oldest one's changes</label>`;
+      $('input', rangeEl).onchange = (e) => { fromParent = e.target.checked; loadFiles(); };
+      rangeEl.classList.remove('hidden');
+    } else rangeEl.classList.add('hidden');
+    const key = range ? `${range.base}..${range.head}` : c.hash;
+    const list_ = await call('git_commit_files', range ? { pid, commit: range.head, base: range.base } : { pid, commit: c.hash });
+    if ((range ? `${range.base}..${range.head}` : rows[sel]?.hash) !== key) return;
     ftree = compactTree(pathTree(list_)); fcollapsed = new Set(); fsel = 0;
     drawFiles();
   }, 120);
@@ -1090,23 +1755,72 @@ async function gitHistory(path) {
     const on = files.contains(document.activeElement) || focusSel;
     files.innerHTML = `<div class="tree">${frows.map((f, i) => `<div class="row st-${f.status} ${on && i === fsel ? 'sel' : ''}" data-i="${i}" style="padding-left:${4 + f.depth * 14}px">`
       + (f.dir ? `<span class="tw">${fcollapsed.has(f.rel) ? '▸' : '▾'}</span><span class="nm">${esc(f.name)}</span>`
-        : `<span class="ic">${esc(icon(f.name))}</span><span class="nm">${esc(f.name)}</span>`) + '</div>').join('')}</div>`;
+        : `${ficon(f.name)}<span class="nm">${esc(f.name)}</span>`) + '</div>').join('')}</div>`;
     files.querySelectorAll('.row').forEach((el) => {
-      el.onclick = () => { fsel = +el.dataset.i; const f = frows[fsel]; if (f.dir) { fcollapsed.has(f.rel) ? fcollapsed.delete(f.rel) : fcollapsed.add(f.rel); } drawFiles(true); };
+      el.onclick = (e) => {
+        fsel = +el.dataset.i; const f = frows[fsel];
+        // the list is redrawn on a click, so the browser sends no dblclick: the click count says it
+        if (e.detail >= 2 && !f.dir) { openDiff(f, range ? range.head : rows[sel].hash, { list: frows.filter((x) => !x.dir), pid, base: range?.base }); return; }
+        if (f.dir) { fcollapsed.has(f.rel) ? fcollapsed.delete(f.rel) : fcollapsed.add(f.rel); }
+        drawFiles(true);
+      };
     });
     if (on) ensureVisible(files.querySelector('.row.sel'));
   };
   const load = debounce(async () => {
     const my = ++gen;
-    const r = await call('git_log', { pid: S.project, query: input.value, path: path || null, limit: 500 });
+    const r = await call('git_log', { pid, query: input.value, path: path || null, limit: 500 });
     if (my !== gen) return;
-    rows = r; sel = 0; draw(); loadFiles();
+    rows = r; sel = 0; msel = new Set([0]); anchor = 0; draw(); loadFiles();
   }, 150);
   input.oninput = load;
-  list.onclick = (e) => { const r = e.target.closest('.crow'); if (r) { sel = +r.dataset.i; draw(); loadFiles(); } };
+  // the selection: a click picks one; Ctrl+click adds / removes one; Shift+click (or Shift+arrows) a range from the anchor
+  const pick = (i, e = {}) => {
+    pinned = null;
+    if (e.shiftKey) { msel = new Set(); for (let k = Math.min(anchor, i); k <= Math.max(anchor, i); k++) msel.add(k); }
+    else if (e.ctrlKey || e.metaKey) {
+      if (msel.has(i) && msel.size > 1) msel.delete(i); else msel.add(i);
+      anchor = i;
+    } else { msel = new Set([i]); anchor = i; }
+    sel = i; draw(); loadFiles();
+  };
+  list.onclick = (e) => { const r = e.target.closest('.crow'); if (r) pick(+r.dataset.i, e); };
+  // the commit's context menu: compare it with main / any branch - the difference, or what its line changed since
+  // they parted (as a pull request shows it)
+  const compare = async (c, other, sinceFork) => {
+    let base = other;
+    if (sinceFork) {
+      base = await call('git_merge_base', { pid, a: other, b: c.hash });
+      if (!base) return toast(`${other} and ${c.short} have no common history`);
+    }
+    pinned = { head: c.hash, base, label: sinceFork ? `${c.short}: changes since ${other} (from ${base.slice(0, 8)}, as a pull request)` : `${other} ↔ ${c.short}` };
+    loadFiles();
+  };
+  const pickBranch = (title, then) => call('git_branches', { pid }).then((data) => picker({
+    title, placeholder: 'branch', allowEmpty: true, delay: 0,
+    source: (q) => camelFilter(q, [...data.local, ...data.remote], (b) => b.name, false),
+    render: (b, q) => `<span class="nm">${hl(b.name, q)}</span><span class="ex">${b.subject ? esc(b.subject) : ''}</span>`,
+    accept: (b) => then(b.name),
+  }));
+  list.oncontextmenu = async (e) => {
+    const r = e.target.closest('.crow');
+    if (!r) return;
+    e.preventDefault();
+    const i = +r.dataset.i, c = rows[i];
+    if (!msel.has(i)) pick(i);
+    const main = await call('git_default_branch', { pid }).catch(() => null);
+    contextMenu([
+      ...(main ? [{ title: `Compare with ${main}`, run: () => compare(c, main, false) },
+        { title: `Changes since ${main} (as a pull request)`, run: () => compare(c, main, true) }, '-'] : []),
+      { title: 'Compare with Branch…', run: () => pickBranch(`Compare ${c.short} with`, (b) => compare(c, b, false)) },
+      { title: 'Changes Since Branch…', run: () => pickBranch(`Changes of ${c.short} since`, (b) => compare(c, b, true)) },
+      '-',
+      { title: 'Copy Hash', run: () => navigator.clipboard.writeText(c.hash).then(() => status(`Copied ${c.short}`)) },
+    ], { x: e.clientX, y: e.clientY });
+  };
   const keys = (e) => {
-    if (e.key === 'ArrowDown') { sel = Math.min(rows.length - 1, sel + 1); draw(); loadFiles(); }
-    else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); draw(); loadFiles(); }
+    if (e.key === 'ArrowDown') pick(Math.min(rows.length - 1, sel + 1), { shiftKey: e.shiftKey });
+    else if (e.key === 'ArrowUp') pick(Math.max(0, sel - 1), { shiftKey: e.shiftKey });
     else if (e.key === 'Enter' || e.key === 'ArrowRight') { files.focus(); fsel = Math.max(0, frows.findIndex((f) => !f.dir)); drawFiles(true); }
     else return;
     e.preventDefault();
@@ -1114,23 +1828,33 @@ async function gitHistory(path) {
   input.onkeydown = keys;
   list.onkeydown = keys;
   // on the container: a click redraws the rows, so the second click of a double click lands on a new row
-  files.ondblclick = (e) => { const el = e.target.closest('.row'); const f = el && frows[+el.dataset.i]; if (f && !f.dir) openDiff(f, rows[sel].hash); };
   files.onkeydown = (e) => {
     const f = frows[fsel];
     if (e.key === 'ArrowDown') fsel = Math.min(frows.length - 1, fsel + 1);
     else if (e.key === 'ArrowUp') fsel = Math.max(0, fsel - 1);
-    else if (e.key === 'Enter' && f && !f.dir) { openDiff(f, rows[sel].hash); e.preventDefault(); return; }
+    else if (e.key === 'Enter' && f && !f.dir) { openDiff(f, range ? range.head : rows[sel].hash, { list: frows.filter((x) => !x.dir), pid, base: range?.base }); e.preventDefault(); return; }
     else if ((e.key === 'Enter' || e.key === 'ArrowRight') && f?.dir && fcollapsed.has(f.rel)) fcollapsed.delete(f.rel);
     else if ((e.key === 'Enter' || e.key === 'ArrowLeft') && f?.dir && !fcollapsed.has(f.rel)) fcollapsed.add(f.rel);
     else if (e.key === 'ArrowLeft') {
       const up = frows.slice(0, fsel).map((x, i) => [x, i]).reverse().find(([x]) => x.dir && x.depth < (f?.depth ?? 0));
-      if (up) fsel = up[1]; else { input.focus(); e.preventDefault(); return; }
+      if (up) fsel = up[1]; else { list.focus(); e.preventDefault(); return; }
     } else return;
     e.preventDefault();
     drawFiles(true);
   };
+  // the search field shows on Ctrl+F in the panel (a key of its own, see panelKeys), Esc hides it and drops the filter
+  const bar = $('.log-search', wrap);
+  wrap._keys = {
+    'Ctrl+F': () => { bar.classList.remove('hidden'); input.focus(); input.select(); },
+    Escape: () => {
+      if (document.activeElement !== input) return hideBottom();
+      bar.classList.add('hidden');
+      if (input.value) { input.value = ''; load(); }
+      list.focus();
+    },
+  };
   load();
-  input.focus();
+  list.focus();
 }
 
 // ------------------------------------------------------------------------------------------- agent: editor commands
@@ -1172,14 +1896,25 @@ on.projects = (snap) => {
   S.snap = { ...S.snap, ...snap };
   const follow = snap.active_project && snap.active_project !== prevActive && snap.active_project !== S.project;
   if (follow || !S.project || !snap.projects.some((p) => p.id === S.project)) {
-    S.project = snap.active_project;
+    setProject(snap.active_project, false);
     host.fire('project', host.d.project());
   }
   renderProjects(); renderLeft(); updateBranch();
 };
-on.service = (s) => { showService(s); if (s.state === 'connected') host.loadAll().catch(fail); };
+on.service = (s) => {
+  showService(s);
+  if (s.state === 'connected') {
+    host.loadAll().catch(fail);
+    checkSecrets();
+  }
+};
+// secrets the plugins declared and nobody has set yet (a new plugin, a fresh machine): ask now
+function checkSecrets() {
+  call('secrets_list').then((r) => askSecrets(r.secrets.filter((x) => !x.set && !x.optional))).catch(() => {});
+}
 on['plugin.event'] = (ev) => host.onServiceEvent(ev).catch(fail);
 on['service.event'] = (ev) => {
+  if (ev.topic === 'secrets.needed') askSecrets(ev.data.secrets || [], ev.data.reason || '');
   if (ev.topic === 'code.index.idle') $('#st-index').textContent = '';
   if (ev.topic === 'code.lsp.status') $('#st-index').textContent = `${ev.data.server}: ${ev.data.state}`;
 };
@@ -1196,36 +1931,162 @@ function showDiagCount(items) {
 
 // ------------------------------------------------------------------------------------------- voice: a toggle, not a held key
 on.voice = (v) => showVoice(v);
-on.speech = (s) => { $('#st-voice').classList.toggle('speaking', s.state === 'speaking'); if (s.state === 'speaking' && S.voice?.state !== 'recording') $('#st-voice').textContent = '🔊'; else if (S.voice?.state !== 'recording') showVoice(S.voice || { state: 'idle' }); };
+on.speech = (s) => { if (s.state === 'speaking') cue.stop(); $('#st-voice').classList.toggle('speaking', s.state === 'speaking'); if (s.state === 'speaking' && S.voice?.state !== 'recording') $('#st-voice').textContent = '🔊'; else if (S.voice?.state !== 'recording') showVoice(S.voice || { state: 'idle' }); };
+// Voice cues: two notes when the microphone turns on, two short beeps when the recording goes to the agent, and two
+// slower beeps every 3 s while the user waits for the answer (until the agent speaks, a new recording, a cancel, an
+// empty transcript or 3 minutes).
+const cue = {
+  audio: {},
+  play(name) {
+    try {
+      const a = this.audio[name] || (this.audio[name] = new Audio(`/assets/sounds/${name}.ogg`));
+      a.currentTime = 0; a.play().catch(() => {});
+    } catch (e) { /* no audio: silent */ }
+  },
+  wait() {
+    this.stop();
+    const t0 = Date.now();
+    this.timer = setInterval(() => { if (Date.now() - t0 > 180000) this.stop(); else this.play('waiting'); }, 3000);
+  },
+  stop() { clearInterval(this.timer); this.timer = null; },
+};
+// While the user speaks, what they point at: each click, selection and move in a list, with its time; the speech
+// service puts [1], [2]... into the words said at that moment and describes each one under the message.
+const pointing = {
+  marks: [], on: false, last: '',
+  start() {
+    this.marks = []; this.last = ''; this.on = true;
+  },
+  stop() { this.on = false; const m = this.marks; this.marks = []; return m; },
+  note(e) {
+    if (!this.on) return;
+    const at = Date.now() / 1000;
+    setTimeout(() => {            // after the click has done its work (the selection moved, the tab opened)
+      if (!this.on) return;
+      const context = viewContext();
+      const target = e?.target;
+      const words = target && !target.closest?.('.cm-editor') ? (target.innerText || target.textContent || '').trim().replace(/\s+/g, ' ') : '';
+      if (words && words.length <= 160) context.clicked = words;
+      const key = JSON.stringify(context);
+      if (key === this.last) return;                  // the same place again: one mark
+      this.last = key;
+      this.marks.push({ at, context });
+      if (this.marks.length > 30) this.marks.shift();
+    }, 60);
+  },
+};
+document.addEventListener('pointerup', (e) => { if (!$('#status')?.contains?.(e.target)) pointing.note(e); }, true);
+document.addEventListener('keyup', (e) => {
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key) || (e.shiftKey && e.key.startsWith('Arrow'))) pointing.note(null);
+}, true);
+function voiceCues(prev, v) {
+  if (prev?.state !== 'recording' && v.state === 'recording') pointing.start();
+  else if (prev?.state === 'recording' && v.state !== 'recording') pointing.stop();
+  if (!prev) return;                                  // the first state, at the start: no sound
+  const was = prev.state, now = v.state;
+  if (now === 'recording' && was !== 'recording') { cue.stop(); cue.play('mic-on'); }
+  else if ((now === 'sending' || now === 'transcribing') && was === 'recording') { cue.play('sent'); cue.wait(); }
+  else if (now === 'idle' && was === 'recording') cue.stop();                          // cancelled
+  else if (now === 'idle' && (was === 'sending' || was === 'transcribing') && !v.heard) {     // nothing heard
+    cue.stop();
+    status(v.skipped === 'too short' ? 'The recording was too short: nothing was sent' : 'No speech recognized: nothing was sent');
+  }
+}
 function showVoice(v) {
+  voiceCues(S.voice, v);
   S.voice = v;
+  host.fire('voice', v);            // plugins: the Agents chat shows the message as it is being recognized
   const el = $('#st-voice');
+  $('#st-voice-x').hidden = v.state !== 'recording';
   clearInterval(S.voiceTimer);
   el.classList.toggle('rec', v.state === 'recording');
   if (v.state === 'recording') {
     const t0 = Date.now() - (v.seconds || 0) * 1000;
     const draw = () => { const s = Math.floor((Date.now() - t0) / 1000); el.textContent = `● REC ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} → ${v.session?.name || ''}`; };
     draw(); S.voiceTimer = setInterval(draw, 500);
-    el.title = 'Ctrl+Alt+Space: send to the agent · Esc: cancel';
+    el.title = 'Ctrl+Alt+Space or Ctrl+Shift+Space: send to the agent · Esc: cancel';
   } else if (v.state === 'sending' || v.state === 'transcribing') {
     el.textContent = '… recognizing'; el.title = '';
   } else {
     el.textContent = v.heard ? `🎤 “${v.heard.length > 40 ? v.heard.slice(0, 40) + '…' : v.heard}”` : '🎤';
-    el.title = 'Ctrl+Alt+Space: talk to the agent · Alt+Shift+A: choose the session';
+    el.title = 'Ctrl+Alt+Space or Ctrl+Shift+Space: talk to the agent · Alt+Shift+A: choose the session';
     if (v.heard) setTimeout(() => { if (S.voice === v) { v.heard = ''; showVoice(v); } }, 8000);
   }
 }
+// Where the user is looking, for the agent (voice): the open editor's place, and the window that has the focus when it
+// is not the editor - a panel, a tool or plugin window, a diff. A window describes itself with `el.nsContext()` (any
+// element: the nearest one above the focus answers); a plugin view without it is named by its title.
 function viewContext() {
   const t = S.tabs.get(S.active);
-  if (!t?.editor) return {};
-  const c = t.editor.cursor();
-  return { file: t.path, line: c.line, col: c.col, selection: c.selection || null, visible: t.editor.visibleLines() };
+  const out = {};
+  if (t?.editor) {
+    const c = t.editor.cursor();
+    Object.assign(out, { file: t.path, line: c.line, col: c.col, selection: c.selection || null, visible: t.editor.visibleLines() });
+  }
+  const focus = focusContext(t);
+  if (focus) out.focus = focus;
+  return out;
+}
+function focusContext(t) {
+  const a = document.activeElement;
+  for (let el = a; el && el !== document.body; el = el.parentElement) {
+    if (typeof el.nsContext === 'function') {
+      try { const c = el.nsContext(); if (c) return c; } catch (e) { console.error('nsContext', e); }
+    }
+    if (el.matches?.('.view[data-view]')) {
+      const v = host?.dock?.views?.get?.(el.dataset.view);
+      const sel = String(window.getSelection?.() || '').trim();
+      return { panel: v?.title || el.dataset.view, ...(sel ? { selected_text: sel.slice(0, 2000) } : {}) };
+    }
+  }
+  if (t?.diff?.cursor) {                                  // a diff tab: which change, which side, where
+    const c = t.diff.cursor();
+    return { panel: `diff ${t.title || ''}`, file: t.source?.rel || t.path,
+      compares: t.diffCommit ? `${t.diffBase || `${t.diffCommit}^`}..${t.diffCommit}` : 'uncommitted changes (HEAD..working copy)',
+      side: c.side === 'a' ? 'left (before)' : 'right (after)', line: c.line, ...(c.word ? { word: c.word } : {}) };
+  }
+  return null;
+}
+function voiceCancel() {
+  if (S.voice?.state !== 'recording') return;
+  call('voice_cancel').then(showVoice).catch(fail);
+  status('Recording cancelled: nothing was sent');
 }
 async function voiceToggle() {
-  try { showVoice(await call('voice_toggle', { context: viewContext() })); } catch (e) {
-    if (/no agent session/.test(e.message)) { status(e.message, true); chooseSession(); } else fail(e);
+  const marks = S.voice?.state === 'recording' ? pointing.stop() : undefined;
+  try { showVoice(await call('voice_toggle', { context: viewContext(), ...(marks ? { marks } : {}) })); } catch (e) {
+    const m = e.message || '';
+    if (/no agent session/.test(m)) { status(m, true); chooseSession(); } else if (/speech-missing/.test(m)) {
+      speechInstallDialog(m.replace(/^.*speech-missing:\s*/, ''));
+    } else if (/speech-installing/.test(m)) status(m.replace(/^.*speech-installing:\s*/, 'Voice: '), true);
+    else fail(e);
   }
 }
+// voice on a machine without its packages: one question, then the service installs them and the models (a few
+// minutes, about 1 GB the first time) and turns voice on; the status line shows how it goes
+function speechInstallDialog(missing) {
+  const el = document.createElement('div');
+  el.className = 'popup';
+  el.innerHTML = `<div class="dialog"><div><b>Voice is not installed here</b><br>
+    <span class="mut">Missing: ${esc(missing || 'the speech packages')}. nspace installs them into its Python and downloads
+    the speech recognition and voice models: a few minutes and about 1 GB the first time. Voice turns on by itself when done.</span></div>
+    <div class="btns"><button class="btn" data-a="no">Cancel</button><button class="btn pri" data-a="yes">Install</button></div></div>`;
+  overlay(el);
+  $('[data-a=no]', el).onclick = () => closePopup();
+  $('[data-a=yes]', el).onclick = () => {
+    closePopup();
+    status('Voice: installing…', true);
+    call('speech_install').catch(fail);
+  };
+  $('[data-a=yes]', el).focus();
+}
+on.speech_install = (d) => {
+  if (d.line) status(`Voice: installing… ${d.line.length > 90 ? `${d.line.slice(0, 90)}…` : d.line}`, true);
+  if (d.done) {
+    if (d.ok) { status('Voice is installed: the models are loading. Ctrl+Alt+Space to talk'); toast('Voice is installed'); }
+    else { status(`Voice: ${d.error || 'the installation failed'}`, true); toast(`Voice: ${d.error || 'the installation failed'}`); }
+  }
+};
 async function chooseSession() {
   const rows = await call('agent_sessions');
   picker({
@@ -1283,6 +2144,9 @@ const appearance = {
       lineHeight: num(a.lineHeight, 1, 2.5, APPEARANCE_DEFAULT.lineHeight),
       uiFont: String(a.uiFont ?? APPEARANCE_DEFAULT.uiFont).slice(0, 80),
       uiSize: num(a.uiSize, 9, 28, APPEARANCE_DEFAULT.uiSize),
+      // a plugin's window (view id -> px): its own font size; none: the interface's (text in it: the editor's)
+      views: Object.fromEntries(Object.entries(a.views || {}).filter(([k, v]) => k && Number.isFinite(+v))
+        .map(([k, v]) => [String(k).slice(0, 80), Math.min(40, Math.max(8, +v))])),
     };
     const st = document.documentElement.style;
     st.setProperty('--ed-font', fontStack(c.editorFont, true));
@@ -1290,6 +2154,10 @@ const appearance = {
     st.setProperty('--ed-lh', String(c.lineHeight));
     st.setProperty('--ui-font', fontStack(c.uiFont, false));
     st.setProperty('--ui-size', `${c.uiSize}px`);
+    let vs = document.getElementById('view-fonts');
+    if (!vs) { vs = document.createElement('style'); vs.id = 'view-fonts'; document.head.appendChild(vs); }
+    vs.textContent = Object.entries(c.views).map(([id, px]) =>
+      `.view[data-view="${CSS.escape(id)}"] { font-size: ${px}px; --ed-size: ${px}px; }`).join('\n');
     try { localStorage.setItem('nspace-appearance', JSON.stringify(c)); } catch (e) { /* */ }
     // CodeMirror measures lines once; a new font means a new measure
     for (const t of S.tabs.values()) { try { t.editor?.view?.requestMeasure(); } catch (e) { /* */ } }
@@ -1298,7 +2166,7 @@ const appearance = {
   set(patch = {}) {
     const p = { ...patch };
     if (p.theme) { setTheme(p.theme); delete p.theme; }
-    if ('reset' in p) { delete p.reset; Object.assign(p, APPEARANCE_DEFAULT); }
+    if ('reset' in p) { delete p.reset; Object.assign(p, APPEARANCE_DEFAULT, { views: {} }); }
     if (!Object.keys(p).length) return this.get();
     const c = this.apply({ ...this.cur, ...p });
     call('settings', { appearance: c }).catch(() => {});
@@ -1307,19 +2175,28 @@ const appearance = {
   },
 };
 try { const a = JSON.parse(localStorage.getItem('nspace-appearance') || 'null'); if (a) appearance.apply(a); } catch (e) { /* */ }
+// a plugin window's font: Ctrl+wheel over it, Settings -> Appearance; d 0: back to the interface's size
+function viewFontSize(id, d, el) {
+  const views = { ...appearance.cur.views };
+  if (d === 0) delete views[id];
+  else {
+    const now = views[id] ?? parseFloat(getComputedStyle(el || document.body).fontSize) ?? appearance.cur.uiSize;
+    views[id] = Math.min(40, Math.max(8, Math.round((now + d * 0.5) * 2) / 2));
+  }
+  appearance.set({ views });
+  const v = dock.views.get(id);
+  status(`${v?.title || id}: font ${views[id] ? `${views[id]}px` : 'as the interface'}`);
+}
 function fontSize(which, d) {
   const k = which === 'ui' ? 'uiSize' : 'editorSize';
   const v = d === 0 ? APPEARANCE_DEFAULT[k] : Math.round((appearance.cur[k] + d * 0.5) * 2) / 2;
   appearance.set({ [k]: v });
   status(`${which === 'ui' ? 'Interface' : 'Editor'} font ${appearance.cur[k]}px`);
 }
-function settingsDialog() {
+function appearanceSection(el) {
   const a = appearance.get();
   const opts = (list, cur) => [...new Set([cur, ...list])].map((f) => `<option${f === cur ? ' selected' : ''}>${esc(f)}</option>`).join('');
-  const el = document.createElement('div');
-  el.className = 'popup settings';
-  el.innerHTML = `<div class="dialog">
-    <div class="title">Appearance</div>
+  el.innerHTML = `<div class="set-page">
     <div class="set-grid">
       <label>Color scheme</label><select data-k="theme">${THEMES.map((t) => `<option${t === a.theme ? ' selected' : ''}>${t}</option>`).join('')}</select>
       <div class="set-sec">Text windows (editors, diffs)</div>
@@ -1334,23 +2211,139 @@ function settingsDialog() {
       <label>Size</label><span><input data-k="uiSize" type="number" min="9" max="28" step="0.5" value="${a.uiSize}"> px
         <span class="mut">Ctrl+Alt+Shift+= / Ctrl+Alt+Shift+-</span></span>
     </div>
+    <div class="set-grid set-views">
+      <div class="set-sec">Plugin windows <span class="mut">(empty: as the tool windows; Ctrl+wheel over a window)</span></div>
+      ${[...dock.views.values()].sort((x, y) => String(x.title).localeCompare(String(y.title))).map((v) =>
+        `<label>${esc(v.title || v.id)}</label><span><input data-view="${esc(v.id)}" type="number" min="8" max="40" step="0.5"
+          placeholder="${a.uiSize}" value="${a.views?.[v.id] ?? ''}"> px</span>`).join('')}
+    </div>
     <div class="set-prev"><div class="mut">Preview</div><pre class="set-code">public CompletableFuture&lt;Reply&gt; onPing(Ping m) {
     return CompletableFuture.supplyAsync(() -&gt; handle(m), pool); // 0O 1lI {}[]
 }</pre></div>
-    <div class="btns"><button class="btn" data-a="reset">Reset fonts</button><span class="grow"></span><button class="btn pri" data-a="ok">Close</button></div></div>`;
-  overlay(el);
+    <div class="btns"><button class="btn" data-a="reset">Reset fonts</button></div></div>`;
   const preview = () => { const pre = $('.set-code', el); pre.style.fontFamily = 'var(--ed-font)'; pre.style.fontSize = 'var(--ed-size)'; pre.style.lineHeight = 'var(--ed-lh)'; };
   preview();
   el.addEventListener('input', (e) => {
     const t = e.target, k = t.dataset?.k;
+    if (t.dataset?.view) {
+      const views = { ...appearance.cur.views };
+      if (t.value === '') delete views[t.dataset.view]; else if (+t.value >= 8 && +t.value <= 40) views[t.dataset.view] = +t.value; else return;
+      appearance.set({ views });
+      return;
+    }
     if (!k) return;
     if (t.dataset.custom !== undefined && !t.value.trim()) return;
     appearance.set({ [k]: t.type === 'number' ? +t.value : t.value.trim() });
   });
   el.addEventListener('change', (e) => { if (e.target.tagName === 'SELECT') { const c = el.querySelector(`input[data-custom][data-k="${e.target.dataset.k}"]`); if (c) c.value = ''; } });
-  $('[data-a=reset]', el).onclick = () => { appearance.set({ reset: true }); closePopup(); settingsDialog(); };
+  $('[data-a=reset]', el).onclick = () => { appearance.set({ reset: true }); appearanceSection(el); };
+}
+// Settings -> Languages: which plugin's language server serves a language (two Java servers, a custom one), and the
+// custom servers (a command to run: no plugin to write; lang_custom registers them)
+async function languagesSection(el) {
+  if (S.svc?.state !== 'connected') { el.innerHTML = '<div class="mut">Languages need the nspace service (not connected)</div>'; return; }
+  let data = await call('languages');
+  el.classList.add('langs');
+  const custom = () => (data.custom || []).map((c, i) => `<div class="lc-row" data-i="${i}">
+      <input data-f="id" placeholder="id" value="${esc(c.id || '')}">
+      <input data-f="language" placeholder="language (java)" value="${esc(c.language || '')}">
+      <input data-f="title" placeholder="title" value="${esc(c.title || '')}">
+      <input data-f="extensions" placeholder=".java .jav" value="${esc((c.extensions || []).join(' '))}">
+      <input data-f="command" class="wide" placeholder="command and arguments: {root}, {data}" value="${esc((c.command || []).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' '))}">
+      <button class="btn" data-a="rm" title="Remove">✕</button></div>`).join('');
+  // the provider a language gets with no choice: the plugin registered last, before a custom one
+  const defOf = (l) => ([...l.providers].reverse().find((p) => !p.owner.startsWith('custom:')) || l.providers[0])?.owner || '';
+  const draw = () => {
+    el.innerHTML = `<div class="set-page">
+    <div class="set-grid">${data.languages.map((l) => `<label>${esc(l.name)}</label><span>
+        <select data-lang="${esc(l.name)}" data-def="${esc(defOf(l))}">
+        ${l.providers.map((p) => `<option value="${esc(p.owner)}" ${l.active === p.owner ? 'selected' : ''}>${esc(p.title)}${p.owner === defOf(l) ? ' (default)' : ''}${p.lsp ? '' : ' (no server: index only)'}</option>`).join('')}</select>
+        <span class="mut">${esc(l.providers.find((p) => p.owner === l.active)?.extensions.join(' ') || '')}</span></span>`).join('')}
+      <div class="set-sec">Custom language servers</div>
+    </div>
+    <div class="lc">${custom()}</div>
+    <div class="mut">A server for any language: the command speaks LSP on stdin/stdout. Then pick it above for its language.</div>
+    <div class="btns"><button class="btn" data-a="add">Add server</button><span class="grow"></span>
+      <button class="btn" data-a="save">Save servers</button></div></div>`;
+    el.querySelectorAll('select[data-lang]').forEach((sel) => {
+      sel.onchange = async () => {
+        const r = await call('language_choose', { language: sel.dataset.lang, provider: sel.value === sel.dataset.def ? null : sel.value });
+        data.languages = r.languages;
+        status(`${sel.dataset.lang}: ${sel.selectedOptions[0].textContent.trim()} (its servers restart)`);
+      };
+    });
+    $('[data-a=add]', el).onclick = () => { read(); data.custom = [...(data.custom || []), { id: '', language: '', command: [] }]; draw(); };
+    el.querySelectorAll('[data-a=rm]').forEach((b) => { b.onclick = () => { read(); data.custom.splice(+b.closest('.lc-row').dataset.i, 1); draw(); }; });
+    $('[data-a=save]', el).onclick = async () => {
+      read();
+      const servers = data.custom.filter((c) => c.id && c.language && c.command.length);
+      const r = await call('language_custom', { servers });
+      data = { languages: r.languages, custom: r.custom };
+      draw(); status('Custom language servers saved');
+    };
+  };
+  // a command line into argv: spaces split, quotes keep spaces
+  const argv = (s) => (s.match(/"[^"]*"|\S+/g) || []).map((a) => a.replace(/^"|"$/g, ''));
+  const read = () => {
+    el.querySelectorAll('.lc-row').forEach((row) => {
+      const c = data.custom[+row.dataset.i], f = (k) => $(`[data-f=${k}]`, row).value.trim();
+      Object.assign(c, { id: f('id'), language: f('language').toLowerCase(), title: f('title') || undefined,
+        extensions: f('extensions').split(/[\s,]+/).filter(Boolean).map((x) => (x.startsWith('.') ? x : `.${x}`)),
+        command: argv(f('command')) });
+    });
+  };
+  draw();
+}
+
+// Settings -> Secrets: the plugins' API tokens - names and state only, a value is typed in (never shown)
+async function secretsSection(el) {
+  let data;
+  try { data = await call('secrets_list'); } catch (e) { el.innerHTML = `<div class="mut">${esc(e.message || e)}</div>`; return; }
+  const fmt = (t) => (t ? new Date(t * 1000).toLocaleString() : '');
+  el.innerHTML = `<div class="set-page">
+    ${data.secrets.length ? '' : '<div class="mut">No plugin declares a secret yet.</div>'}
+    <div class="sec-list">${data.secrets.map((x, i) => `<div class="sec-item" data-i="${i}">
+      <span class="nm">${x.set ? '🔒' : '○'} ${esc(x.name)}</span>
+      <span class="mut">${esc(x.title !== x.name ? x.title : '')}${x.plugins.length ? ` · ${esc(x.plugins.join(', '))}` : ''} · ${x.set ? `set ${esc(fmt(x.updated))}` : (x.optional ? 'not set (optional)' : 'missing')}</span>
+      <button class="btn" data-a="set">${x.set ? 'Replace…' : 'Set…'}</button>${x.set ? '<button class="btn" data-a="rm">Remove</button>' : ''}</div>`).join('')}</div>
+    <div class="mut">Encrypted in ${esc(data.dir)}: by Windows for your login, elsewhere with a key in the OS keyring.</div></div>`;
+  el.querySelectorAll('.sec-item').forEach((row) => {
+    const x = data.secrets[+row.dataset.i];
+    $('[data-a=set]', row).onclick = () => { S.secretAsked?.delete(x.name); askSecrets([x]); };
+    const rm = $('[data-a=rm]', row);
+    if (rm) rm.onclick = async () => {
+      if (!(await confirmDialog(`Remove the secret ${x.name}? Plugins that use it will ask for it again.`, 'Remove'))) return settingsDialog('secrets');
+      await call('secret_delete', { name: x.name }); status(`Removed ${x.name}`); settingsDialog('secrets');
+    };
+  });
+}
+
+// File -> Settings (Ctrl+Alt+S): one dialog, its sections on the left; plugins may add their own later
+const SETTINGS = [
+  { id: 'appearance', title: 'Appearance', render: appearanceSection },
+  { id: 'languages', title: 'Languages & Servers', render: languagesSection },
+  { id: 'secrets', title: 'Secrets', render: secretsSection },
+];
+function settingsDialog(section) {
+  section = SETTINGS.find((x) => x.id === section) ? section : (S.settingsSection || 'appearance');
+  const el = document.createElement('div');
+  el.className = 'popup settings';
+  el.innerHTML = `<div class="dialog">
+    <div class="title">Settings</div>
+    <div class="set-wrap"><div class="set-nav">${SETTINGS.map((x) => `<div class="set-tab" data-id="${x.id}">${esc(x.title)}</div>`).join('')}</div>
+      <div class="set-body"></div></div>
+    <div class="btns"><span class="grow"></span><button class="btn pri" data-a="ok">Close</button></div></div>`;
+  overlay(el);
+  const body = $('.set-body', el);
+  const show = (id) => {
+    S.settingsSection = id;
+    el.querySelectorAll('.set-tab').forEach((t) => t.classList.toggle('sel', t.dataset.id === id));
+    body.className = 'set-body'; body.innerHTML = '';
+    Promise.resolve(SETTINGS.find((x) => x.id === id).render(body)).catch(fail);
+  };
+  el.querySelectorAll('.set-tab').forEach((t) => { t.onclick = () => show(t.dataset.id); });
   $('[data-a=ok]', el).onclick = () => closePopup();
-  $('select', el).focus();
+  show(section);
 }
 const ACTIONS = [
   { id: 'find-action', title: 'Find Action', keys: ['Ctrl+Shift+A'], run: () => findAction() },
@@ -1374,13 +2367,19 @@ const ACTIONS = [
   { id: 'reveal', title: 'Select in Project View', keys: ['Alt+F1'], run: revealInTree },
   { id: 'project-view', title: 'Project View', keys: ['Alt+1'], run: () => toggleLeft('project') },
   { id: 'commit', title: 'Commit', keys: ['Ctrl+K', 'Alt+0'], run: () => toggleLeft('commit') },
-  { id: 'git-log', title: 'Git History', keys: ['Ctrl+Alt+H'], run: () => gitHistory() },
+  { id: 'git-branches', title: 'Branches and Worktrees…', keys: ['Ctrl+Shift+`'], run: () => branchSwitcher() },
+  { id: 'git-log', title: 'Git History (of the selected file or folder in the tree; the root: the whole project)', keys: ['Ctrl+Alt+H'], run: () => historyHere() },
   { id: 'file-history', title: 'Git History of the Current File', keys: [], run: () => gitHistory(S.tabs.get(S.active)?.path) },
   { id: 'diff-file', title: 'Compare with HEAD', keys: [], run: () => diffCurrent() },
   { id: 'show-diff', title: 'Show Diff (commit list, tree, history; Duplicate Line in the text)', keys: ['Ctrl+D'], run: () => showDiff() },
-  { id: 'next-change', title: 'Next Difference', keys: ['F7'], run: () => S.tabs.get(S.active)?.diff?.next() },
+  { id: 'next-change', title: 'Next Difference', keys: ['F7'], run: () => diffStep(1) },
+  ...['1', '2', '3', '4', '5', '6', '7', '8', '9'].flatMap((d) => [
+    { id: `bookmark-set-${d}`, title: `Toggle Bookmark ${d}`, keys: [`Ctrl+Shift+${d}`], run: () => setBookmarkHere(d) },
+    { id: `bookmark-go-${d}`, title: `Go to Bookmark ${d}`, keys: [`Ctrl+${d}`], run: () => gotoBookmark(d) },
+  ]),
+  { id: 'blame', title: 'Annotate with Git Blame', keys: [], run: () => { const t = S.tabs.get(S.active); t?.editor?.blameOn() ? t.editor.setBlame(null) : blame(t); } },
   { id: 'next-error', title: 'Next Highlighted Error', keys: ['F2'], run: () => S.tabs.get(S.active)?.editor?.nextDiagnostic() },
-  { id: 'prev-change', title: 'Previous Difference', keys: ['F6', 'Shift+F7'], run: () => S.tabs.get(S.active)?.diff?.prev() },
+  { id: 'prev-change', title: 'Previous Difference', keys: ['F6', 'Shift+F7'], run: () => diffStep(-1) },
   { id: 'jump-source', title: 'Jump to Source', keys: ['F4'], run: () => jumpToSource() },
   { id: 'save', title: 'Save', keys: ['Ctrl+S'], run: () => saveTab().catch(fail) },
   { id: 'save-all', title: 'Save All', keys: ['Ctrl+Shift+S'], run: () => saveAll().catch(fail) },
@@ -1395,6 +2394,8 @@ const ACTIONS = [
   { id: 'open', title: 'Open by Path…', keys: [], run: openPath },
   { id: 'open-recent', title: 'Open Recent Project…', keys: [], run: recentProjects },
   { id: 'exit', title: 'Exit', keys: [], run: () => call('window', { cmd: 'close' }).then((r) => { if (!r.native) window.close(); }) },
+  { id: 'secrets', title: 'Settings: Secrets (plugins\' API tokens)', keys: [], run: () => settingsDialog('secrets') },
+  { id: 'key-log', title: 'Show Pressed Keys (what reaches the window)', keys: [], run: () => keyLog() },
   { id: 'exit-stop', title: 'Exit and Stop Service', keys: [], run: async () => {
     await autosaveAll();
     const r = await call('stop_service').catch((e) => ({ stopped: false, why: e.message }));
@@ -1419,7 +2420,8 @@ const ACTIONS = [
   { id: 'fullscreen', title: 'Full Screen', keys: ['F11'], run: toggleFullscreen },
   { id: 'about', title: 'About nspace', keys: [], run: about },
   { id: 'close-project', title: 'Close Project', keys: [], run: () => S.project && call('close_project', { pid: S.project }) },
-  { id: 'voice', title: 'Talk to the Agent (press again to send)', keys: ['Ctrl+Alt+Space'], run: voiceToggle },
+  { id: 'voice', title: 'Talk to the Agent (press again to send)', keys: ['Ctrl+Alt+Space', 'Ctrl+Shift+Space'], run: voiceToggle },
+  { id: 'voice-cancel', title: 'Cancel the Recording (nothing is sent)', keys: [], run: voiceCancel },
   { id: 'voice-session', title: 'Choose the Agent Session for Voice', keys: ['Alt+Shift+A'], run: chooseSession },
   { id: 'hover', title: 'Quick Documentation', keys: ['Ctrl+Q'], run: () => S.tabs.get(S.active)?.editor?.showHover() },
   { id: 'complete', title: 'Basic Completion', keys: ['Ctrl+Space'], run: () => S.tabs.get(S.active)?.editor?.complete() },
@@ -1428,7 +2430,9 @@ const ACTIONS = [
   { id: 'plugins', title: 'Plugins…', keys: [], run: () => pluginsDialog() },
   { id: 'wrap', title: 'Toggle Soft Wrap', keys: [], run: () => { const ed = S.tabs.get(S.active)?.editor; if (ed) { ed._wrap = !ed._wrap; ed.setWrap(ed._wrap); } } },
   ...THEMES.map((t) => ({ id: `theme-${t}`, title: `Color Scheme: ${t}`, keys: [], run: () => setTheme(t) })),
-  { id: 'settings', title: 'Settings: Color Scheme and Fonts…', keys: ['Ctrl+Alt+S'], run: settingsDialog },
+  { id: 'settings', title: 'Settings…', keys: ['Ctrl+Alt+S'], run: () => settingsDialog() },
+  { id: 'settings-appearance', title: 'Settings: Color Scheme and Fonts', keys: [], run: () => settingsDialog('appearance') },
+  { id: 'languages', title: 'Settings: Languages and Language Servers', keys: [], run: () => settingsDialog('languages') },
   { id: 'appearance', title: 'Set Appearance (args: theme, editorFont, editorSize, lineHeight, uiFont, uiSize)', keys: [],
     description: 'the agent sets fonts and the color scheme: ide_command appearance {editorSize: 15}', run: (args) => appearance.set(args || {}) },
   { id: 'editor-font-bigger', title: 'Editor Font: Bigger', keys: ['Ctrl+Alt+='], run: () => fontSize('editor', 1) },
@@ -1439,6 +2443,7 @@ const ACTIONS = [
   { id: 'ui-font-reset', title: 'Interface Font: Reset Size', keys: ['Ctrl+Alt+Shift+0'], run: () => fontSize('ui', 0) },
   { id: 'toggle-left', title: 'Collapse / Expand Left Panel', keys: ['Ctrl+Alt+Shift+Left'], run: () => dock.toggleArea('left') },
   { id: 'toggle-bottom', title: 'Collapse / Expand Bottom Panel', keys: ['Ctrl+Alt+Shift+Down'], run: () => dock.toggleArea('bottom') },
+  { id: 'toggle-ebottom', title: 'Collapse / Expand Editor Bottom Panel', keys: ['Ctrl+Alt+Shift+Up'], run: () => (dock.areaState().editor.empty ? chooseViewFor('editor') : dock.toggleArea('editor')) },
   { id: 'toggle-right', title: 'Collapse / Expand Right Panel', keys: ['Ctrl+Alt+Shift+Right'], run: () => dock.toggleArea('right') },
   { id: 'hide-all', title: 'Hide All Panels (again: bring them back)', keys: ['Ctrl+Shift+F12'], run: () => { dock.hideAll(); S.tabs.get(S.active)?.editor?.focus(); } },
 ];
@@ -1446,6 +2451,27 @@ const KEYMAP = new Map();
 for (const a of ACTIONS) for (const k of a.keys) KEYMAP.set(k, a);
 
 // keys by their physical position (e.code): the same shortcuts in any keyboard layout (Russian included)
+// Help -> Show Pressed Keys: every key the window gets, and the action it runs. A shortcut that does not show up here
+// is taken before the window (another program's global hotkey, a keyboard tool).
+function keyLog() {
+  let box = $('#keylog');
+  if (box) { box.remove(); removeEventListener('keydown', box._h, true); return; }
+  box = document.createElement('div');
+  box.id = 'keylog';
+  box.innerHTML = '<div class="kl-head">Pressed keys <span class="mut">(Help → Show Pressed Keys again to close)</span></div><div class="kl-rows"></div>';
+  document.body.append(box);
+  box._h = (e) => {
+    const k = keyName(e);
+    if (!k) return;
+    const a = KEYMAP.get(k);
+    const row = document.createElement('div');
+    row.innerHTML = `<b>${esc(k)}</b> <span class="mut">key ${esc(JSON.stringify(e.key))} code ${esc(e.code || '-')}</span> → ${a ? esc(a.title.split(' (')[0]) : '<span class="mut">no action</span>'}`;
+    const rows = $('.kl-rows', box);
+    rows.prepend(row);
+    while (rows.children.length > 12) rows.lastChild.remove();
+  };
+  addEventListener('keydown', box._h, true);
+}
 function keyName(e) {
   const c = e.code;
   let k = c.startsWith('Key') ? c.slice(3) : c.startsWith('Digit') ? c.slice(5) : c.startsWith('Arrow') ? c.slice(5)
@@ -1454,15 +2480,36 @@ function keyName(e) {
   return `${e.ctrlKey || e.metaKey ? 'Ctrl+' : ''}${e.altKey ? 'Alt+' : ''}${e.shiftKey ? 'Shift+' : ''}${k}`;
 }
 
+// keys of a panel: an element on the way from the focus up that has _keys {name: handler} takes those keys (only
+// those) while the focus is in it, before the global keymap. A plugin view gives them as `keys` of its spec.
+function panelKeys(e, k) {
+  for (let el = document.activeElement; el && el !== document.body; el = el.parentElement) {
+    const f = el._keys?.[k];
+    if (f) {
+      e.preventDefault(); e.stopPropagation();
+      try { const r = f(e); if (r?.catch) r.catch(fail); } catch (err) { fail(err); }
+      return true;
+    }
+  }
+  return false;
+}
 window.addEventListener('keydown', (e) => {
   const k = keyName(e);
   if (!k) return;
   // Ctrl+Tab: the switcher. Hold Ctrl, press Tab to move, release Ctrl to open.
   if (S.menu) { if (menuKey(e)) { e.preventDefault(); e.stopPropagation(); return; } }
+  if ($('#overlay').classList.contains('hidden') && panelKeys(e, k)) return;
   // Alt+letter opens a menu (File, Edit, View, Navigate, Git, Tools, Help) unless the letter is an action of its own
   if (/^Alt\+[A-Z]$/.test(k) && !KEYMAP.has(k) && $('#overlay').classList.contains('hidden')) {
     const i = MENUS.findIndex(([n]) => n[0] === k.slice(-1));
     if (i >= 0) { openMenu(i, true); e.preventDefault(); e.stopPropagation(); return; }
+  }
+  // the switcher open (Ctrl+Tab held, or Ctrl+E, which stays until Esc): Ctrl+digit opens that panel
+  if (/^Ctrl\+[1-9A-Z]$/.test(k) && (S.ctrlTab || document.querySelector('#overlay:not(.hidden) .popup.switcher'))
+      && switcherPanels().some((x) => x.digit === k.slice(-1))) {
+    e.preventDefault(); e.stopPropagation();
+    S.ctrlTab = null; closePopup(); openPanel(k.slice(-1));
+    return;
   }
   if (k === 'Ctrl+Tab' || k === 'Ctrl+Shift+Tab') {
     e.preventDefault(); e.stopPropagation();
@@ -1471,7 +2518,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (k === 'Escape' && S.tabs.get(S.active)?.editor?.hideDoc()) { e.preventDefault(); return; }
-  if (k === 'Escape' && S.voice?.state === 'recording') { call('voice_cancel').then(showVoice).catch(fail); status('Recording cancelled'); e.preventDefault(); return; }
+  if (k === 'Escape' && S.voice?.state === 'recording') { voiceCancel(); e.preventDefault(); return; }
   if (k === 'Escape' && !$('#overlay').classList.contains('hidden')) { closePopup(); e.preventDefault(); return; }
   if (k === 'Escape' && document.activeElement?.closest?.('#bottom .view.results')) { hideBottom(); e.preventDefault(); return; }
   if (k === 'Alt+C' && $('.popup .opt')) { $('.popup .opt').click(); e.preventDefault(); return; }
@@ -1495,7 +2542,7 @@ window.addEventListener('beforeunload', (e) => {
 function findAction() {
   picker({
     title: 'Find Action', allowEmpty: true, placeholder: 'action name',
-    source: (q) => ACTIONS.filter((a) => a.id !== 'find-action' && (!q || a.title.toLowerCase().includes(q.toLowerCase()))),
+    source: (q) => camelFilter(q, ACTIONS.filter((a) => a.id !== 'find-action'), (a) => a.title),
     render: (a, q) => `<span class="nm">${hl(a.title, q)}</span><span class="ln">${esc(a.keys.join(', '))}</span>`,
     accept: (a) => { const r = a.run(); if (r && r.catch) r.catch(fail); },
   });
@@ -1543,9 +2590,9 @@ const MENUS = [
     'zoom-in', 'zoom-out', 'zoom-reset', 'fullscreen']],
   ['Navigate', ['class', 'file', 'symbol', '-', 'recent', 'line', 'back', 'forward', '-', 'definition', 'implementation', 'super',
     'usages', 'hierarchy', 'calls', '-', 'prev-method', 'next-method', 'next-error', '-', 'reveal', 'next-tab', 'prev-tab', 'next-project', 'prev-project']],
-  ['Git', ['commit', 'git-log', 'file-history', 'show-diff', 'diff-file', '-', 'next-change', 'prev-change', 'diff-source']],
-  ['Tools', ['voice', 'voice-session', '-', 'viz', 'find-action']],
-  ['Help', ['find-action', 'about']],
+  ['Git', ['commit', 'git-branches', 'git-log', 'file-history', 'show-diff', 'diff-file', '-', 'next-change', 'prev-change', 'diff-source']],
+  ['Tools', ['voice', 'voice-cancel', 'voice-session', '-', 'viz', 'find-action']],
+  ['Help', ['find-action', 'key-log', 'about']],
 ];
 function menuItem(id) { return ACTIONS.find((a) => a.id === id); }
 function renderMenubar() {
@@ -1672,6 +2719,10 @@ function recentProjects() {
   });
 }
 function edCmd(name) {
+  const big = S.tabs.get(S.active)?.big;
+  if (big && name === 'find') return big.find();
+  const diff = S.tabs.get(S.active)?.diff;
+  if (diff?.find && (name === 'find' || name === 'replace')) return diff.find(name === 'replace');
   const ed = S.tabs.get(S.active)?.editor;
   if (ed) ed.command(name);
 }
@@ -1699,7 +2750,7 @@ function about() {
   b.focus();
 }
 function openPaths(paths) {
-  return call('open_paths', { paths }).then((s) => { S.snap = { ...S.snap, ...s }; S.project = s.active_project; renderProjects(); renderLeft(); updateBranch(); loadRecentProjects(); }).catch(fail);
+  return call('open_paths', { paths }).then((s) => { S.snap = { ...S.snap, ...s }; setProject(s.active_project); renderProjects(); renderLeft(); updateBranch(); loadRecentProjects(); }).catch(fail);
 }
 
 // ------------------------------------------------------------------------------------------- Open dialog
@@ -1709,7 +2760,7 @@ async function openDialog(kind) {
   try {
     const r = await call('pick_path', { kind, start });
     if (r.native) {
-      if (r.paths?.length) { const s = await call('hello'); S.snap = s; S.project = s.active_project; renderProjects(); renderLeft(); updateBranch(); loadRecentProjects(); }
+      if (r.paths?.length) { const s = await call('hello'); S.snap = s; setProject(s.active_project); renderProjects(); renderLeft(); updateBranch(); loadRecentProjects(); }
       return;
     }
   } catch (e) { /* fall through to the browser */ }
@@ -1778,8 +2829,13 @@ function browseDialog(kind, start) {
     e.preventDefault();
     draw();
   };
-  list.onclick = (e) => { const r = e.target.closest('.row'); if (!r) return; if (r.dataset.i === '-1') { go(cur.parent); return; } sel = +r.dataset.i; draw(); input.focus(); };
-  list.ondblclick = (e) => { const r = e.target.closest('.row'); if (r && r.dataset.i !== '-1') choose(list._shown[+r.dataset.i]); };
+  list.onclick = (e) => {
+    const r = e.target.closest('.row'); if (!r) return;
+    if (r.dataset.i === '-1') { go(cur.parent); return; }
+    sel = +r.dataset.i;
+    if (e.detail >= 2) { choose(list._shown[sel]); return; }      // the rows are redrawn: no dblclick
+    draw(); input.focus();
+  };
   roots.onclick = (e) => { const c = e.target.closest('.chip'); if (c) { go(c.dataset.p); input.focus(); } };
   bCancel.onclick = () => closePopup();
   bOpen.onclick = () => openCurrent();
@@ -1790,7 +2846,7 @@ function browseDialog(kind, start) {
 
 async function openPath() {
   const v = await prompt_('Open folder or file', curProject()?.root || '', 'absolute path');
-  if (v) call('open_paths', { paths: [v] }).then((s) => { S.snap = { ...S.snap, ...s }; S.project = s.active_project; renderProjects(); renderLeft(); }).catch(fail);
+  if (v) call('open_paths', { paths: [v] }).then((s) => { S.snap = { ...S.snap, ...s }; setProject(s.active_project); renderProjects(); renderLeft(); }).catch(fail);
 }
 function diffCurrent() {
   const t = S.tabs.get(S.active), p = curProject();
@@ -1821,7 +2877,7 @@ function showDiff() {
   const a = document.activeElement;
   const t = S.tabs.get(S.active);
   if (a?.closest?.('.cm-editor') && t?.editor && $('#editors').contains(a)) return edCmd('duplicate');
-  if ($('#left-body').contains(a) && S.leftMode === 'commit') return openDiff((S.commitRows || [])[S.commitSel ?? 0]);
+  if ($('#left-body').contains(a) && S.leftMode === 'commit') return openDiff((S.commitRows || [])[S.commitSel ?? 0], null, { list: (S.commitRows || []).filter((x) => !x.dir) });
   if ($('#left-body').contains(a) && S.leftMode === 'project') {
     const rel = treeState(S.project)?.sel;
     if (rel) return openDiff({ rel, name: base(rel) });
@@ -1839,49 +2895,93 @@ function showDiff() {
   if (t?.kind === 'diff') return;
   status('Show Diff: select a change, a file or a commit');
 }
+// F4 in a diff: the file itself at the caret's line (a diff of a commit: the file as it is now in the project)
 function diffSource() {
   const t = S.tabs.get(S.active);
-  if (!t || t.kind !== 'diff' || !t.source?.path) return;
-  const pos = t.diff.view.b.state.selection.main.head;
-  const line = t.diff.view.b.state.doc.lineAt(pos).number;
-  openFile(t.source.path, { line });
+  if (!t || t.kind !== 'diff') return;
+  const p = curProject();
+  const path = t.source?.path || (p && t.source?.rel ? `${p.root}/${t.source.rel}`.replace(/[\\/]+/g, '/') : null);
+  if (!path) { status('Jump to Source: no file for this diff'); return; }
+  const side = t.diff.view.a.hasFocus ? t.diff.view.a : t.diff.view.b;
+  const line = side.state.doc.lineAt(side.state.selection.main.head).number;
+  openFile(path, { line }).catch(() => status(`Jump to Source: ${t.source.rel} is not in the working copy`));
 }
 
-// splitters
+// splitters: the grab zone is wider than the line (CSS), the size starts from the panel as it is on the screen (a
+// size kept as 34vh / 42vw is not a number of pixels: read as one, the panel jumped), the pointer is captured (an
+// iframe under the mouse - a plugin's panel - does not swallow the drag), the panel stays inside the window
 function drag(el, varName, axis, min, sign = 1) {
-  el.onmousedown = (e) => {
+  const panel = () => $(({ '--left-w': '#left', '--right-w': '#right', '--ebottom-h': '#ebottom' })[varName] || '#bottom');
+  el.onpointerdown = (e) => {
+    if (e.button !== 0) return;
     e.preventDefault();
+    el.setPointerCapture(e.pointerId);
     const start = axis === 'x' ? e.clientX : e.clientY;
-    const cur = parseFloat(getComputedStyle(app).getPropertyValue(varName)) || (axis === 'x' ? $(varName === '--left-w' ? '#left' : '#right').offsetWidth : $('#bottom').offsetHeight);
-    const move = (m) => { const d = ((axis === 'x' ? m.clientX : m.clientY) - start) * sign; app.style.setProperty(varName, `${Math.max(min, cur + d)}px`); };
-    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
+    const p = panel();
+    const cur = axis === 'x' ? p.getBoundingClientRect().width : p.getBoundingClientRect().height;
+    const max = () => (axis === 'x' ? innerWidth - 240 : innerHeight - 160);
+    document.body.classList.add('dragging', axis === 'x' ? 'drag-x' : 'drag-y');
+    el.classList.add('active');
+    const move = (m) => {
+      const d = ((axis === 'x' ? m.clientX : m.clientY) - start) * sign;
+      app.style.setProperty(varName, `${Math.round(Math.min(max(), Math.max(min, cur + d)))}px`);
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
+      document.body.classList.remove('dragging', 'drag-x', 'drag-y'); el.classList.remove('active');
+      dock.save();
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
   };
 }
 // the panel stripes in the status bar: collapse / expand the left, bottom and right panels
 function renderStripes(st) {
   const box = $('#st-areas');
   if (!box) return;
-  const icon = { left: '◧', bottom: '⬓', right: '◨' };
-  const key = { left: 'Ctrl+Alt+Shift+Left', bottom: 'Ctrl+Alt+Shift+Down', right: 'Ctrl+Alt+Shift+Right' };
-  box.innerHTML = ['left', 'bottom', 'right'].map((a) => {
+  const icon = { left: '◧', bottom: '⬓', right: '◨', editor: '⊟' };
+  const key = { left: 'Ctrl+Alt+Shift+Left', bottom: 'Ctrl+Alt+Shift+Down', right: 'Ctrl+Alt+Shift+Right', editor: 'Ctrl+Alt+Shift+Up' };
+  box.innerHTML = ['left', 'bottom', 'right', 'editor'].map((a) => {
     const x = st[a], n = x.views.length;
-    const what = x.empty ? 'empty: open a window there first' : x.collapsed ? 'collapsed: click to expand' : 'click to collapse';
-    return `<span class="stripe ${x.collapsed || x.empty ? '' : 'on'} ${x.empty ? 'empty' : ''}" data-area="${a}" title="${a} panel${n ? ` (${n})` : ''}, ${what} · ${key[a]}">${icon[a]}</span>`;
+    // the editor's bottom panel: always a button of its own; empty, it offers the windows to put there
+    const pick = a === 'editor' && x.empty;
+    const what = pick ? 'empty: click to choose a window to show there' : x.empty ? 'empty: open a window there first'
+      : x.collapsed ? 'collapsed: click to expand' : 'click to collapse';
+    const name = a === 'editor' ? 'editor bottom' : a;
+    return `<span class="stripe ${x.collapsed || x.empty ? '' : 'on'} ${x.empty && !pick ? 'empty' : ''} ${pick ? 'pick' : ''}" data-area="${a}" title="${name} panel${n ? ` (${n})` : ''}, ${what} · ${key[a]}">${icon[a]}</span>`;
   }).join('');
 }
-$('#st-areas').onclick = (e) => { const t = e.target.closest('.stripe'); if (t && !t.classList.contains('empty')) dock.toggleArea(t.dataset.area); };
+$('#st-areas').onclick = (e) => {
+  const t = e.target.closest('.stripe');
+  if (!t || t.classList.contains('empty')) return;
+  if (t.classList.contains('pick')) { chooseViewFor('editor'); return; }
+  dock.toggleArea(t.dataset.area);
+};
+// a window to show in an area (the editor's bottom panel when it is empty)
+function chooseViewFor(area) {
+  picker({
+    title: 'Show in the Editor Bottom Panel', allowEmpty: true,
+    source: (q) => dock.list().filter((v) => v.id !== 'results').filter((v) => !q || `${v.title} ${v.owner}`.toLowerCase().includes(q.toLowerCase())),
+    render: (v, q) => `<span class="nm">${hl(v.title, q)}</span><span class="ex">${esc(v.owner)} · ${esc(v.area)}${v.open ? ' · open' : ''}</span>`,
+    accept: (v) => dock.show(v.id, { area }),
+  });
+}
 renderStripes(dock.areaState());
 // Ctrl+wheel over a text window: its font size (the whole window is Ctrl+= / Ctrl+-)
+// Ctrl+wheel over a plugin's window: that window's font
 window.addEventListener('wheel', (e) => {
-  if (!(e.ctrlKey || e.metaKey) || !e.target.closest?.('.cm-editor')) return;
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const view = e.target.closest?.('.view[data-view]');
+  if (view && !view.classList.contains('results')) { e.preventDefault(); viewFontSize(view.dataset.view, e.deltaY < 0 ? 1 : -1, view); return; }
+  if (!e.target.closest?.('.cm-editor')) return;
   e.preventDefault();
   fontSize('editor', e.deltaY < 0 ? 1 : -1);
 }, { passive: false });
 drag($('#split-left'), '--left-w', 'x', 120);
 drag($('#split-right'), '--right-w', 'x', 200, -1);
 drag($('#split-bottom'), '--bottom-h', 'y', 80, -1);
+drag($('#split-ebottom'), '--ebottom-h', 'y', 80, -1);
 
 // ------------------------------------------------------------------------------------------- start
 async function start() {
@@ -1890,12 +2990,18 @@ async function start() {
   S.snap = snap;
   S.viewer = snap.viewer;
   S.project = snap.active_project;
+  dock.project = S.project;           // before the layout: the panels open are this project's
+  S.bookmarks = snap.settings?.bookmarks || {};
   if (snap.settings?.theme && snap.settings.theme !== document.documentElement.dataset.theme && THEMES.includes(snap.settings.theme)) setTheme(snap.settings.theme);
   if (snap.settings?.appearance) appearance.apply(snap.settings.appearance);
   dock.restore(snap.settings?.layout);
   showService(snap.service || { state: 'off' });
+  if (snap.service?.state === 'connected') checkSecrets();
   if (snap.service?.state === 'connected') host.loadAll().catch(fail);
   $('#st-voice').onclick = () => voiceToggle();
+  $('#st-voice-x').onclick = (e) => { e.stopPropagation(); voiceCancel(); };
+  $('#branch').onclick = () => branchSwitcher();
+  $('#branch').title = 'Branches and worktrees (Ctrl+Shift+`)';
   renderMenubar();
   document.querySelectorAll('#welcome [data-act]').forEach((b) => { b.onclick = () => menuItem(b.dataset.act).run(); });
   if (snap.settings?.zoom && snap.settings.zoom !== 1) { S.zoom = snap.settings.zoom; document.documentElement.style.zoom = String(S.zoom); }

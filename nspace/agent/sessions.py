@@ -151,11 +151,19 @@ class Sessions:
             await self.s.jobs.submit("agent.pipe", {"inbox_id": mid}, owner=source)
         return msg
 
-    async def take(self, session_id: str, via: str, limit: int = 50, kinds: list[str] | None = None) -> list[dict]:
-        """Atomically move pending messages to delivered and return them."""
+    async def take(self, session_id: str, via: str, limit: int = 50, kinds: list[str] | None = None,
+                   app_id: str | None = None) -> list[dict]:
+        """Atomically move pending messages to delivered and return them. `app_id`: also the messages sent to the other
+        transcripts of the same app session (Claude Code goes on in a new transcript after a compaction or a resume,
+        and the IDE may have addressed one of the earlier ones)."""
         def w(c):
-            rows = c.execute("SELECT * FROM inbox WHERE session_id = ? AND status = 'pending' AND channel IN ('auto', ?)"
-                             " ORDER BY id LIMIT ?", (session_id, via, limit)).fetchall()
+            ids = [session_id]
+            if app_id:
+                ids += [r[0] for r in c.execute("SELECT id FROM sessions WHERE json_extract(data, '$.app_id') = ?",
+                                               (app_id,)).fetchall() if r[0] != session_id]
+            marks = ",".join("?" * len(ids))
+            rows = c.execute(f"SELECT * FROM inbox WHERE session_id IN ({marks}) AND status = 'pending'"
+                             " AND channel IN ('auto', ?) ORDER BY id LIMIT ?", (*ids, via, limit)).fetchall()
             rows = [row_dict(r) for r in rows if not kinds or r["kind"] in kinds]
             if rows:
                 c.executemany("UPDATE inbox SET status = 'delivered', delivered_via = ?, delivered_at = ? WHERE id = ? AND status = 'pending'",

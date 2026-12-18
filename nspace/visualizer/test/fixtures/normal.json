@@ -1,0 +1,38 @@
+{
+  "dsl": "execviz/1",
+  "id": "DEMO-2",
+  "kind": "normal",
+  "title": "Запись проходит через leader на две реплики и подтверждается клиенту",
+  "initial": "K — пишет ключ X; L — leader, принимает запись; F — follower, хранит вторую копию.",
+  "invariants": [{"id": "I1", "text": "an acknowledged write is on a majority of replicas"}],
+  "actors": [
+    {"id": "K", "type": "client", "name": "client K"},
+    {"id": "L", "type": "node", "name": "leader L"},
+    {"id": "F", "type": "node", "name": "follower F"}
+  ],
+  "objects": [
+    {"id": "rl", "type": "record", "name": "key X", "at": "L", "state": "v1"},
+    {"id": "rf", "type": "record", "name": "key X", "at": "F", "state": "v1"}
+  ],
+  "steps": [
+    {"text": "Клиент K отправляет leader L запись ключа X.", "ops": [
+      {"op": "send", "from": "K", "to": "L", "id": "w", "label": "write X=v2"},
+      {"op": "create", "id": "e5", "type": "log", "name": "entry 5", "at": "L", "state": "pending"}
+    ]},
+    {"text": "Leader L реплицирует запись на follower F.", "ops": [
+      {"op": "send", "from": "L", "to": "F", "id": "ap", "label": "append 5"},
+      {"op": "create", "id": "f5", "type": "log", "name": "entry 5", "at": "F", "state": "persisted"}
+    ]},
+    {"text": "Follower F подтверждает. Запись есть на двух нодах из двух, и leader её коммитит.", "ops": [
+      {"op": "send", "from": "F", "to": "L", "id": "ack", "label": "ack 5", "kind": "response"},
+      {"op": "set", "id": "e5", "state": "committed"},
+      {"op": "set", "id": "rl", "state": "v2"}
+    ]},
+    {"text": "Итог. Leader отвечает клиенту, follower применяет запись. Обе копии ключа X одинаковые.", "result": true, "ops": [
+      {"op": "send", "from": "L", "to": "K", "id": "ok", "label": "ok", "kind": "response"},
+      {"op": "set", "id": "rf", "state": "v2"},
+      {"op": "set", "id": "f5", "state": "applied"},
+      {"op": "success", "at": ["I1", "e5", "f5"], "text": "the acknowledged write is on both replicas"}
+    ]}
+  ]
+}

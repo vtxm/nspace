@@ -1,0 +1,349 @@
+/* execviz player. Everything is scoped under the root element .execviz (ExecViz.mount adds it), so the player can live
+   inside any page, an iframe or an editor's webview without touching the host's styles. */
+.execviz { --bg: #05080c; --panel: #0a1018; --line: #16324a; --fg: #cfe8f7; --dim: #7d97ab; --ok: #52d9ff; --good: #46e08c; --progress: #ffd83a; --warn: #ffa33a; --bad: #ff4d5e; }
+.execviz, .execviz * { box-sizing: border-box; }
+.execviz { margin: 0; height: 100%; width: 100%; position: relative; overflow: hidden; background: var(--bg); color: var(--fg); font: 13px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+.execviz { display: grid; grid-template-rows: 1fr auto; }   /* nspace: no header row */
+.execviz header, .execviz footer { display: flex; gap: 10px; align-items: center; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.execviz footer { border-top: 1px solid var(--line); border-bottom: 0; }
+.execviz .brand { font-weight: 700; letter-spacing: .5px; color: #9fdcff; }
+.execviz .brand span { color: var(--ok); }
+.execviz select, .execviz .btn { background: #0d1824; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; font: inherit; cursor: pointer; }
+.execviz .ev-scenario { flex: 1; max-width: 760px; }
+.execviz .btn:hover { border-color: var(--ok); }
+.execviz .btn.play { min-width: 46px; color: var(--ok); }
+.execviz .ev-scrub { flex: 1; accent-color: var(--ok); }
+.execviz .ev-counter { min-width: 56px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+.execviz main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
+.execviz .ev-stage { position: relative; overflow: hidden; }
+.execviz .ev-view3d, .execviz .ev-labels, .execviz .ev-view2d, .execviz .ev-viewterm { position: absolute; inset: 0; }
+.execviz .ev-view3d canvas { display: block; }
+.execviz .ev-labels { pointer-events: none; overflow: hidden; }
+.execviz .ev-view2d { overflow: auto; display: none; padding: 10px; }
+.execviz .ev-view2d { overflow: hidden; }
+.execviz .ev-view2d svg { display: block; width: 100%; height: 100%; } /* scales up to fill the stage, keeping proportions */
+.execviz[data-mode="2d"] .ev-view2d { display: block; }
+.execviz[data-mode="2d"] .ev-view3d, .execviz[data-mode="2d"] .ev-labels { display: none; }
+.execviz aside { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 12px 14px; }
+.execviz aside h1 { font-size: 15px; margin: 0 0 8px; color: #e8f6ff; }
+.execviz .tid { color: var(--ok); font-family: ui-monospace, Menlo, monospace; font-size: 12px; display: block; }
+.execviz .ev-initial { color: var(--dim); font-size: 12px; margin: 0 0 10px; border-left: 2px solid var(--line); padding-left: 8px; }
+.execviz .ev-steps { list-style: none; padding: 0; margin: 0; }
+.execviz .ev-steps li { padding: 6px 8px; border-radius: 6px; margin-bottom: 3px; cursor: pointer; color: #a9c3d6; border: 1px solid transparent; }
+.execviz .ev-steps li:hover { background: #0f1c29; }
+.execviz .ev-steps li.cur { background: #0f2436; color: #fff; border-color: #1f5f8a; }
+.execviz .ev-steps li.vio { border-left: 3px solid var(--bad); }
+.execviz .ev-steps li.result { color: #ffd0d5; }
+.execviz .ev-steps li.good { border-left: 3px solid var(--good); }
+.execviz[data-kind="normal"] .ev-steps li.result { color: #c9f7dc; }
+.execviz .ev-steps .n { display: inline-block; min-width: 20px; color: var(--ok); font-weight: 700; }
+.execviz .at { display: inline-block; font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--warn); border: 1px solid #5a3a12; border-radius: 4px; padding: 0 4px; margin-right: 6px; }
+.execviz .legend { margin-top: 12px; display: flex; gap: 12px; font-size: 11px; color: var(--dim); flex-wrap: wrap; }
+.execviz .t-ok { color: var(--ok); } .execviz .t-good { color: var(--good); } .execviz .t-progress { color: var(--progress); } .execviz .t-warn { color: var(--warn); } .execviz .t-bad { color: var(--bad); } .execviz .t-neutral { color: #8fc4e6; }
+.execviz .ev-hud { position: absolute; left: 14px; right: 14px; top: 0; pointer-events: none; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.execviz .ev-caption { text-shadow: 0 1px 2px #000; background: rgba(6, 14, 22, .88); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; max-width: 900px; font-size: 14px; color: #e6f5ff; backdrop-filter: blur(4px); }
+.execviz .ev-caption.result { border-color: var(--bad); box-shadow: 0 0 18px rgba(255, 60, 80, .25); }
+.execviz .ev-caption.result.normal { border-color: var(--good); box-shadow: 0 0 18px rgba(70, 224, 140, .25); }
+.execviz .ev-violations .s { background: rgba(6, 34, 20, .85); color: #c9f7dc; border: 1px solid var(--good); border-radius: 8px; padding: 6px 10px; margin-top: 4px; }
+.execviz .ev-violations .v { background: rgba(40, 6, 12, .85); color: #ffc7cd; border: 1px solid var(--bad); border-radius: 8px; padding: 6px 10px; margin-top: 4px; }
+.execviz .ev-what { background: rgba(4, 10, 16, .88); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px 7px; max-width: 900px; max-height: 30vh; overflow: auto; pointer-events: auto; backdrop-filter: blur(4px); text-shadow: 0 1px 2px #000; }
+.execviz .ev-what .wh { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--dim); margin-bottom: 3px; }
+.execviz .ev-what ul { margin: 0; padding-left: 18px; font-size: 13px; color: #d6ecfa; }
+.execviz .ev-what li { margin: 1px 0; }
+.execviz .ev-what li::marker { color: var(--ok); }
+.execviz .ev-notes .note { background: rgba(6, 14, 22, .7); color: #9fc6df; border: 1px dashed #24506f; border-radius: 8px; padding: 4px 10px; font-size: 12px; }
+.execviz .ev-errors { position: absolute; top: 12px; left: 12px; right: 12px; background: #2a0b10; border: 1px solid var(--bad); color: #ffd6da; border-radius: 8px; padding: 10px 14px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; max-height: 60%; overflow: auto; }
+.execviz.drop .ev-stage { outline: 2px dashed var(--ok); outline-offset: -8px; }
+/* 3D labels */
+.execviz .lbl { position: absolute; left: 0; top: 0; white-space: nowrap; font: 15px/1.2 ui-monospace, Menlo, monospace; color: #cfeeff; text-align: center; text-shadow: 1px 0 0 #000, -1px 0 0 #000, 0 1px 0 #000, 0 -1px 0 #000, 1px 1px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 0 0 4px #000, 0 1px 8px rgba(0, 0, 0, .95); will-change: transform; }
+.execviz .lbl b { display: block; font-weight: 600; color: #e9f8ff; }
+.execviz .lbl i { display: none; }
+.execviz .lbl .st { display: block; font-size: .9em; }
+.execviz .lbl.obj .at { display: none; }
+.execviz .lbl.hot .at { display: block; }
+.execviz .lbl .at { display: block; font-size: .8em; color: var(--dim); border: 0; margin: 0; padding: 0; }
+.execviz .lbl.actor b { font-size: 1.1em; color: #9fe6ff; }
+.execviz .lbl.sub b { color: #b9dcf2; }
+.execviz .lbl.hot b { color: #fff; }
+.execviz .lbl.vio b { color: #ffb3bc; }
+.execviz .lbl.good b { color: #b6f5d0; }
+.execviz .lbl.lnk { color: #8fd2f7; }
+.execviz .lbl.lnk.warn { color: var(--warn); }
+.execviz .lbl.msg { color: #dff8ff; background: rgba(4, 18, 28, .82); border: 1px solid #1d6d99; border-radius: 5px; padding: .1em .4em; }
+.execviz .lbl.msg.dropped { border-color: var(--bad); color: #ffc0c6; }
+.execviz .lbl.msg.inflight { border-color: var(--warn); color: #ffe0b8; }
+/* the happens-before graph in the 3D scene: event names on the threads, step numbers up the time axis */
+.execviz .lbl.hbev { color: #dff3ff; font-size: 11px; }
+.execviz .lbl.hbstep { color: #5b7890; }
+.execviz .lbl.hbstep.cur { color: #7fe0ff; font-weight: 700; }
+.execviz footer { gap: 12px; padding: 10px 14px; }
+.execviz footer .btn { font-size: 20px; line-height: 1; min-width: 60px; height: 46px; padding: 0 14px; border-radius: 8px; }
+.execviz footer .btn.play { min-width: 76px; font-size: 22px; }
+.execviz footer .ev-counter { font-size: 15px; min-width: 92px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.execviz footer label, .execviz footer select { font-size: 15px; }
+.execviz footer select { height: 40px; }
+.execviz .ev-scrub { height: 28px; }
+.execviz .ev-scrub:focus-visible { outline: 1px solid var(--line); }
+.execviz footer .btn.toggle { font-size: 15px; letter-spacing: .4px; color: var(--dim); }
+.execviz footer .btn.toggle.none { opacity: .45; }
+.execviz footer .btn.toggle.on { color: #04121c; background: var(--ok); border-color: var(--ok); }
+/* the layout follows the player's own size (a ResizeObserver sets data-size), not the window's: see the end of the file */
+.execviz .ev-steps li.intro { color: #9fd4ea; font-size: .95em; }
+.execviz .ev-steps li.intro .n { color: #7fe0ff; min-width: 28px; }
+
+/* happens-before panel: the upper part of the stage (a third by default, the splitter under it resizes it);
+   the scene takes the rest below it */
+.execviz .ev-stage { --hbh: 33.3%; }
+.execviz .ev-hbview { position: absolute; left: 0; right: 0; top: 0; height: var(--hbh); display: none; background: rgba(8, 12, 17, .96); border-bottom: 1px solid var(--line); overflow: auto; z-index: 2; }
+.execviz .ev-hbview svg { display: block; height: 100%; width: auto; max-width: none; } /* natural proportions: readable text, scroll sideways */
+.execviz[data-hb="1"] .ev-hbview { display: block; }
+.execviz[data-hb="1"] .ev-view3d, .execviz[data-hb="1"] .ev-labels, .execviz[data-hb="1"] .ev-view2d, .execviz[data-hb="1"] .ev-viewterm { top: var(--hbh); }
+.execviz .ev-hbsplit { position: absolute; left: 0; right: 0; top: var(--hbh); height: 8px; margin-top: -4px; cursor: ns-resize; z-index: 3; display: none; }
+.execviz .ev-hbsplit::after { content: ''; position: absolute; left: 50%; top: 2px; width: 46px; height: 4px; margin-left: -23px; border-radius: 2px; background: #2a4f6d; }
+.execviz .ev-hbsplit:hover::after, .execviz.hbdrag .ev-hbsplit::after { background: var(--ok); }
+.execviz[data-hb="1"] .ev-hbsplit { display: block; }
+.execviz.hbdrag { cursor: ns-resize; user-select: none; }
+/* back to the default view: bottom-right corner of the stage, only while the view was moved by hand */
+/* on the scene field, bottom right; above the happens-before panel when it is at the bottom (a change) */
+.execviz .ev-scenectl { position: absolute; right: 12px; bottom: 12px; z-index: 3; display: flex; gap: 8px; align-items: center; }
+.execviz[data-kind="diff"][data-hb="1"] .ev-scenectl { bottom: calc(var(--hbh) + 12px); }
+.execviz .ev-resetview { width: 38px; height: 38px; padding: 0; font-size: 22px; line-height: 1; color: var(--ok); background: rgba(10, 20, 30, .85); opacity: 0; pointer-events: none; transition: opacity .2s; }
+.execviz.moved .ev-resetview { opacity: .9; pointer-events: auto; }
+.execviz .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: rgba(10, 20, 30, .85); }
+.execviz .seg[hidden] { display: none; }
+.execviz .seg button { border: 0; background: transparent; color: var(--dim); font: 12px ui-monospace, Menlo, Consolas, monospace; padding: 8px 12px; cursor: pointer; }
+.execviz .seg button + button { border-left: 1px solid var(--line); }
+.execviz .seg button:hover { color: var(--fg, #dfe6ee); }
+.execviz .ev-resetview:hover { opacity: 1; }
+.execviz .ev-steps li.result { }
+.execviz[data-kind="proof"] .ev-steps li.result { color: #c9f7dc; }
+.execviz .ev-hbview .hbl { position: sticky; left: 0; float: left; width: 0; height: 100%; z-index: 1; }
+.execviz .ev-hbview .hbl span { position: absolute; left: 0; white-space: nowrap; font: 12px ui-monospace, Menlo, Consolas, monospace; color: #cfe6f7; background: rgba(8, 12, 17, .92); padding: 1px 8px 1px 10px; border-radius: 0 4px 4px 0; }
+
+/* a change: purple is what only the run after the change does, grey what only the run before did */
+.execviz { --added: #b46cff; --added2: #2fd6a0; --removed: #7a8794; --base: #5fb4ff; }
+.execviz .ev-steps .code-ref { display: block; font: 10px ui-monospace, Menlo, monospace; color: #9b7fc4; margin-top: 2px; }
+/* change marks on 3D labels */
+.execviz .lbl .df { display: inline-block; font-weight: 700; margin-right: 4px; }
+.execviz .lbl .df-added { color: var(--added, #b46cff); }
+.execviz .lbl .df-removed { color: var(--removed, #7a8794); }
+/* a change, the other run's part: the name in its colour, so dimmed added (purple) and removed (grey) differ */
+.execviz .lbl.ghost b { color: #c9a2ff; }
+.execviz .lbl.ghost.g-removed b { color: #9aa6b2; text-decoration: line-through; }
+.execviz .lbl.ghost i, .execviz .lbl.ghost .st, .execviz .lbl.ghost .at { opacity: .55; }
+.execviz .lbl .chg { display: block; font-size: .85em; color: var(--added, #b46cff); }
+/* a run's own link keeps the colour of its kind; the mark is an underline */
+.execviz .lbl.lnk.df-added { border-bottom: 2px solid var(--added, #b46cff); }
+.execviz .lbl.lnk.df-removed { border-bottom: 2px solid var(--removed, #7a8794); text-decoration: line-through; }
+.execviz .ev-what .wh.chg { color: var(--added, #b46cff); margin-top: 6px; }
+.execviz .ev-what ul.chg s { color: var(--removed, #7a8794); }
+.execviz[data-mode="2d"] .ev-hb3dbtn { display: none; }
+/* a change: steps that differ between the versions (≠) or exist only in this one (+ after, − now) */
+.execviz .ev-steps li .vk { display: inline-block; min-width: 14px; font-weight: 700; margin-right: 4px; color: #6fb7ff; }
+.execviz .ev-steps li.t-added.v-only { border-left: 3px solid var(--added); }
+.execviz .ev-steps li.t-added2.v-only { border-left: 3px solid var(--added2); }
+.execviz .ev-steps li.t-added2.v-only .vk { color: var(--added2); }
+.execviz .ev-steps li.t-added.v-only .vk { color: var(--added); }
+.execviz .ev-steps li.t-base.v-only { border-left: 3px solid var(--removed); color: #b6c0c9; }
+.execviz .ev-steps li.t-base.v-only .vk { color: #aab4bd; }
+.execviz .ev-steps li.v-changed { border-left: 3px solid #3d7fd6; }
+/* a change: a step the version in view does not have, in its place */
+.execviz .ev-steps li.missing { opacity: .55; border-left: 3px dotted #4a5360; padding-top: 3px; padding-bottom: 3px; }
+.execviz .ev-steps li.missing s { color: #8d98a3; text-decoration-color: rgba(141, 152, 163, .7); }
+.execviz .ev-steps li.missing .miss { display: block; font: 10px ui-monospace, Menlo, Consolas, monospace; color: #9aa6b2; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; }
+.execviz .ev-steps li.missing:hover { opacity: .85; }
+.execviz .ev-notice { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 4; background: rgba(12, 20, 30, .94); border: 1px solid var(--line); color: #dfe6ee; border-radius: 8px; padding: 8px 14px; font: 12px ui-sans-serif, system-ui, sans-serif; pointer-events: none; max-width: 70%; }
+.execviz .ev-notice[hidden] { display: none; }
+.execviz[data-kind="diff"][data-hb="1"] .ev-notice { bottom: calc(var(--hbh) + 64px); }
+.execviz .ev-steps li.v-changed.vio, .execviz .ev-steps li.v-only.vio { box-shadow: inset -3px 0 0 var(--bad); }
+.execviz .ev-steps li.v-changed.good, .execviz .ev-steps li.v-only.good { box-shadow: inset -3px 0 0 var(--good); }
+.execviz .ev-steps .code-ref a { color: #8fb4dd; cursor: pointer; }
+.execviz .ev-steps .code-ref a:hover { color: #fff; text-decoration: underline; }
+
+/* ---- the code panel of a change: side by side, IDE dark theme */
+.execviz .ev-stage { --dvh: 42%; }
+.execviz .ev-diffview { position: absolute; left: 0; right: 0; top: 0; height: var(--dvh); display: flex; flex-direction: column; background: #1e1f22; border-bottom: 1px solid #2b2d30; z-index: 2; font: var(--dvfs, 14px)/var(--dvrow, 20px) "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; color: #bcbec4; }
+.execviz .ev-diffview[hidden] { display: none; }
+.execviz .ev-dvsplit { position: absolute; left: 0; right: 0; top: var(--dvh); height: 8px; margin-top: -4px; cursor: ns-resize; z-index: 3; display: none; }
+.execviz .ev-dvsplit::after { content: ''; position: absolute; left: 50%; top: 2px; width: 46px; height: 4px; margin-left: -23px; border-radius: 2px; background: #3d4148; }
+.execviz .ev-dvsplit:hover::after { background: var(--ok); }
+.execviz:not([data-code="1"]) .ev-diffview { display: none; }
+.execviz[data-code="1"] .ev-dvsplit { display: block; }
+.execviz[data-code="1"] .ev-view3d, .execviz[data-code="1"] .ev-labels, .execviz[data-code="1"] .ev-view2d, .execviz[data-code="1"] .ev-viewterm { top: var(--dvh); }
+.execviz[data-kind="diff"][data-hb="1"] .ev-view3d, .execviz[data-kind="diff"][data-hb="1"] .ev-labels, .execviz[data-kind="diff"][data-hb="1"] .ev-view2d, .execviz[data-kind="diff"][data-hb="1"] .ev-viewterm { top: 0; bottom: var(--hbh); }
+.execviz[data-code="1"][data-hb="1"] .ev-view3d, .execviz[data-code="1"][data-hb="1"] .ev-labels, .execviz[data-code="1"][data-hb="1"] .ev-view2d, .execviz[data-code="1"][data-hb="1"] .ev-viewterm { top: var(--dvh); bottom: var(--hbh); }
+.execviz[data-kind="diff"] .ev-hbview { top: auto; bottom: 0; border-bottom: 0; border-top: 1px solid var(--line); }
+.execviz[data-kind="diff"] .ev-hbsplit { top: auto; bottom: var(--hbh); margin-top: 0; margin-bottom: -4px; }
+/* the caption: at the top left of the scene, flush; below the HB panel (on top in a scenario that is not a diff) and
+   below the code panel */
+.execviz[data-hb="1"]:not([data-kind="diff"]) .ev-hud { top: var(--hbh); }
+.execviz[data-code="1"] .ev-hud { top: var(--dvh); }
+.execviz .dv-head { display: flex; align-items: center; gap: 4px; padding: 3px 6px; background: #2b2d30; border-bottom: 1px solid #1e1f22; min-height: 28px; }
+.execviz .dv-nav { background: #393b40; color: #dfe1e5; border: 0; border-radius: 4px; width: 24px; height: 22px; cursor: pointer; font-size: 10px; }
+.execviz .dv-font { width: 30px; font: 600 11px ui-sans-serif, system-ui, sans-serif; }
+.execviz .dv-nav:hover { background: #4e5157; }
+.execviz .dv-tabs { display: flex; gap: 2px; overflow-x: auto; flex: 1; scrollbar-width: thin; }
+.execviz .dv-tab { background: transparent; color: #9da0a8; border: 0; border-bottom: 2px solid transparent; padding: 3px 8px; cursor: pointer; white-space: nowrap; font: 12px ui-sans-serif, system-ui, sans-serif; }
+.execviz .dv-tab:hover { color: #dfe1e5; background: #33353a; }
+.execviz .dv-tab.on { color: #fff; border-bottom-color: #3574f0; background: #1e1f22; }
+.execviz .dv-tab small { margin-left: 6px; font-size: 10px; }
+.execviz .dv-tab .p { color: #6aab73; font-weight: 400; } .execviz .dv-tab .m { color: #8c8f96; font-weight: 400; }
+.execviz .dv-title { color: #8c8f96; font: 11px ui-sans-serif, system-ui, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 30%; }
+.execviz .dv-cols { display: grid; grid-template-columns: 1fr 10px 1fr; font: 11px ui-sans-serif, system-ui, sans-serif; color: #8c8f96; background: #26282b; }
+.execviz .dv-cols span { padding: 2px 8px; } .execviz .dv-cols span:last-child { grid-column: 3; }
+.execviz .dv-body { flex: 1; display: grid; grid-template-columns: 1fr 10px 1fr; min-height: 0; position: relative; }
+.execviz .dv-gut { background: #2b2d30; }
+.execviz .dv-side { position: relative; overflow: auto; min-width: 0; scrollbar-width: thin; scrollbar-color: #4e5157 #1e1f22; }
+.execviz .dv-side .r { height: var(--dvrow, 20px); white-space: pre; display: flex; min-width: max-content; }
+.execviz .dv-side .r i { position: sticky; left: 0; flex: 0 0 4.2em; text-align: right; padding-right: 10px; color: #4b5059; font-style: normal; background: #1e1f22; z-index: 1; }
+.execviz .dv-side .r code { font: inherit; padding-right: 16px; }
+.execviz .dv-side .r.k-add { background: #294436; } .execviz .dv-side .r.k-add i { background: #294436; color: #6c8f78; }
+.execviz .dv-side .r.k-mod { background: #263452; } .execviz .dv-side .r.k-mod i { background: #263452; color: #6d82a8; }
+.execviz .dv-side .r.k-del { background: #393b40; } .execviz .dv-side .r.k-del i { background: #393b40; color: #7c8088; }
+.execviz .dv-side .r.fill.k-add, .execviz .dv-side .r.fill.k-del, .execviz .dv-side .r.fill.k-mod { background: repeating-linear-gradient(135deg, transparent 0 6px, rgba(255,255,255,.035) 6px 7px); }
+.execviz .dv-side .r.fill i { background: #1e1f22; }
+.execviz .dv-side.l .r.k-add.fill { background: rgba(41, 68, 54, .35); } .execviz .dv-side.r .r.k-del.fill { background: rgba(57, 59, 64, .45); }
+.execviz .dv-side .wd { background: #3a5a9b; border-radius: 2px; }
+.execviz .dv-side.l .r.k-mod .wd { background: #44567e; }
+/* the lines of the step in play */
+.execviz .dv-side .r.hit:not(.fill) { box-shadow: inset 3px 0 0 #f2c55c; background-image: linear-gradient(rgba(242, 197, 92, .25), rgba(242, 197, 92, .25)); }
+.execviz .dv-side .r.hit:not(.fill) i { color: #1e1f22; background: #f2c55c; }
+.execviz .dv-side .r.hit-o:not(.fill) { box-shadow: inset 2px 0 0 rgba(242, 197, 92, .4); background-image: linear-gradient(rgba(242, 197, 92, .06), rgba(242, 197, 92, .06)); }
+.execviz .dv-side .r.hit-o i { color: #8f7a48; }
+/* a step's transition: the call that leads to the next step blinks, then the next file's tab */
+.execviz .dv-blink { position: absolute; height: var(--dvrow, 20px); border-radius: 3px; pointer-events: none; z-index: 1; background: rgba(255, 214, 102, .55); box-shadow: 0 0 0 1px #ffd666, 0 0 10px 2px rgba(255, 214, 102, .7); animation: execviz-dvblink .35s ease-in-out; }
+@keyframes execviz-dvblink { 0% { opacity: 0; } 25% { opacity: 1; } 50% { opacity: .35; } 75% { opacity: 1; } 100% { opacity: .8; } }
+.execviz .dv-tab.next { color: #1e1f22; background: #ffd666; border-bottom-color: #ffd666; transition: background .1s; }
+.execviz .dv-side .r.flash { animation: execviz-dvflash .9s ease-out; }
+@keyframes execviz-dvflash { from { outline: 1px solid #3574f0; outline-offset: -1px; } to { outline: 1px solid transparent; } }
+.execviz .ev-diffview[data-run="now"] .dv-side.r, .execviz .ev-diffview[data-run="after"] .dv-side.l { opacity: .72; }
+.execviz .ev-diffview[data-run="now"] .dv-cols span:first-child, .execviz .ev-diffview[data-run="after"] .dv-cols span:last-child { color: #dfe1e5; font-weight: 600; }
+.execviz .dv-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #8c8f96; font: 13px ui-sans-serif, system-ui, sans-serif; background: #1e1f22; padding: 20px; text-align: center; }
+.execviz .dv-msg[hidden] { display: none; }
+/* syntax (IDE dark) */
+.execviz .dv-side .kw { color: #cf8e6d; } .execviz .dv-side .st { color: #6aab73; } .execviz .dv-side .cm { color: #7a7e85; font-style: italic; }
+.execviz .dv-side .nu { color: #2aacb8; } .execviz .dv-side .an { color: #b3ae60; } .execviz .dv-side .ty { color: #c8c8c8; } .execviz .dv-side .fn { color: #56a8f5; }
+/* a step's transition to another file: a frame shrinks onto the next tab to draw the eye to it */
+.execviz .dv-ring { position: absolute; z-index: 6; pointer-events: none; box-sizing: border-box; border: 2px solid #ffd666; border-radius: 4px; transform-origin: 0 0; box-shadow: 0 0 12px 2px rgba(255, 214, 102, .55); }
+
+/* ---- the player in any container: data-size is set from the root's own size (ResizeObserver), never the window's */
+.execviz[data-size~="narrow"] main { grid-template-columns: 1fr; grid-template-rows: 1fr minmax(120px, 30%); }
+.execviz[data-size~="narrow"] aside { border-left: 0; border-top: 1px solid var(--line); }
+.execviz[data-size~="small"] header { padding: 4px 6px; gap: 6px; }
+.execviz[data-size~="small"] header .brand, .execviz[data-size~="small"] header .file { display: none; }
+.execviz[data-size~="small"] footer { gap: 4px; padding: 4px 6px; }
+.execviz[data-size~="small"] footer .btn { font-size: 14px; min-width: 32px; height: 30px; padding: 0 6px; }
+.execviz[data-size~="small"] footer .btn.play { min-width: 40px; font-size: 15px; }
+.execviz[data-size~="small"] footer .btn.toggle { font-size: 11px; }
+.execviz[data-size~="small"] footer .ev-counter { font-size: 12px; min-width: 44px; }
+.execviz[data-size~="small"] footer label, .execviz[data-size~="small"] footer select { font-size: 12px; }
+.execviz[data-size~="small"] footer select { height: 28px; }
+.execviz[data-size~="small"] footer .ev-first, .execviz[data-size~="small"] footer .ev-stepmode, .execviz[data-size~="small"] footer .speedl > span { display: none; }
+.execviz[data-size~="small"] .ev-caption { font-size: 12px; padding: 5px 8px; }
+.execviz[data-size~="small"] .ev-what { display: none; }
+.execviz[data-size~="small"] .ev-hud { left: 6px; right: 6px; }
+.execviz[data-size~="tiny"] footer .btn.toggle { display: none; }
+.execviz[data-size~="tiny"] .ev-scrub { min-width: 40px; }
+/* panels switched off by the host (options or the API) */
+.execviz[data-steps="0"] main { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+.execviz[data-steps="0"] aside { display: none; }
+.execviz[data-header="0"] header { display: none; }
+.execviz[data-controls="0"] footer { display: none; }
+.execviz[data-controls="0"] { grid-template-rows: 1fr 0; }
+.execviz[data-codepanel="external"] .ev-diffview, .execviz[data-codepanel="external"] .ev-dvsplit, .execviz[data-codepanel="external"] .ev-codebtn { display: none !important; }
+.execviz[data-codepanel="external"] .ev-view3d, .execviz[data-codepanel="external"] .ev-labels, .execviz[data-codepanel="external"] .ev-view2d, .execviz[data-codepanel="external"] .ev-viewterm { top: 0; }
+.execviz[data-codepanel="external"] .ev-hud { top: 0; }
+.execviz:focus { outline: none; }
+.execviz:focus-visible { outline: 1px solid var(--line); outline-offset: -1px; }
+/* a light theme for the panels around the scene (the scene and the code stay dark) */
+.execviz[data-theme="light"] { --bg: #f4f7fa; --panel: #ffffff; --line: #c9d6e2; --fg: #1d2b38; --dim: #5d7183; --ok: #0a7fb5; --good: #138a4c; --progress: #a07a00; --warn: #b4610b; --bad: #c62837; }
+.execviz[data-theme="light"] .brand { color: #2b5a7a; }
+.execviz[data-theme="light"] select, .execviz[data-theme="light"] .btn { background: #eef3f7; }
+.execviz[data-theme="light"] aside h1 { color: #10202e; }
+.execviz[data-theme="light"] .ev-steps li { color: #2f4558; }
+.execviz[data-theme="light"] .ev-steps li:hover { background: #eaf1f7; }
+.execviz[data-theme="light"] .ev-steps li.cur { background: #dcebf7; color: #0b1a26; border-color: #8cbbe0; }
+.execviz[data-theme="light"] .ev-steps li.intro { color: #2f6680; }
+.execviz[data-theme="light"] footer .btn.toggle.on { color: #fff; }
+.execviz[data-theme="light"] .ev-stage { background: #05080c; }
+/* small: the scene gets the room; the step list is off (the caption tells the step), unless the host keeps it on */
+.execviz[data-size~="small"]:not([data-steps="1"]) main { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+.execviz[data-size~="small"]:not([data-steps="1"]) aside { display: none; }
+.execviz .ev-scrub { min-width: 60px; width: 0; }
+.execviz[data-size~="small"] footer .btn.toggle { padding: 0 6px; min-width: 0; }
+.execviz[data-size~="small"] .ev-hb3dbtn { display: none; }
+.execviz[data-size~="small"] .dv-cols, .execviz[data-size~="small"] .dv-title { display: none; }
+/* never wider than the container: long code lines or a long title must not widen the grid */
+.execviz { grid-template-columns: minmax(0, 1fr); }
+.execviz main { grid-template-columns: minmax(0, 1fr) 380px; }
+.execviz[data-size~="narrow"] main, .execviz[data-steps="0"] main { grid-template-columns: minmax(0, 1fr); }
+.execviz[data-size~="small"]:not([data-steps="1"]) main { grid-template-columns: minmax(0, 1fr); }
+.execviz header > *, .execviz footer > * { min-width: 0; }
+.execviz .ev-scenario { min-width: 0; text-overflow: ellipsis; }
+/* fixed rows: a hidden header or footer (display: none) must not move the others up */
+.execviz > main { grid-row: 1; } .execviz > footer { grid-row: 2; }   /* nspace: no header */
+.execviz[data-size~="narrow"] footer { gap: 8px; padding: 6px 10px; }
+.execviz[data-size~="narrow"] footer .btn { font-size: 16px; min-width: 44px; height: 36px; padding: 0 10px; }
+.execviz[data-size~="narrow"] footer .btn.play { min-width: 54px; font-size: 18px; }
+.execviz[data-size~="narrow"] footer .btn.toggle { font-size: 13px; }
+.execviz[data-size~="narrow"] footer select { height: 32px; }
+.execviz[data-size~="narrow"] footer .speedl > span { display: none; }
+
+/* ---- alternatives: the runs (baseline + up to two alternatives), their colours, the narration mode ---- */
+.execviz .lbl .df-added2 { color: var(--added2); }
+.execviz .lbl.lnk.df-added2 { border-bottom: 2px solid var(--added2); }
+.execviz .lbl.ghost.g-added2 b { color: #8ff0cf; }
+.execviz .ev-runs { position: absolute; right: 12px; top: 10px; z-index: 3; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.execviz .ev-runs[hidden] { display: none; }
+.execviz[data-code="1"] .ev-runs { top: calc(var(--dvh) + 10px); }
+.execviz .ev-runchips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.execviz .chip { --c: var(--base); display: inline-flex; align-items: center; gap: 6px; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); background: rgba(8, 14, 22, .82); color: color-mix(in srgb, var(--c) 70%, #c8d2dc); border-radius: 999px; padding: 5px 11px; font: 12px ui-sans-serif, system-ui, sans-serif; cursor: pointer; opacity: .72; transition: opacity .2s, background .2s, box-shadow .2s; }
+.execviz .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); opacity: .6; }
+.execviz .chip:hover { opacity: 1; }
+.execviz .chip.on { opacity: 1; color: #fff; background: color-mix(in srgb, var(--c) 34%, #0a1018); border-color: var(--c); box-shadow: 0 0 14px color-mix(in srgb, var(--c) 55%, transparent); font-weight: 600; }
+.execviz .chip.on i { opacity: 1; box-shadow: 0 0 6px var(--c); }
+.execviz .chip.only { outline: 1px dashed color-mix(in srgb, var(--c) 70%, transparent); outline-offset: 2px; }
+.execviz .chip.t-added { --c: var(--added); }
+.execviz .chip.t-added2 { --c: var(--added2); }
+.execviz .ev-narr button { padding: 4px 10px; font-size: 11px; }
+.execviz .ev-narr button.on { background: #23364a; color: #e6f2ff; font-weight: 600; box-shadow: inset 0 -2px 0 var(--base); }
+/* the step list: a chip per run on a step that differs; the lit one is on screen */
+.execviz .ev-steps li .alts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.execviz .ev-steps li .alts .chip { padding: 2px 8px; font-size: 10.5px; opacity: .6; }
+.execviz .ev-steps li .alts .chip.on { opacity: 1; box-shadow: none; }
+.execviz .ev-steps li .alts .chip.same { border-style: dashed; }
+/* the caption: whose run this step belongs to; a phrase of the narration in italics */
+.execviz .ev-caption .run { --c: var(--base); display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 999px; font-size: .82em; font-weight: 600; color: #fff; background: color-mix(in srgb, var(--c) 40%, #0a1018); border: 1px solid var(--c); }
+.execviz .ev-caption .run.t-added { --c: var(--added); }
+.execviz .ev-caption .run.t-added2 { --c: var(--added2); }
+.execviz .ev-caption.say { font-style: italic; border-color: color-mix(in srgb, var(--base) 50%, transparent); }
+.execviz[data-run="added"] .ev-caption { border-color: color-mix(in srgb, var(--added) 55%, transparent); }
+.execviz[data-run="added2"] .ev-caption { border-color: color-mix(in srgb, var(--added2) 55%, transparent); }
+.execviz[data-size~="small"] .ev-narr { display: none; }
+.execviz[data-size~="small"] .ev-runs .chip { padding: 3px 8px; font-size: 11px; }
+/* with alternatives the caption ends left of the chips of the runs (top right) */
+.execviz[data-alt="1"] .ev-hud { right: var(--runsw, 190px); }
+
+/* the terminal view: the 3D scene drawn with Unicode characters (src/renderterm.js) */
+.execviz .ev-viewterm { display: none; overflow: hidden; background: #05080c; }
+.execviz[data-mode="term"] .ev-viewterm { display: block; }
+.execviz[data-mode="term"] .ev-view3d, .execviz[data-mode="term"] .ev-labels, .execviz[data-mode="term"] .ev-hb3dbtn { display: none; }
+.execviz .ev-viewterm canvas { display: block; cursor: grab; touch-action: none; }
+.execviz .ev-viewterm canvas:active { cursor: grabbing; }
+.execviz .ev-termbar { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 6px; align-items: center; font: 11px ui-monospace, Consolas, monospace; color: #8aa4b8; opacity: .6; transition: opacity .2s; }
+.execviz .ev-termbar:hover { opacity: 1; }
+.execviz .ev-termbar select { background: rgba(8, 14, 20, .88); color: inherit; border: 1px solid rgba(95, 182, 224, .35); border-radius: 4px; font: inherit; padding: 2px 4px; }
+.execviz .ev-terminfo { background: rgba(8, 14, 20, .75); padding: 2px 6px; border-radius: 4px; }
+.execviz header .btn.ev-term.on { color: #04121c; background: var(--ok); border-color: var(--ok); }
+
+/* nspace: 2D/3D and SVG are text buttons like Voice, HB, Step: the same type size */
+.execviz footer .btn.ev-mode, .execviz footer .btn.ev-svg { font-size: 15px; letter-spacing: .4px; }
+.execviz[data-size~="small"] footer .btn.ev-mode, .execviz[data-size~="small"] footer .btn.ev-svg { font-size: 11px; }
+/* nspace: scrollbars in the player's own colours (the step list on the right, any panel that scrolls) */
+.execviz { --scroll: #2a5878; }
+.execviz, .execviz * { scrollbar-width: thin; scrollbar-color: var(--scroll) var(--bg); }
+.execviz ::-webkit-scrollbar { width: 8px; height: 8px; background: var(--bg); }
+.execviz ::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 4px; border: 2px solid var(--bg); }
+.execviz ::-webkit-scrollbar-thumb:hover { background: var(--dim); }
+.execviz ::-webkit-scrollbar-corner { background: var(--bg); }
+.execviz aside { scrollbar-color: var(--scroll) var(--panel); }

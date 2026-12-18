@@ -1,0 +1,42 @@
+{
+ "dsl": "execviz/1",
+ "id": "NOTHREADS-1",
+ "kind": "bug",
+ "title": "Два узла кластера пишут в общий store, а timer снимает lock раньше времени",
+ "initial": "C — кластер; n1 — первый узел; n2 — второй узел; db — общий store.",
+ "actors": [
+  {"id": "C", "type": "node", "name": "cluster C"},
+  {"id": "n1", "type": "node", "name": "node 1", "in": "C"},
+  {"id": "n2", "type": "node", "name": "node 2", "in": "C"},
+  {"id": "api1", "type": "service", "name": "api 1", "in": "n1"},
+  {"id": "wal1", "type": "service", "name": "wal 1", "in": "n1"},
+  {"id": "cmp1", "type": "component", "name": "cache 1", "in": "n1"},
+  {"id": "cl1", "type": "client", "name": "client 1", "in": "n1"},
+  {"id": "tm1", "type": "timer", "name": "lease timer 1", "in": "n1"},
+  {"id": "api2", "type": "service", "name": "api 2", "in": "n2"},
+  {"id": "wal2", "type": "service", "name": "wal 2", "in": "n2"},
+  {"id": "cmp2", "type": "component", "name": "cache 2", "in": "n2"},
+  {"id": "cl2", "type": "client", "name": "client 2", "in": "n2"},
+  {"id": "tm2", "type": "timer", "name": "lease timer 2", "in": "n2"}
+ ],
+ "objects": [
+  {"id": "lk1", "type": "lock", "name": "row lock 1", "at": "api1", "state": "free"},
+  {"id": "q1", "type": "counter", "name": "queue 1", "at": "api1", "state": "0"},
+  {"id": "log1", "type": "log", "name": "log 1", "at": "wal1"},
+  {"id": "seg1", "type": "record", "name": "segment 1a", "at": "log1"},
+  {"id": "seg2", "type": "record", "name": "segment 1b", "at": "log1"},
+  {"id": "st1", "type": "state", "name": "lease 1", "at": "tm1", "state": "valid"},
+  {"id": "lk2", "type": "lock", "name": "row lock 2", "at": "api2", "state": "free"},
+  {"id": "log2", "type": "log", "name": "log 2", "at": "wal2"},
+  {"id": "st2", "type": "state", "name": "lease 2", "at": "tm2", "state": "valid"},
+  {"id": "db", "type": "storage", "name": "shared store", "at": "C"}
+ ],
+ "steps": [
+  {"text": "Client 1 вызывает api 1.", "ops": [{"op": "send", "from": "cl1", "to": "api1", "label": "put"}]},
+  {"text": "Api 1 берёт row lock 1.", "ops": [{"op": "acquire", "by": "api1", "lock": "lk1", "mode": "X"}]},
+  {"text": "Wal 1 пишет segment 1b.", "ops": [{"op": "set", "by": "wal1", "id": "seg2", "state": "written"}]},
+  {"text": "Lease timer 1 истекает.", "ops": [{"op": "set", "by": "tm1", "id": "st1", "state": "expired"}]},
+  {"text": "Api 1 и api 2 пишут в общий store.", "ops": [{"op": "send", "from": "api1", "to": "db", "label": "w"}, {"op": "send", "from": "api2", "to": "db", "label": "w"}]},
+  {"text": "Обе записи прошли: lost update.", "result": true, "ops": [{"op": "violation", "text": "lost update", "at": ["db"]}]}
+ ]
+}

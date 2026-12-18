@@ -1,21 +1,38 @@
 // The exec-visualizer player as an IDE view (a system plugin on the same API as any other plugin).
 // The player runs in an iframe served by the IDE at /viz/; it talks to the window with postMessage:
-// execviz.ready, execviz.code {focus: {file, line}, refs} -> the code of a step is shown in the editor.
+// execviz.ready, execviz.code {phase, focus, refs, highlights} -> the code of a step is shown in an editor diff tab.
 
 export function activate(ide) {
-  let frame = null, ready = false, pending = null, handle = null;
+  let frame = null, ready = false, pending = [], handle = null, chain = Promise.resolve();
 
-  const send = (m) => { pending = m; if (ready && frame) frame.contentWindow.postMessage(m, '*'); };
+  // what the player is to show: kept until it is ready (a load starts the list again), sent again when it reloads
+  const send = (m) => { pending = m.type === 'execviz.load' ? [m] : [...pending, m]; if (ready && frame) frame.contentWindow.postMessage(m, '*'); };
 
   ide.views.register('visualizer.player', {
-    title: 'Visualization', area: 'right', description: 'exec-visualizer scenario player',
+    title: 'Visualization', area: 'editor', description: 'exec-visualizer scenario player',
     create(el, view) {
       el.innerHTML = '<iframe title="Visualization"></iframe>';
       frame = el.querySelector('iframe');
       ready = false;
-      frame.src = '/viz/index.html?messages=1&keyboard=focus&hash=0&code-panel=external';
+      // the IDE's keys (Ctrl / Alt combinations: voice, Find Action...) while the focus is in the player: the player
+      // uses bare keys only, so these go on to the window (the iframe is of the same origin)
+      frame.addEventListener('load', () => {
+        try {
+          frame.contentWindow.addEventListener('keydown', (e) => {
+            if (!(e.ctrlKey || e.altKey || e.metaKey) || /^(Control|Alt|Shift|Meta)/.test(e.code)) return;
+            const ev = new KeyboardEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey,
+              shiftKey: e.shiftKey, metaKey: e.metaKey, bubbles: true, cancelable: true });
+            window.dispatchEvent(ev);
+            if (ev.defaultPrevented) e.preventDefault();
+          }, true);
+        } catch (err) { /* another origin: its keys stay its own */ }
+      });
+      // the player's files from /viz/, the scenarios and their voice-over from the user's data (/viz/data/: base)
+      frame.src = '/viz/index.html?messages=1&keyboard=focus&hash=0&code-panel=external&bundle=0&base=/viz/data/';
       handle = view;
-      if (pending?.id) view.setTitle(`Visualization: ${pending.id}`);
+      const last = ide.storage.get('last', null);     // after a restart: the visualization that was open
+      if (!pending.length && last) pending = [{ type: 'execviz.load', url: `scenarios/${encodeURIComponent(last)}.json` }];
+      if (pending.length && last) view.setTitle(`Visualization: ${last}`);
       return { dispose() { frame = null; ready = false; handle = null; }, focus() { frame?.focus(); } };
     },
   });
@@ -23,24 +40,68 @@ export function activate(ide) {
   const onMessage = async (e) => {
     const m = e.data;
     if (!frame || e.source !== frame.contentWindow || !m || typeof m.type !== 'string' || !m.type.startsWith('execviz.')) return;
-    if (m.type === 'execviz.ready') { ready = true; if (pending) frame.contentWindow.postMessage(pending, '*'); }
-    if (m.type === 'execviz.code' && m.focus && ide.project()) {
-      // the step points at code: show it in the editor (paths are repository-relative)
-      try {
-        await ide.editor.open(m.focus.file, { line: m.focus.line });
-        ide.editor.clear('viz');
-        for (const r of (m.refs || []).filter((x) => x.file === m.focus.file)) {
-          ide.editor.highlight('viz', { line: r.lines[0], end_line: r.lines[1] }, '', 'info');
-        }
-      } catch (err) { /* the file is not in this project */ }
+    if (m.type === 'execviz.ready') { ready = true; for (const x of pending) frame.contentWindow.postMessage(x, '*'); }
+    // one after another: a tab's blink must not let the next step's code overtake it
+    if (m.type === 'execviz.code' && m.focus) chain = chain.then(() => showCode(m)).catch((err) => console.warn('visualizer: code', err));
+  };
+
+  // ---- the code of a change in the editor: a diff tab per file (before | after, as the scenario's source resolved it:
+  // scenarios/<ID>.src.js), the step's lines lit, the call a transition goes through blinking, the tab of the file the
+  // code goes on in blinking before the view switches to it. The player's own code panel is off (code-panel=external).
+  const sources = new Map();          // scenario id -> its source {files: [{path, before, after, status}], base, head, mode}
+  const sourceOf = async (id) => {
+    if (!sources.has(id)) {
+      sources.set(id, fetch(`/viz/data/scenarios/${encodeURIComponent(id)}.src.js`, { cache: 'no-cache' })
+        .then((r) => (r.ok ? r.text() : null))
+        .then((t) => { if (!t) return null; const i = t.indexOf('] = '); return JSON.parse(t.slice(i + 4).trim().replace(/;$/, '')); })
+        .catch(() => null));
     }
+    return sources.get(id);
+  };
+  let shown = null;                   // the diff tab key the code is in now
+  const label = (src) => {
+    const short = (x) => (/^[0-9a-f]{12,}$/.test(x) ? x.slice(0, 8) : x);
+    return { worktree: 'HEAD ↔ working tree', staged: 'HEAD ↔ staged', commit: `${short(src.head)}^ ↔ ${short(src.head)}`,
+      branches: `${short(src.base)} … ${short(src.head)}`, patch: `${short(src.base || 'HEAD')} + patch` }[src.mode]
+      || (src.base || src.head ? `${short(src.base || 'base')} ↔ ${short(src.head || 'head')}` : src.pr ? `PR ${src.pr}` : 'before ↔ after');
+  };
+  async function showCode(m) {
+    const src = await sourceOf(m.scenario);
+    const f = src?.files.find((x) => x.path === m.focus.file);
+    if (!f) return;
+    const key = `viz:${m.scenario}:${f.path}`;
+    const opened = ide.editor.hasDiff(key);
+    if (m.phase === 'transition-go' && shown && shown !== key) {      // the code goes on in another file: its tab blinks first
+      if (!opened) await ide.editor.diff({ key, path: f.path, title: `${f.path}: ${label(src)}`, left: f.before, right: f.after });
+      ide.editor.blinkTab(key, 700);
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    await ide.editor.diff({ key, path: f.path, title: `${f.path}: ${label(src)}`, left: f.before, right: f.after });
+    shown = key;
+    ide.editor.diffUnmark(null, 'viz');
+    ide.editor.diffUnmark(null, 'viz-call');
+    for (const r of (m.refs || []).filter((x) => x.file === f.path)) {
+      ide.editor.diffMark(key, r.side, 'viz', { line: r.lines[0], end_line: r.lines[1] }, 'info');
+    }
+    for (const h of (m.highlights || []).filter((x) => x.file === f.path)) {
+      const range = h.start != null ? { line: h.line, col: h.start + 1, end_col: h.end + 1 } : { line: h.line };
+      ide.editor.diffMark(key, h.side, 'viz-call', range, h.start != null ? 'call' : 'focus');
+    }
+    ide.editor.diffShow(key, m.focus.side, m.focus.line);
   };
   window.addEventListener('message', onMessage);
   ide.onDispose(() => window.removeEventListener('message', onMessage));
 
-  const open = (id) => {
-    send({ type: 'execviz.load', id });
-    ide.views.show('visualizer.player');
+  const open = (id, { step = null, alternative = null } = {}) => {
+    sources.delete(id);             // a scenario written again: its code too
+    send({ type: 'execviz.load', url: `scenarios/${encodeURIComponent(id)}.json` });
+    if (alternative) send({ type: 'execviz.setAlternative', alternative });   // a bug's fix: the correct run
+    if (step) send({ type: 'execviz.seek', step });
+    // under the code it walks through: the editor's bottom panel (once; a later move by the user stays)
+    const placed = ide.storage.get('placed-editor', false);
+    ide.views.show('visualizer.player', placed ? {} : { area: 'editor' });
+    if (!placed) ide.storage.set('placed-editor', true);
+    ide.storage.set('last', id);
     handle?.setTitle(`Visualization: ${id}`);
   };
 
@@ -59,5 +120,5 @@ export function activate(ide) {
     },
   });
 
-  ide.backend.on('open', (d) => d?.id && open(d.id));
+  ide.backend.on('open', (d) => d?.id && open(d.id, d));
 }

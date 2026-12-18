@@ -26,7 +26,9 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable
+
+from nspace.code import camel
+from typing import Callable
 
 from nspace.code import git as G
 from nspace.code.treesitter import hierarchy as ts_hierarchy, usage_kind
@@ -69,6 +71,12 @@ def scan_folder(root: str, max_files: int = PLAIN_MAX_FILES) -> tuple[list[str],
                 except OSError:
                     continue
     return out, False
+
+
+def _upper_glob(pattern: str) -> str | None:
+    """GLOB (case kept) of the pattern's capitals in order: '*R*M*' for RMana."""
+    ups = [ch for ch, _ in camel.parse(pattern) if ch.isupper() and ch not in "*?[]"]
+    return "*" + "*".join(ups) + "*" if ups else None
 
 
 def _q(s: str) -> str:
@@ -542,14 +550,21 @@ class RepoIndex:
 
     # ------------------------------------------------------------------ queries (reads, in worker threads)
     async def files(self, wt: int, needle: str, limit: int = LIMIT) -> list[dict]:
-        n = needle.lower()
-
+        """Go to File: the file name matched as IDEA does (CamelHumps, camel.py); `dir/Name` narrows by folder."""
         def q(c):
-            rows = c.execute(self.view_cte() + "SELECT path FROM view WHERE path LIKE ? ESCAPE '\\' LIMIT ?",
-                             (*self._vargs(c, wt), f"%{_q(n)}%", limit * 4)).fetchall()
-            out = [r[0] for r in rows]
-            out.sort(key=lambda p: (n not in p.rsplit("/", 1)[-1].lower(), not p.rsplit("/", 1)[-1].lower().startswith(n), len(p), p))
-            return [{"path": p, "line": 1, "col": 1} for p in out[:limit]]
+            sql = self.view_cte() + "SELECT path FROM view WHERE path LIKE ? ESCAPE '\\'"
+            args = [*self._vargs(c, wt), camel.like_pattern(needle.replace("/", ""))]
+            g = _upper_glob(needle)
+            if g:
+                sql += " AND path GLOB ?"
+                args.append(g)
+            scored = []
+            for (path,) in c.execute(sql + " LIMIT 200000", args):
+                r = camel.path_rank(needle, path)
+                if r is not None:
+                    scored.append((r, path))
+            scored.sort()
+            return [{"path": p, "line": 1, "col": 1} for _, p in scored[:limit]]
         return await self.db.aread(q)
 
     def _sym_row(self, r) -> dict:
@@ -566,21 +581,32 @@ class RepoIndex:
 
         def q(c):
             cond = "s.name = ?" if exact else "s.name LIKE ? ESCAPE '\\'"
-            arg = n if exact else f"%{_q(n)}%"
+            arg = n if exact else camel.like_pattern(n)
             sql = self.view_cte() + "SELECT v.path, s.* FROM symbols s JOIN view v ON v.oid = s.oid WHERE " + cond
             args = [*self._vargs(c, wt), arg]
+            g = None if exact else _upper_glob(n)
+            if g:                                  # the pattern's capitals, in order, as they are: most names drop here
+                sql += " AND s.name GLOB ?"
+                args.append(g)
             if kinds:
                 sql += f" AND s.kind IN ({','.join('?' * len(kinds))})"
                 args += list(kinds)
-            rows = [self._sym_row(r) for r in c.execute(sql + " LIMIT ?", (*args, limit * 4))]
-            low = n.lower()
-            rows.sort(key=lambda r: (r["name"].lower() != low, not r["name"].lower().startswith(low), r["name"].lower(), r["path"]))
-            return rows[:limit]
+            if exact:
+                return [self._sym_row(r) for r in c.execute(sql + " LIMIT ?", (*args, limit * 4))][:limit]
+            scored = []
+            for r in c.execute(sql + " LIMIT 200000", args):
+                k = camel.rank(n, r["name"])
+                if k is not None:
+                    scored.append((k, r["path"], r))
+            scored.sort(key=lambda x: (x[0], x[1]))
+            return [self._sym_row(r) for _, _, r in scored[:limit]]
         rows = await self.db.aread(q)
         for path, (_, syms) in self._overlays(wt).items():
             rows = [r for r in rows if r["path"] != path]
-            rows += [dict(s, path=path) for s in syms if (s["name"] == n if exact else n.lower() in s["name"].lower())
+            rows += [dict(s, path=path) for s in syms if (s["name"] == n if exact else camel.match(n, s["name"]) is not None)
                      and (not kinds or s["kind"] in kinds)]
+        if not exact:
+            rows = camel.filter_names(n, rows, key=lambda r: r["name"], limit=limit)
         return rows
 
     async def file_symbols(self, wt: int, path: str) -> list[dict] | None:
@@ -604,10 +630,13 @@ class RepoIndex:
         return r[0] if r else None
 
     async def text(self, wt: int, query: str, case_sensitive: bool = False, word: bool = False,
-                   limit: int = LIMIT) -> tuple[list[dict], bool]:
-        """Substring (or whole word) search over the worktree's files. Returns (rows, limited)."""
+                   limit: int = LIMIT, mask: str | None = None) -> tuple[list[dict], bool]:
+        """Substring (or whole word) search over the worktree's files (`mask`: Find in Files' file mask). Returns
+        (rows, limited)."""
         if not query:
             return [], False
+        from nspace.code.search import file_mask
+        ok = file_mask(mask)
         flags = 0 if case_sensitive else re.I
         pat = re.compile((r"(?<![\w$])" + re.escape(query) + r"(?![\w$])") if word else re.escape(query), flags)
         overlays = self._overlays(wt)
@@ -625,7 +654,7 @@ class RepoIndex:
                                 " ORDER BY v.path", va)
             out = []
             for path, text, oid in cur:
-                if path in overlays:
+                if path in overlays or (ok and not ok(path)):
                     continue
                 if _scan(path, text, pat, out, limit):
                     return out, True
@@ -634,6 +663,8 @@ class RepoIndex:
         for path, (text, _) in sorted(overlays.items()):
             if limited:
                 break
+            if ok and not ok(path):
+                continue
             limited = _scan(path, text, pat, rows, limit)
         return rows, limited
 

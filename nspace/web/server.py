@@ -107,6 +107,15 @@ def make_app(service) -> web.Application:
     r.add_get("/api/status", status)
 
     # ------------------------------------------------------------------ events
+    # the long streams (events, a session's listen): ended at once on shutdown - aiohttp waits for running handlers,
+    # and one waiting for the next event held a stop (and a test's server) for minutes
+    streams: set = set()
+
+    async def end_streams(_app):
+        for t in list(streams):
+            t.cancel()
+    app.on_shutdown.append(end_streams)
+
     async def sse(req: web.Request):
         topics = [t for t in req.query.get("topics", "*").split(",") if t] or ["*"]
         session = req.query.get("session") or None
@@ -116,6 +125,7 @@ def make_app(service) -> web.Application:
         await resp.prepare(req)
         listener = s.bus.add_listener(Listener(topics, session, meta={"host": req.query.get("host"),
                                                                        "frontend": req.query.get("frontend")}))
+        streams.add(asyncio.current_task())
 
         async def send(ev):
             await resp.write(f"id: {ev['id']}\ndata: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n".encode())
@@ -134,6 +144,7 @@ def make_app(service) -> web.Application:
             pass
         finally:
             s.bus.remove_listener(listener)
+            streams.discard(asyncio.current_task())
         return resp
 
     async def events_recent(req):
@@ -218,6 +229,61 @@ def make_app(service) -> web.Application:
     r.add_post("/api/schedules/{name}/run", schedule_run)
     r.add_get("/api/plugins", plugins)
     r.add_post("/api/plugins/{name}/reload", plugin_reload)
+    # ------------------------------------------------------------------ secrets (names and status only; a value goes
+    # in, never out: the plugin that declared it reads it in this process)
+    async def secrets_list(req):
+        return _json({"secrets": s.secrets_status(), "dir": str(s.secrets.dir)})
+
+    async def secret_put(req):
+        b = await _body(req)
+        name = req.match_info["name"]
+        try:
+            await s.secret_set(name, b.get("value") or "", who=b.get("who") or "ide")
+        except Exception as e:  # noqa: BLE001
+            return _json({"ok": False, "error": str(e)}, 400)
+        return _json({"ok": True, "name": name})
+
+    async def secret_del(req):
+        try:
+            return _json({"ok": await s.secret_delete(req.match_info["name"], who="ide")})
+        except Exception as e:  # noqa: BLE001
+            return _json({"ok": False, "error": str(e)}, 400)
+
+    async def secrets_log(req):
+        return _json({"log": s.secrets.accesses(int(req.query.get("limit", 200)))})
+
+    async def secrets_ask(req):
+        await s.secrets_announce("asked")
+        return _json({"missing": s.secrets_missing()})
+
+    # ------------------------------------------------------------------ languages: which provider serves which language
+    async def languages_get(req):
+        return _json({"languages": s.languages.info(), "custom": s.custom_servers()})
+
+    async def languages_choose(req):
+        b = await _body(req)
+        try:
+            return _json({"languages": await s.choose_language(b["language"], b.get("provider") or None)})
+        except (KeyError, ValueError) as e:
+            return _json({"error": str(e)}, 400)
+
+    async def languages_custom(req):
+        b = await _body(req)
+        servers = b.get("servers")
+        if not isinstance(servers, list) or any(not isinstance(x, dict) or not x.get("id") or not x.get("language")
+                                                 or not x.get("command") for x in servers):
+            return _json({"error": "servers: a list of {id, language, command, ...}"}, 400)
+        return _json({"languages": await s.set_custom_servers(servers), "custom": s.custom_servers()})
+
+    r.add_get("/api/languages", languages_get)
+    r.add_post("/api/languages/choose", languages_choose)
+    r.add_post("/api/languages/custom", languages_custom)
+
+    r.add_get("/api/secrets", secrets_list)
+    r.add_get("/api/secrets/log", secrets_log)
+    r.add_post("/api/secrets/announce", secrets_ask)
+    r.add_post("/api/secrets/{name}", secret_put)
+    r.add_delete("/api/secrets/{name}", secret_del)
     r.add_get("/api/tools", tools)
     r.add_post("/api/tools/{name}", tool_call)
 
@@ -289,7 +355,16 @@ def make_app(service) -> web.Application:
     async def mcp_post(req: web.Request):
         body = await _body(req)
         mcp_sid = req.headers.get("Mcp-Session-Id")
+        agent_sid, app_id = req.headers.get("X-Agent-Session"), req.headers.get("X-Agent-App")
+        if mcp_sid and agent_sid and not s.mcp._bound(mcp_sid):
+            # a connection this service does not know (it was restarted): the bridge names its session again
+            s.mcp.bind_agent(mcp_sid, agent_sid, app_id)
         out, new_sid = await s.mcp.handle(body, mcp_sid)
+        if new_sid and (agent_sid or app_id):
+            s.mcp.bind_agent(new_sid, agent_sid, app_id)
+            if agent_sid:
+                await s.sessions.register(agent_sid, cwd=req.headers.get("X-Agent-Cwd") or None, status="active",
+                                          data={"app_id": app_id} if app_id else None)
         headers = {"Mcp-Session-Id": new_sid} if new_sid else {}
         if out is None:
             return web.Response(status=202, headers=headers)
@@ -515,19 +590,31 @@ def make_app(service) -> web.Application:
 
     async def listen(req: web.Request):
         """NDJSON stream of inbox messages for one session; messages are taken (delivered via 'listen')."""
+        app_id = req.query.get("app") or None
         sess = await s.sessions.resolve(req.query.get("session", ""))
+        if not sess and app_id and req.query.get("session"):     # a transcript the scan has not seen yet
+            sess = await s.sessions.register(req.query["session"], cwd=req.query.get("cwd") or None, status="active",
+                                             data={"app_id": app_id})
         if not sess:
             raise KeyError("no such session")
         sid = sess["id"]
         fmt = req.query.get("format", "json")
+        via = "channel" if req.query.get("via") == "channel" else "listen"
         resp = web.StreamResponse(headers={"Content-Type": "application/x-ndjson", "Cache-Control": "no-cache"})
         await resp.prepare(req)
-        listener = s.bus.add_listener(Listener(["agent.inbox"], sid, meta={"kind": "listen"}))
+        # every session's inbox events: a message to another transcript of the same app session counts too
+        listener = s.bus.add_listener(Listener(["agent.inbox"], None if app_id else sid,
+                                               meta={"kind": via, "session": sid, "app": app_id}))
+        streams.add(asyncio.current_task())
         await s.bus.emit("agent.listen.started", {"id": sid}, source="agent", session_id=sid, persist=False)
 
         async def flush():
-            for m in await s.sessions.take(sid, "listen"):
-                line = format_inbox([m]).replace("\n", "\\n") if fmt == "text" else \
+            for m in await s.sessions.take(sid, via, app_id=app_id):
+                if fmt == "channel":
+                    line = json.dumps({"id": m["id"], "content": format_inbox([m]), "kind": m["kind"],
+                                       "source": (m.get("meta") or {}).get("source") or ""}, ensure_ascii=False)
+                else:
+                    line = format_inbox([m]).replace("\n", "\\n") if fmt == "text" else \
                     json.dumps({"id": m["id"], "kind": m["kind"], "text": m["text"], "meta": m.get("meta")}, ensure_ascii=False)
                 await resp.write((line + "\n").encode())
         try:
@@ -542,6 +629,7 @@ def make_app(service) -> web.Application:
             pass
         finally:
             s.bus.remove_listener(listener)
+            streams.discard(asyncio.current_task())
         return resp
 
     async def agent_new(req):

@@ -22,19 +22,19 @@ import json
 import logging
 import os
 import re
-import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Callable
 
 log = logging.getLogger("nspace.ide")
 
 MAX_TABS = 20
-MAX_RECENT = 50
+MAX_RECENT = 300          # all projects together; each project's list is its part of it
 MAX_HISTORY = 100
-MAX_FILE = 16 * 1024 * 1024
+MAX_FILE = 16 * 1024 * 1024        # bigger: a big file, read in parts (bigfile.py)
+LONG_LINE = 200_000                 # a line longer than this: the same
 
 LANGUAGES = {
     ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".py": "python", ".js": "javascript", ".mjs": "javascript",
@@ -90,6 +90,33 @@ async def run(args: list[str], cwd: str, timeout: float = 30, input: bytes | Non
     return proc.returncode or 0, proc.stdout, proc.stderr
 
 
+def parse_blame(out: str) -> list[dict]:
+    """git blame --line-porcelain -> one row per line: {hash, author, time, summary} (hash None: not committed)."""
+    rows, cur, commits = [], None, {}
+    for ln in out.splitlines():
+        if ln.startswith("\t"):                   # the line itself: the row is complete
+            if cur is not None:
+                rows.append(cur)
+            cur = None
+            continue
+        head = ln.split(" ", 1)
+        if cur is None and len(head[0]) == 40 and all(c in "0123456789abcdef" for c in head[0]):
+            h = head[0]
+            cur = dict(commits.get(h) or {"hash": None if set(h) == {"0"} else h, "author": "", "time": 0, "summary": ""})
+            continue
+        if cur is None:
+            continue
+        k, v = (head + [""])[:2]
+        if k == "author":
+            cur["author"] = "Not committed yet" if cur["hash"] is None else v
+        elif k == "author-time":
+            cur["time"] = int(v or 0)
+        elif k == "summary":
+            cur["summary"] = v
+            commits[cur["hash"] or "0"] = dict(cur)
+    return rows
+
+
 async def git(cwd: str, *args: str, timeout: float = 30, check: bool = True, input: bytes | None = None) -> bytes:
     code, out, err = await run(["git", "-c", "core.quotepath=off", *args], cwd, timeout, input)
     if check and code:
@@ -98,12 +125,39 @@ async def git(cwd: str, *args: str, timeout: float = 30, check: bool = True, inp
     return out
 
 
+def main_worktree(git_root: str) -> str | None:
+    """The main checkout of the repository a working tree belongs to: a linked worktree's `.git` is a file
+    `gitdir: <main>/.git/worktrees/<name>`. None when it cannot be told."""
+    dot = os.path.join(git_root, ".git")
+    if os.path.isdir(dot):
+        return git_root
+    try:
+        line = open(dot, encoding="utf-8").read().strip()
+    except OSError:
+        return None
+    m = re.match(r"gitdir:\s*(.+)", line)
+    if not m:
+        return None
+    gd = os.path.normpath(os.path.join(git_root, m.group(1).strip()))
+    try:
+        common = open(os.path.join(gd, "commondir"), encoding="utf-8").read().strip()
+        common = os.path.normpath(os.path.join(gd, common))
+    except OSError:
+        common = os.path.dirname(os.path.dirname(gd)) if os.path.basename(os.path.dirname(gd)) == "worktrees" else None
+    if not common or os.path.basename(common) != ".git":
+        return None
+    return os.path.dirname(common)
+
+
 @dataclass
 class Project:
     id: str
     root: str
     name: str
     git_root: str | None = None
+    # the project is its repository: `home` is the main checkout (the project's identity: its name, its data), `root` the
+    # working tree shown now - home itself or one of its git worktrees (the branch switcher moves between them)
+    home: str = ""
     opened_at: float = field(default_factory=time.time)
     _status: tuple[float, dict] | None = None
     _status_task: asyncio.Task | None = None
@@ -117,10 +171,12 @@ class Project:
     @property
     def key(self) -> str:
         safe = re.sub(r"[^\w.-]+", "_", self.name)
-        return f"{safe}-{hashlib.sha1(os.path.normcase(self.root).encode()).hexdigest()[:8]}"
+        return f"{safe}-{hashlib.sha1(os.path.normcase(self.home or self.root).encode()).hexdigest()[:8]}"
 
     def info(self) -> dict:
-        return {"id": self.id, "root": self.root, "name": self.name, "git": bool(self.git_root)}
+        home = self.home or self.root
+        return {"id": self.id, "root": self.root, "home": home, "name": self.name, "git": bool(self.git_root),
+                "worktree": None if same(self.root, home) else self.root}
 
 
 class IdeCore:
@@ -147,6 +203,8 @@ class IdeCore:
         self.service: "ServiceLink | None" = None
         self._pending_views: dict[str, asyncio.Future] = {}
         self.voice: dict = {"state": "idle"}            # idle | recording | sending | transcribing
+        from nspace.ide.bigfile import BigFiles
+        self.big = BigFiles(lambda e, d: self.emit(e, d))
 
     # ------------------------------------------------------------------ events to views
     def listen(self, fn: Callable[[str, Any], Any]) -> Callable[[], None]:
@@ -226,7 +284,7 @@ class IdeCore:
         st = self.state
         for root in st.get("projects", []):
             if os.path.isdir(root):
-                self._add_project(root)
+                self._add_project(root, switch=False)
         if st.get("active_project"):
             p = self.project_for(st["active_project"])
             if p:
@@ -263,17 +321,30 @@ class IdeCore:
                 "language": language_of(t["path"])}
 
     # ------------------------------------------------------------------ projects
-    def _add_project(self, root: str) -> Project:
+    def _add_project(self, root: str, switch: bool = True) -> Project:
+        """A folder as a project. A git worktree of an open project is not a project of its own: that project shows it
+        (switch=False: it stays as it is - a restore)."""
         root = norm(root)
         for p in self.projects.values():
             if same(p.root, root):
                 return p
-        p = Project(uuid.uuid4().hex[:8], root, os.path.basename(root.rstrip(os.sep)) or root)
+        for p in self.projects.values():                 # its main checkout, while it shows a worktree: back home
+            if p.home and same(p.home, root):
+                if switch:
+                    self._set_root(p, root, next((str(d) for d in (Path(root), *Path(root).parents) if (d / ".git").exists()), None))
+                return p
         g = Path(root)
-        for d in (g, *g.parents):
-            if (d / ".git").exists():
-                p.git_root = str(d)
-                break
+        git_root = next((str(d) for d in (g, *g.parents) if (d / ".git").exists()), None)
+        main = main_worktree(git_root) if git_root else None
+        home = root
+        if main and git_root and not same(main, git_root):          # a linked worktree: the project is the main one
+            home = norm(os.path.join(main, os.path.relpath(root, git_root)))
+            for p in self.projects.values():
+                if same(p.home or p.root, home):
+                    if switch:
+                        self._set_root(p, root, git_root)
+                    return p
+        p = Project(uuid.uuid4().hex[:8], root, os.path.basename(home.rstrip(os.sep)) or home, git_root, home=home)
         self.projects[p.id] = p
         if self.active_project is None:
             self.active_project = p.id
@@ -325,6 +396,40 @@ class IdeCore:
         parent = os.path.dirname(path)
         return {"path": path, "parent": parent if parent != path else None, "rows": rows,
                 "git": os.path.exists(os.path.join(path, ".git")), "roots": _roots(), "home": str(Path.home())}
+
+    def _set_root(self, p: Project, root: str, git_root: str | None) -> dict:
+        """The project shows another of its working trees: its tabs move to the same files there (a file the other tree
+        does not have closes)."""
+        old = p.root
+        p.root, p.git_root = root, git_root
+        moved = {}
+        for t in self.tabs:
+            if t.get("project") == p.id and inside(t["path"], old):
+                new = norm(os.path.join(root, os.path.relpath(t["path"], old)))
+                moved[t["path"]] = new if os.path.isfile(new) else None
+        self.tabs = [dict(t, path=moved[t["path"]]) if t["path"] in moved else t for t in self.tabs
+                     if moved.get(t["path"], "") is not None]
+        if p.id in self.project_tab:
+            self.project_tab[p.id] = moved.get(self.project_tab[p.id], self.project_tab[p.id])
+            if self.project_tab[p.id] is None:
+                del self.project_tab[p.id]
+        if self.service:
+            self.service.open_workspace(root)
+        p._status = None
+        self.save_soon()
+        return moved
+
+    def switch_worktree(self, pid: str, path: str) -> dict:
+        """The branch switcher: a branch checked out in another worktree of the project's repository - the project
+        shows that worktree (the same project: its panels, its name). {moved: {old tab path: new path, or None: closed}}"""
+        p = self.project(pid)
+        path = norm(path)
+        sub = os.path.relpath(p.root, p.git_root) if p.git_root else "."
+        target = norm(os.path.join(path, sub)) if sub != "." and os.path.isdir(os.path.join(path, sub)) else path
+        moved = self._set_root(p, target, path)
+        self.active_tab = self._tab_of(p.id)
+        self.emit("projects", self.snapshot())
+        return {"moved": moved, **self.snapshot()}
 
     def project_for(self, path: str) -> Project | None:
         path = norm(path)
@@ -392,11 +497,21 @@ class IdeCore:
             except FileNotFoundError:
                 return {"path": path, "text": "", "version": None, "missing": True}
             if st.st_size > MAX_FILE:
-                return {"path": path, "text": "", "version": self._version(st), "too_large": st.st_size}
+                with open(path, "rb") as fh:
+                    head = fh.read(8192)
+                if b"\0" in head:
+                    return {"path": path, "text": "", "version": self._version(st), "binary": True}
+                # read in parts by the window (bigfile.py): read-only, any size
+                return {"path": path, "text": "", "version": self._version(st), "big": True, "size": st.st_size,
+                        "readonly": True}
             with open(path, "rb") as fh:
                 data = fh.read()
             if b"\0" in data[:8192]:
                 return {"path": path, "text": "", "version": self._version(st), "binary": True}
+            longest = max((len(x) for x in data.split(b"\n")), default=0) if len(data) > LONG_LINE else 0
+            if longest > LONG_LINE:          # a line of more than 200k characters: CodeMirror chokes, read in parts
+                return {"path": path, "text": "", "version": self._version(st), "big": True, "size": st.st_size,
+                        "readonly": True, "long_lines": longest}
             text = data.decode("utf-8", "replace")
             eol = "\r\n" if "\r\n" in text[:20000] else "\n"
             return {"path": path, "text": text.replace("\r\n", "\n"), "eol": eol, "version": self._version(st),
@@ -407,6 +522,22 @@ class IdeCore:
         out["project"] = p.id if p else None
         out["rel"] = p.rel(path) if p else path
         return out
+
+    # ------------------------------------------------------------------ big files (bigfile.py), read in parts
+    async def big_open(self, path: str) -> dict:
+        return await self.big.open(norm(path))
+
+    async def big_lines(self, path: str, start: int, count: int) -> dict:
+        return await self.big.lines(norm(path), start, count)
+
+    async def big_search(self, path: str, query: str, regex: bool = False, case: bool = False, word: bool = False) -> dict:
+        return await self.big.search(norm(path), query, regex, case, word)
+
+    async def big_find(self, path: str, line: int = 1, col: int = 0, direction: int = 1, index: int | None = None):
+        return await self.big.find(norm(path), line, col, direction, index)
+
+    def big_close(self, path: str) -> None:
+        self.big.close(norm(path))
 
     async def save_file(self, path: str, text: str, base_version: str | None = None, eol: str = "\n",
                         force: bool = False) -> dict:
@@ -507,10 +638,16 @@ class IdeCore:
         rec.insert(0, path)
         self.state["recent"] = rec[:MAX_RECENT]
 
-    def recent(self) -> list[dict]:
+    def recent(self, pid: str | None = None, limit: int = 60) -> list[dict]:
+        """Recent files, newest first. `pid`: those of that project only, and loose files (of no open project) - each
+        project has its own list; another project's files are not offered (opening one switched the project)."""
         out = []
         for path in self.state["recent"]:
             p = self.project_for(path)
+            if pid and p and p.id != pid:
+                continue
+            if len(out) >= limit:
+                break
             out.append({"path": path, "name": os.path.basename(path), "rel": p.rel(path) if p else path,
                         "project": p.name if p else None, "open": any(same(t["path"], path) for t in self.tabs)})
         return out
@@ -673,12 +810,66 @@ class IdeCore:
                 break
         return rows
 
-    async def git_commit_files(self, pid: str, commit: str) -> list[dict]:
+    EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+    async def _rev(self, p: Project, rev: str) -> str:
+        """A revision as git takes it; `<root commit>^` (the parent of the first commit) is the empty tree."""
+        code, out, _ = await run(["git", "rev-parse", "--verify", "-q", f"{rev}^{{commit}}"], p.root, 10)
+        return out.decode().strip() if code == 0 else self.EMPTY_TREE
+
+    async def git_default_branch(self, pid: str) -> str | None:
+        """The repository's main line: origin/HEAD's branch, else main or master (a local one, else the remote one)."""
         p = self.project(pid)
-        out = await git(p.root, "show", "--format=", "--name-status", "-z", "--no-renames", "--relative", commit)
+        if not p.git_root:
+            return None
+        code, out, _ = await run(["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], p.root, 5)
+        name = out.decode().strip().removeprefix("origin/") if code == 0 else None
+        for cand in ([name] if name else []) + ["main", "master"]:
+            for ref in (cand, f"origin/{cand}"):
+                c, _, _ = await run(["git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], p.root, 5)
+                if c == 0:
+                    return ref
+        return None
+
+    async def git_merge_base(self, pid: str, a: str, b: str) -> str | None:
+        """Where two lines of history meet: what a branch changed since `a` is merge-base(a, b)..b (a pull request)."""
+        p = self.project(pid)
+        code, out, _ = await run(["git", "merge-base", a, b], p.root, 20)
+        return out.decode().strip() or None if code == 0 else None
+
+    async def git_commit_files(self, pid: str, commit: str, base: str | None = None) -> list[dict]:
+        """The files a commit changed; with `base`: the files that differ between base and commit (several commits
+        selected in the history: base = the oldest one's parent, or the oldest one)."""
+        p = self.project(pid)
+        if base:
+            out = await git(p.root, "diff", "--name-status", "-z", "--no-renames", "--relative", await self._rev(p, base),
+                            commit)
+        else:
+            out = await git(p.root, "show", "--format=", "--name-status", "-z", "--no-renames", "--relative", commit)
         parts = [x for x in out.decode("utf-8", "replace").split("\0") if x]
         names = {"A": "added", "M": "modified", "D": "deleted"}
         return [{"status": names.get(parts[i][0], "modified"), "rel": parts[i + 1]} for i in range(0, len(parts) - 1, 2)]
+
+    async def git_base(self, path: str) -> dict:
+        """The file at HEAD, for the editor's change bars: {text} (None when it is not in git: untracked, no repository)."""
+        path = norm(path)
+        p = self.project_for(path)
+        if not p or not p.git_root:
+            return {"text": None}
+        return {"text": await self.git_show(p.id, "HEAD", p.rel(path))}
+
+    async def git_blame(self, path: str, text: str | None = None) -> dict:
+        """Who last changed each line (the editor's blame annotations): {lines: [{hash, author, time, summary}], by line}.
+        `text`: the editor's text (unsaved edits are "not committed yet"). Lines git does not know: hash None."""
+        path = norm(path)
+        p = self.project_for(path)
+        if not p or not p.git_root:
+            raise RuntimeError("the file is not in a git repository")
+        args = ["git", "blame", "--line-porcelain"] + (["--contents", "-"] if text is not None else []) + ["--", p.rel(path)]
+        code, out, err = await run(args, p.root, 60, input=None if text is None else text.encode("utf-8"))
+        if code != 0:
+            raise RuntimeError(err.decode("utf-8", "replace").strip() or "git blame failed")
+        return {"lines": parse_blame(out.decode("utf-8", "replace"))}
 
     async def git_show(self, pid: str, rev: str, rel: str) -> str | None:
         p = self.project(pid)
@@ -687,9 +878,16 @@ class IdeCore:
         code, out, _ = await run(["git", "show", spec], p.root, 30)
         return out.decode("utf-8", "replace").replace("\r\n", "\n") if code == 0 else None
 
-    async def git_diff(self, pid: str, rel: str, commit: str | None = None) -> dict:
-        """Left and right texts of a file: a commit against its parent, or HEAD against the working copy."""
+    async def git_diff(self, pid: str, rel: str, commit: str | None = None, base: str | None = None) -> dict:
+        """Left and right texts of a file: a commit against its parent (or against `base`: a range of commits), or HEAD
+        against the working copy."""
         p = self.project(pid)
+        if commit and base:
+            b = await self._rev(p, base)
+            left = "" if b == self.EMPTY_TREE else await self.git_show(pid, b, rel)
+            right = await self.git_show(pid, commit, rel)
+            return {"rel": rel, "left": left or "", "right": right or "", "left_title": f"{base[:-1][:8]}^" if base.endswith("^") else base[:8],
+                    "right_title": commit[:8], "language": language_of(rel)}
         if commit:
             left = await self.git_show(pid, f"{commit}^", rel)
             right = await self.git_show(pid, commit, rel)
@@ -717,6 +915,86 @@ class IdeCore:
         p._status = None
         self.emit("tree.changed", {"project": pid})
         return {"committed": True, **await self.commit_tree(pid)}
+
+    async def git_branches(self, pid: str) -> dict:
+        """The branch switcher: local and remote branches, newest first, and the worktrees of the repository - a
+        branch checked out in another worktree cannot be checked out here (git refuses), it opens that worktree.
+        {current, local: [{name, time, upstream, subject, worktree}], remote: [...], worktrees: [{path, branch, here}]}"""
+        p = self.project(pid)
+        if not p.git_root:
+            raise RuntimeError("not a git repository")
+        here = os.path.normcase(os.path.realpath(p.git_root))
+        _, wt, _ = await run(["git", "worktree", "list", "--porcelain"], p.root, 10)
+        worktrees, cur = [], {}
+        for ln in wt.decode("utf-8", "replace").splitlines() + [""]:
+            if not ln.strip():
+                if cur.get("path"):
+                    path = os.path.normpath(cur["path"])
+                    worktrees.append({"path": path, "branch": cur.get("branch"),
+                                      "here": os.path.normcase(os.path.realpath(path)) == here})
+                cur = {}
+            elif ln.startswith("worktree "):
+                cur["path"] = ln[9:]
+            elif ln.startswith("branch "):
+                cur["branch"] = ln[7:].removeprefix("refs/heads/")
+        by_branch = {w["branch"]: w["path"] for w in worktrees if w["branch"] and not w["here"]}
+        fmt = "%(refname)%00%(committerdate:unix)%00%(upstream:short)%00%(subject)"
+        _, out, _ = await run(["git", "for-each-ref", "--sort=-committerdate", f"--format={fmt}", "refs/heads", "refs/remotes"],
+                              p.root, 20)
+        local, remote = [], []
+        for ln in out.decode("utf-8", "replace").splitlines():
+            ref, t, up, subj = (ln.split("\0") + ["", "", ""])[:4]
+            if ref.endswith("/HEAD"):
+                continue
+            row = {"time": int(t or 0), "upstream": up or None, "subject": subj}
+            if ref.startswith("refs/heads/"):
+                name = ref[11:]
+                local.append({"name": name, **row, "worktree": by_branch.get(name)})
+            else:
+                remote.append({"name": ref[13:], **row})
+        return {"current": await self.git_branch(pid), "local": local, "remote": remote, "worktrees": worktrees}
+
+    async def git_checkout(self, pid: str, branch: str, create: bool = False, stash: bool = False,
+                           start: str | None = None) -> dict:
+        """Check a branch out in the project's worktree. A remote branch (origin/x) makes a local one tracking it.
+        create: a new branch (from `start`, default HEAD). stash: local changes are stashed, the branch is checked
+        out and the changes are put back (as IDEA's smart checkout); a conflict on the way back leaves them stashed.
+        Fails with git's words: {ok: False, error, dirty} - dirty: local changes stand in the way (retry with stash)."""
+        p = self.project(pid)
+        if not p.git_root:
+            raise RuntimeError("not a git repository")
+        if create:
+            args = ["git", "switch", "-c", branch] + ([start] if start else [])
+        else:
+            _, rem, _ = await run(["git", "for-each-ref", "--format=%(refname:short)", f"refs/remotes/{branch}"], p.root, 10)
+            if rem.strip() and "/" in branch:          # origin/x -> a local x tracking it (or the local x that exists)
+                local = branch.split("/", 1)[1]
+                code, _, _ = await run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{local}"], p.root, 10)
+                args = ["git", "switch", local] if code == 0 else ["git", "switch", "-c", local, "--track", branch]
+            else:
+                args = ["git", "switch", branch]
+        stashed = False
+        if stash:
+            code, out, err = await run(["git", "stash", "push", "--include-untracked", "-m", f"nspace: before switching to {branch}"],
+                                       p.root, 60)
+            if code != 0:
+                return {"ok": False, "error": (err or out).decode("utf-8", "replace").strip()}
+            stashed = b"No local changes" not in out
+        code, out, err = await run(args, p.root, 120)
+        msg = (err or out).decode("utf-8", "replace").strip()
+        if code != 0:
+            if stashed:                                # put the changes back where they were
+                await run(["git", "stash", "pop"], p.root, 60)
+            dirty = "would be overwritten" in msg or "commit your changes or stash them" in msg
+            m = re.search(r"already (?:checked out|used by worktree) at '([^']+)'", msg)
+            return {"ok": False, "error": msg, "dirty": dirty, "worktree": os.path.normpath(m.group(1)) if m else None}
+        res = {"ok": True, "branch": await self.git_branch(pid), "message": msg}
+        if stashed:
+            c2, o2, e2 = await run(["git", "stash", "pop"], p.root, 60)
+            if c2 != 0:
+                res["stash_conflict"] = (e2 or o2).decode("utf-8", "replace").strip()
+        self.emit("tree.changed", {"project": pid})
+        return res
 
     async def git_branch(self, pid: str) -> str | None:
         p = self.project(pid)
@@ -762,7 +1040,8 @@ class IdeCore:
             return out
         q = params.get("query", "")
         if kind == "text" and q:
-            rows, lim, tool = await S.text(root, q, bool(params.get("case_sensitive")), limit=int(params.get("limit") or 1000))
+            rows, lim, tool = await S.text(root, q, bool(params.get("case_sensitive")), limit=int(params.get("limit") or 1000),
+                                           mask=params.get("mask"))
             out.update(rows=rows, limited=lim, source=tool)
         elif kind in ("files", "classes") and q:
             rows, lim, tool = await S.files(root, q, int(params.get("limit") or 300))
@@ -860,12 +1139,13 @@ class IdeCore:
             v["seconds"] = round(time.time() - v["since"], 1)
         return v
 
-    async def _voice_context(self, ctx: dict | None) -> dict:
+    async def _voice_context(self, ctx: dict | None, light: bool = False) -> dict:
         """Where the user is looking, in the form the speech service sends to the agent (0-based lines)."""
         v = {**self.view_state, **(ctx or {})}
+        focus = (ctx or {}).get("focus")      # the focused window when it is not the editor: a panel, a diff, a plugin
         f = v.get("file")
         if not f:
-            return {}
+            return {"focus": focus} if focus else {}
         p = self.project_for(f)
         out: dict = {"file": p.rel(f) if p else f, "line": int(v.get("line") or 1) - 1, "column": int(v.get("col") or 1) - 1}
         sel = (v.get("selection") or {}).get("text") if isinstance(v.get("selection"), dict) else None
@@ -885,6 +1165,8 @@ class IdeCore:
         if v.get("visible"):
             out["visible"] = [int(v["visible"][0]) - 1, int(v["visible"][1]) - 1]
         try:     # the method / class around the caret, from the index (fast); skipped if it does not answer at once
+            if light:
+                raise TimeoutError
             r = await asyncio.wait_for(self.code({"kind": "structure", "file": f}), 0.8)
             ln1 = out["line"] + 1
             chain = [s for s in r.get("rows", []) if s.get("kind") in ("type", "method") and s.get("begin", s["line"]) <= ln1 <= s.get("end", s["line"])]
@@ -894,18 +1176,27 @@ class IdeCore:
             pass
         if p:
             out["extra"] = {"project": p.name}
+        if focus:
+            out["focus"] = focus
         return out
 
-    async def voice_toggle(self, context: dict | None = None) -> dict:
+    async def voice_toggle(self, context: dict | None = None, marks: list | None = None) -> dict:
         """First press: the microphone records (what the agent says is cut off). Second press: the recording goes
-        to the agent session with where the user is looking."""
+        to the agent session with where the user is looking, and `marks`: what the user clicked or selected while
+        speaking ({at: epoch seconds, context}), which the speech service ties to the words said at that moment."""
         svc = self._svc()
         if self.voice.get("state") == "recording":
             ctx = await self._voice_context(context)
             sess = self.voice.get("session") or {}
             self.voice.update(state="sending")
             self.emit("voice", self.voice_status())
-            r = await svc.post("/api/p/speech/listen/stop", {"session": sess.get("id"), "context": ctx,
+            refs = []
+            for m in (marks or [])[:30]:
+                try:
+                    refs.append({"at": float(m["at"]), "context": await self._voice_context(m.get("context"), light=True)})
+                except Exception:  # noqa: BLE001 - a mark that cannot be described is left out
+                    pass
+            r = await svc.post("/api/p/speech/listen/stop", {"session": sess.get("id"), "context": ctx, "marks": refs,
                                                              "frontend": svc.frontend_id})
             self.voice = {"state": "transcribing", "session": sess, "job": r.get("job"), "seconds": r.get("seconds")}
             self.emit("voice", self.voice_status())
@@ -916,8 +1207,14 @@ class IdeCore:
         try:
             st = await svc.get("/api/p/speech/status")
         except Exception as e:  # noqa: BLE001
-            raise RuntimeError("the speech service is off: [speech] enabled = true in the nspace config "
-                               "(and scripts/setup_speech)") from e
+            raise RuntimeError(f"the speech service does not answer: {e}") from e
+        if not st.get("available", True):
+            # not installed on this machine: the window offers to install it (speech_install), nothing to configure
+            if st.get("installing"):
+                raise RuntimeError("speech-installing: voice is being installed, it starts by itself when done")
+            if st.get("off"):
+                raise RuntimeError("speech is off in the nspace config ([speech] enabled = false)")
+            raise RuntimeError(f"speech-missing: {', '.join(st.get('missing') or [])}")
         if st.get("speaking"):
             await svc.post("/api/p/speech/stop", {})
         ctx = await self._voice_context(context)
@@ -937,10 +1234,18 @@ class IdeCore:
         self.emit("voice", self.voice_status())
         return self.voice_status()
 
+    async def speech_install(self) -> dict:
+        """Install what voice needs on the service's machine (packages and models), in the background; its progress
+        comes as `speech_install` events, and the plugin turns on by itself when done."""
+        return await self._svc().post("/api/p/speech/install", {})
+
     def _speech_event(self, ev: dict) -> None:
         t, d = ev["topic"], ev.get("data") or {}
+        if t == "speech.install":
+            self.emit("speech_install", d)
+            return
         if t == "speech.transcribed" and self.voice.get("state") in ("transcribing", "sending"):
-            self.voice = {"state": "idle", "heard": d.get("text", "")}
+            self.voice = {"state": "idle", "heard": d.get("text", ""), **({"skipped": d["skipped"]} if d.get("skipped") else {})}
             self.emit("voice", self.voice_status())
         elif t in ("speech.speaking", "speech.done"):
             self.emit("speech", {"state": "speaking" if t == "speech.speaking" else "done", "text": d.get("text", "")})
@@ -1019,6 +1324,46 @@ class IdeCore:
                                       {"text": text, "meta": meta or {}, "source": "nspace-ide"})
 
     # ------------------------------------------------------------------ the nspace service
+    # ------------------------------------------------------------------ secrets (plugins' API tokens, nspace/secrets.py)
+    def _svc(self):
+        if not self.service or not self.service.connected:
+            raise RuntimeError("the nspace service is not connected")
+        return self.service
+
+    @staticmethod
+    def open_url(url: str) -> dict:
+        """A web page in the user's browser (http / https only)."""
+        if not re.match(r"https?://", url or ""):
+            raise ValueError("only http(s) links")
+        import webbrowser
+        return {"ok": webbrowser.open(url)}
+
+    # ------------------------------------------------------------------ languages (Settings -> Languages)
+    async def languages(self) -> dict:
+        return await self._svc().get("/api/languages")
+
+    async def language_choose(self, language: str, provider: str | None = None) -> dict:
+        return await self._svc().post("/api/languages/choose", {"language": language, "provider": provider})
+
+    async def language_custom(self, servers: list[dict]) -> dict:
+        return await self._svc().post("/api/languages/custom", {"servers": servers})
+
+    async def secrets_list(self) -> dict:
+        """Names and status (set / missing, who needs it); the values never come here."""
+        return await self._svc().get("/api/secrets")
+
+    async def secret_set(self, name: str, value: str) -> dict:
+        """The user typed it in the dialog: straight on to the service's encrypted store, not kept or logged here."""
+        return await self._svc().post(f"/api/secrets/{name}", {"value": value, "who": "user (IDE)"})
+
+    async def secret_delete(self, name: str) -> dict:
+        svc = self._svc()
+        async with svc.session.delete(svc.url + f"/api/secrets/{name}") as r:
+            return await r.json(content_type=None)
+
+    async def secrets_log(self) -> dict:
+        return await self._svc().get("/api/secrets/log")
+
     async def stop_service(self) -> dict:
         """File -> Exit and Stop Service: the local nspace service stops too (and is not started again by this IDE)."""
         svc = self.service
@@ -1161,7 +1506,7 @@ class ServiceLink:
         import aiohttp
         params = {"frontend": self.frontend_id,
                   "topics": "frontend.command,thread.*,batch.*,code.index.idle,code.lsp.status,code.diagnostics,speech.*,"
-                            "plugin.*,ui.*"}
+                            "plugin.*,ui.*,secrets.*"}
         async with self.session.get(self.url + "/api/events", params=params,
                                     timeout=aiohttp.ClientTimeout(total=None, sock_read=60)) as r:
             r.raise_for_status()

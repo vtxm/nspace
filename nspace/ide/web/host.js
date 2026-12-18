@@ -4,7 +4,13 @@
 // shown in the status line and sent to plugin_logs(name) for the agent. The reference: nspace/plugin_api.md.
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const AREAS = ['left', 'right', 'bottom', 'float'];
+const AREAS = ['left', 'right', 'bottom', 'editor', 'float'];
+// a docked area's element, splitter and size variable; 'editor' is the editor's bottom panel (under the editors, above
+// the bottom panel)
+const AREA_EL = { right: ['#right', '#split-right', '--right-w'], bottom: ['#bottom', '#split-bottom', '--bottom-h'],
+  editor: ['#ebottom', '#split-ebottom', '--ebottom-h'] };
+const DOCKED = ['right', 'bottom', 'editor'];
+export const AREA_TITLES = { left: 'Left', right: 'Right', bottom: 'Bottom', editor: 'Editor Bottom', float: 'Float' };
 
 // ------------------------------------------------------------------------------------------- dock
 // Views live in areas: right and bottom are tabbed panels, left shares the side panel with Project / Commit,
@@ -13,18 +19,74 @@ export class Dock {
   constructor(deps) {
     this.d = deps;                       // {app, $, saveLayout(layout), leftShow(id|null), onError(owner, e)}
     this.views = new Map();              // id -> view
-    this.areas = { right: { ids: [], active: null }, bottom: { ids: [], active: null }, left: { ids: [], active: null } };
+    this.areas = { right: { ids: [], active: null }, bottom: { ids: [], active: null }, editor: { ids: [], active: null }, left: { ids: [], active: null } };
     this.saved = { views: {}, sizes: {} };
     this.z = 50;
     this.results = null;                 // the built-in results view of the bottom area (usages, search, history)
+    this.project = null;                 // the active project: most panels belong to it (see switchProject)
+    this.byProject = new Map();          // project -> {open, active, results}: what its panels were when it was left
+  }
+
+  // ----------------------------------------------------------------- panels of a project
+  // A panel belongs to the active project unless its spec says `global: true`: switching the project puts away the
+  // panels of the old one (which were open, which was in front, the results view's content) and brings back those of
+  // the new one, also into a collapsed area (it stays collapsed). The views keep their instances: a plugin keeps
+  // its own state per project with ide.events.on('project').
+  _ofProject(v) { return v.id === 'results' || !v.spec?.global; }
+  _snapshot() {
+    const snap = { open: [], active: {}, results: null };
+    for (const v of this.views.values()) if (this._ofProject(v) && v.open) snap.open.push(v.id);
+    for (const a of DOCKED) snap.active[a] = this.areas[a].active;
+    const r = this.views.get('results');
+    if (r?.open && r.el) snap.results = { title: r.title, nodes: [...r.el.childNodes] };
+    return snap;
+  }
+  switchProject(to) {
+    const from = this.project;
+    if (from === to) return;
+    if (from != null) this.byProject.set(from, this._snapshot());
+    this.project = to;
+    for (const v of [...this.views.values()]) if (this._ofProject(v) && v.open) this._put(v);
+    const snap = this.byProject.get(to) || this._savedOf(to);
+    if (snap) this._bringBack(snap);
+    this.save();
+  }
+  _put(v) {                                  // hide without the hidden() hook's side effects on the layout
+    v.open = false;
+    this._detach(v);
+    try { v.inst?.hidden?.(); } catch (e) { this.d.onError(v.owner, e); }
+  }
+  _savedOf(pid) {
+    const x = this.saved.projects?.[pid];
+    return x ? { open: x.open || [], active: x.active || {}, results: null } : null;
+  }
+  _bringBack(snap) {
+    const quiet = { focus: false, keepCollapsed: true };
+    for (const id of snap.open) {
+      if (id === 'results') {
+        if (snap.results) { const c = this.showResults(snap.results.title, null, quiet); c.append(...snap.results.nodes); }
+      } else if (this.views.has(id)) this.show(id, quiet);
+    }
+    for (const a of DOCKED) {          // the one that was in front
+      const id = snap.active?.[a];
+      if (id && this.views.get(id)?.open && this.views.get(id).area === a) { this.areas[a].active = id; this._render(a); }
+    }
   }
 
   restore(layout) {
     this.saved = { views: {}, sizes: {}, collapsed: {}, ...(layout || {}) };
     for (const [k, v] of Object.entries(this.saved.sizes || {})) if (v) this.d.app.style.setProperty(k, v);
+    // a docked area starts empty: its saved size is kept for when a view opens there, its row is 0 until then (else
+    // an area nothing opens in keeps its height: a black empty band where the bottom panel was)
+    for (const a of DOCKED) {
+      const k = AREA_EL[a][2];
+      const cur = this.d.app.style.getPropertyValue(k);
+      if (cur && cur !== '0px') this[`_${a}Size`] = cur;
+      if (!this.areas[a].ids.length) this.d.app.style.setProperty(k, '0px');
+    }
     const c = this.saved.collapsed || {};
     this.d.app.classList.toggle('no-left', !!c.left);
-    for (const a of ['right', 'bottom']) this.areas[a].collapsed = !!c[a];
+    for (const a of DOCKED) this.areas[a].collapsed = !!c[a];
     this._areasChanged();
   }
 
@@ -34,7 +96,7 @@ export class Dock {
   isCollapsed(area) { return area === 'left' ? this.d.app.classList.contains('no-left') : !!this.areas[area]?.collapsed; }
   isEmpty(area) { return area === 'left' ? false : !this.areas[area]?.ids.length; }
   collapse(area, on = true) {
-    if (!['left', 'right', 'bottom'].includes(area)) throw new Error(`no area ${area} (left, right, bottom)`);
+    if (!['left', ...DOCKED].includes(area)) throw new Error(`no area ${area} (left, right, bottom, editor)`);
     if (area === 'left') this.d.app.classList.toggle('no-left', !!on);
     else { this.areas[area].collapsed = !!on; this._render(area); }
     if (!on) this._hidAll = null;
@@ -45,14 +107,14 @@ export class Dock {
   toggleArea(area) { return this.collapse(area, !this.isCollapsed(area)); }
   // hide every panel; the second press brings back the ones it hid
   hideAll() {
-    const open = ['left', 'right', 'bottom'].filter((a) => !this.isEmpty(a) && !this.isCollapsed(a));
+    const open = ['left', ...DOCKED].filter((a) => !this.isEmpty(a) && !this.isCollapsed(a));
     if (open.length) { for (const a of open) this.collapse(a, true); this._hidAll = open; }
     else for (const a of (this._hidAll || ['left', 'right', 'bottom'])) this.collapse(a, false);
     return this.areaState();
   }
   areaState() {
     const st = {};
-    for (const a of ['left', 'right', 'bottom']) {
+    for (const a of ['left', ...DOCKED]) {
       st[a] = { collapsed: this.isCollapsed(a), empty: this.isEmpty(a),
                 views: a === 'left' ? this.areas.left.ids.slice() : this.areas[a].ids.slice(), active: this.areas[a].active };
     }
@@ -68,8 +130,14 @@ export class Dock {
     }
     const st = this.d.app.style;
     const sizes = {};
-    for (const k of ['--right-w', '--bottom-h', '--left-w']) { const x = st.getPropertyValue(k); if (x && x !== '0px') sizes[k] = x; }
-    return { views, sizes, collapsed: { left: this.isCollapsed('left'), right: !!this.areas.right.collapsed, bottom: !!this.areas.bottom.collapsed } };
+    for (const k of ['--right-w', '--bottom-h', '--ebottom-h', '--left-w']) { const x = st.getPropertyValue(k); if (x && x !== '0px') sizes[k] = x; }
+    const projects = { ...(this.saved.projects || {}) };
+    const keep = (snap) => ({ open: snap.open.filter((id) => id !== 'results' && !this.views.get(id)?.transient), active: snap.active });
+    for (const [pid, snap] of this.byProject) projects[pid] = keep(snap);
+    if (this.project != null) projects[this.project] = keep(this._snapshot());
+    return { views, sizes, projects,
+             collapsed: { left: this.isCollapsed('left'), right: !!this.areas.right.collapsed, bottom: !!this.areas.bottom.collapsed,
+                          editor: !!this.areas.editor.collapsed } };
   }
   save() { clearTimeout(this._t); this._t = setTimeout(() => this.d.saveLayout(this.layout()), 400); }
 
@@ -80,7 +148,9 @@ export class Dock {
     const v = { id, owner, spec, title: spec.title || id, area, open: false, el: null, inst: null,
                 float: saved.float || null, transient: !!spec.transient };
     this.views.set(id, v);
-    if (saved.open && !spec.transient) setTimeout(() => this.views.get(id) === v && this.show(id, { focus: false }), 0);
+    const mine = !spec.global && this.project != null ? this.saved.projects?.[this.project] : null;
+    const open = mine ? mine.open.includes(id) : saved.open;
+    if (open && !spec.transient) setTimeout(() => this.views.get(id) === v && this.show(id, { focus: false, keepCollapsed: true }), 0);
     return v;
   }
 
@@ -106,6 +176,7 @@ export class Dock {
       v.el.dataset.view = v.id;
       v.el.tabIndex = -1;
     }
+    if (v.spec?.keys) v.el._keys = v.spec.keys;          // the view's own keys while the focus is in it (app.js panelKeys)
     return v.el;
   }
 
@@ -141,7 +212,7 @@ export class Dock {
     if (v.area === 'float') { v.fw.style.zIndex = String(++this.z); }
     else {
       this.areas[v.area].active = id;
-      if (this.isCollapsed(v.area)) {
+      if (this.isCollapsed(v.area) && !opts.keepCollapsed) {
         if (v.area === 'left') this.d.app.classList.remove('no-left'); else this.areas[v.area].collapsed = false;
         this._areasChanged();
       }
@@ -203,10 +274,10 @@ export class Dock {
     const { $, app } = this.d;
     if (area === 'left') return this._renderLeft();
     const a = this.areas[area];
-    const root = $(`#${area}`), split = $(`#split-${area}`);
+    const [rootSel, splitSel, k] = AREA_EL[area];
+    const root = $(rootSel), split = $(splitSel);
     this._areasChanged();
     if (a.ids.length && a.collapsed) {          // collapsed: hidden, but the views stay in the DOM
-      const k = area === 'right' ? '--right-w' : '--bottom-h';
       const cur = app.style.getPropertyValue(k);
       if (cur && cur !== '0px') this[`_${area}Size`] = cur;
       app.style.setProperty(k, '0px');
@@ -215,7 +286,6 @@ export class Dock {
     }
     if (!a.ids.length) {
       root.classList.add('hidden'); split.classList.add('hidden');
-      const k = area === 'right' ? '--right-w' : '--bottom-h';
       const cur = app.style.getPropertyValue(k);
       if (cur && cur !== '0px') this[`_${area}Size`] = cur;
       app.style.setProperty(k, '0px');
@@ -234,9 +304,8 @@ export class Dock {
     }
     const wasHidden = root.classList.contains('hidden') || root.style.display === 'none';
     root.classList.remove('hidden'); split.classList.remove('hidden');
-    const k = area === 'right' ? '--right-w' : '--bottom-h';
     const cur = app.style.getPropertyValue(k);
-    if (wasHidden || !cur || cur === '0px') app.style.setProperty(k, this[`_${area}Size`] || this.saved.sizes?.[k] || (area === 'right' ? '42vw' : '34vh'));
+    if (wasHidden || !cur || cur === '0px') app.style.setProperty(k, this[`_${area}Size`] || this.saved.sizes?.[k] || ({ right: '42vw', bottom: '34vh', editor: '45%' })[area]);
     const tabs = root.querySelector('.dock-tabs');
     tabs.innerHTML = a.ids.map((id) => {
       const v = this.views.get(id);
@@ -332,7 +401,7 @@ export class Dock {
     if (!on) return;
     const z = document.createElement('div');
     z.id = 'dock-zones';
-    z.innerHTML = ['left', 'right', 'bottom', 'float'].map((a) => `<div class="dz dz-${a}" data-area="${a}">${a === 'float' ? 'float' : a}</div>`).join('');
+    z.innerHTML = ['left', 'right', 'bottom', 'editor', 'float'].map((a) => `<div class="dz dz-${a}" data-area="${a}">${a === 'editor' ? 'editor bottom' : a}</div>`).join('');
     for (const el of z.querySelectorAll('.dz')) {
       el.ondragover = (e) => { e.preventDefault(); el.classList.add('on'); };
       el.ondragleave = () => el.classList.remove('on');
@@ -356,14 +425,14 @@ export class Dock {
     const v = this.views.get(id);
     if (!v) return;
     const items = [
-      ...['left', 'right', 'bottom', 'float'].filter((a) => a !== v.area).map((a) => ({ title: a === 'float' ? 'Float' : `Move to ${a[0].toUpperCase()}${a.slice(1)}`, run: () => this.move(id, a) })),
+      ...['left', 'right', 'bottom', 'editor', 'float'].filter((a) => a !== v.area).map((a) => ({ title: a === 'float' ? 'Float' : `Move to ${AREA_TITLES[a]}`, run: () => this.move(id, a) })),
       { title: 'Close', run: () => this.hide(id) },
     ];
     this.d.contextMenu(items, anchor);
   }
 
   // ----------------------------------------------------------------- the built-in results view (bottom)
-  showResults(title, el) {
+  showResults(title, el, opts = { focus: false }) {
     if (!this.views.has('results')) {
       this.register('results', { title, area: 'bottom', transient: true, create: () => ({}) }, 'ide');
     }
@@ -374,7 +443,7 @@ export class Dock {
     c.classList.add('results');
     if (el) c.appendChild(el);
     v.inst = v.inst || {};
-    this.show('results', { focus: false });
+    this.show('results', opts);
     this._render(v.area === 'float' ? 'bottom' : v.area);
     return c;
   }
@@ -564,6 +633,12 @@ export class PluginHost {
         active: () => d.editor.active(),
         highlight: (id, range, message, kind) => d.editor.highlight(id, range, message, kind),
         clear: (id) => d.editor.clear(id),
+        diff: (o) => d.editor.diff(o),
+        diffMark: (key, side, id, range, kind) => d.editor.diffMark(key, side, id, range, kind),
+        diffUnmark: (key, id) => d.editor.diffUnmark(key, id),
+        diffShow: (key, side, line) => d.editor.diffShow(key, side, line),
+        hasDiff: (key) => d.editor.hasDiff(key),
+        blinkTab: (key, ms) => d.editor.blinkTab(key, ms),
       },
       project: () => d.project(),
       projects: () => d.projects(),
@@ -576,6 +651,9 @@ export class PluginHost {
       },
       agent: {
         send: (text, meta) => d.call('agent_send', { text, meta: { plugin: name, ...(meta || {}) } }),
+        // the project's session (voice and ide.agent.send go to it): set it, read it
+        use: (sessionId) => d.call('set_agent_session', { session_id: sessionId || null }),
+        current: () => d.call('voice_session').catch(() => null),
         skill: (skill, args, text) => d.call('agent_send', {
           text: `/${skill}${args && Object.keys(args).length ? ` ${JSON.stringify(args)}` : ''}${text ? `\n\n${text}` : ''}`,
           meta: { plugin: name, skill } }),

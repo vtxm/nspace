@@ -94,5 +94,6 @@ def setup(ctx):
         return ServerLaunch(cmd + ["-data", str(ws)], env=env, settings=settings,
                             init_options={"settings": settings, "extendedClientCapabilities": {"classFileContentsSupport": False}})
 
-    ctx.service.languages.register(LanguageSpec("java", (".java",), "java", ("tree_sitter_java", "language"), launch), ctx.name)
+    ctx.service.languages.register(LanguageSpec("java", (".java",), "java", ("tree_sitter_java", "language"), launch,
+                                                title="Eclipse JDT LS"), ctx.name)
     ctx.on_unload(lambda: ctx.service.languages.unregister_owner(ctx.name))

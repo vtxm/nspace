@@ -1,0 +1,312 @@
+{
+ "dsl": "execviz/1",
+ "id": "DEMO-GROUPING",
+ "kind": "bug",
+ "title": "Поток apply ждёт lock, а raft RPC ждёт место в общем ring F: запись встаёт",
+ "initial": "K — клиент, шлёт запись; A — нода, на ней потоки raft RPC, apply stripe и stripe S, и компоненты group G1 и group G2.",
+ "baseline": {
+  "name": "до PR"
+ },
+ "alternatives": [
+  {
+   "id": "after",
+   "name": "после PR",
+   "kind": "normal"
+  }
+ ],
+ "narration": {
+  "blocks": [
+   {
+    "alternative": "after",
+    "from": 5,
+    "to": 6,
+    "intro": "А теперь те же шаги после PR.",
+    "outro": "Возвращаемся к коду до PR."
+   }
+  ]
+ },
+ "actors": [
+  {
+   "id": "K",
+   "type": "client",
+   "name": "client K"
+  },
+  {
+   "id": "A",
+   "type": "node",
+   "name": "node A"
+  },
+  {
+   "id": "g1",
+   "type": "component",
+   "name": "group G1",
+   "in": "A"
+  },
+  {
+   "id": "g2",
+   "type": "component",
+   "name": "group G2",
+   "in": "A"
+  },
+  {
+   "id": "rpc",
+   "type": "thread",
+   "name": "raft RPC",
+   "in": "A"
+  },
+  {
+   "id": "ap",
+   "type": "thread",
+   "name": "apply stripe",
+   "in": "A"
+  },
+  {
+   "id": "S",
+   "type": "thread",
+   "name": "stripe S",
+   "in": "A"
+  }
+ ],
+ "objects": [
+  {
+   "id": "buf",
+   "type": "state",
+   "name": "rpc buffer",
+   "at": "A",
+   "state": "empty"
+  },
+  {
+   "id": "ringS",
+   "type": "counter",
+   "name": "ring S",
+   "at": "S",
+   "state": "0 pending"
+  },
+  {
+   "id": "lk",
+   "type": "lock",
+   "name": "lock G1",
+   "at": "g1",
+   "state": "free"
+  },
+  {
+   "id": "lk2",
+   "type": "lock",
+   "name": "lock G2",
+   "at": "g2",
+   "state": "free"
+  },
+  {
+   "id": "wl",
+   "type": "log",
+   "name": "write log",
+   "at": "A",
+   "state": "index 41"
+  },
+  {
+   "id": "rf",
+   "type": "counter",
+   "name": "FSM ring F",
+   "at": "A",
+   "state": "15 / 16"
+  }
+ ],
+ "links": [
+  {
+   "type": "refers",
+   "from": "rpc",
+   "to": "buf",
+   "label": "owns"
+  },
+  {
+   "type": "refers",
+   "from": "ap",
+   "to": "rf",
+   "label": "drains"
+  },
+  {
+   "type": "refers",
+   "from": "ap",
+   "to": "wl",
+   "label": "reads"
+  }
+ ],
+ "steps": [
+  {
+   "at": "t1",
+   "text": "Клиент K шлёт запись на ноду A. Её принимает поток raft RPC и кладёт в свой буфер.",
+   "ops": [
+    {
+     "op": "send",
+     "from": "K",
+     "to": "rpc",
+     "id": "m1",
+     "label": "append x=1"
+    },
+    {
+     "op": "set",
+     "id": "buf",
+     "by": "rpc",
+     "state": "x=1",
+     "tone": "progress"
+    }
+   ]
+  },
+  {
+   "text": "Raft RPC дописывает запись в общий write log: теперь там индекс 42.",
+   "ops": [
+    {
+     "op": "set",
+     "id": "wl",
+     "by": "rpc",
+     "state": "index 42",
+     "tone": "good",
+     "ev": "appended"
+    },
+    {
+     "op": "link",
+     "type": "refers",
+     "from": "rpc",
+     "to": "wl",
+     "id": "lw1",
+     "label": "appends"
+    }
+   ]
+  },
+  {
+   "text": "Дальше задачу надо положить в общий FSM ring F. Но он заполнен, и raft RPC ждёт свободного места.",
+   "ops": [
+    {
+     "op": "set",
+     "id": "rf",
+     "by": "rpc",
+     "state": "16 / 16 full",
+     "tone": "warn"
+    },
+    {
+     "op": "wait",
+     "by": "rpc",
+     "on": "rf",
+     "label": "ring full"
+    }
+   ]
+  },
+  {
+   "text": "Тем временем поток stripe S берёт lock group G1 и держит его, пока разбирает свой ring S.",
+   "ops": [
+    {
+     "op": "acquire",
+     "by": "S",
+     "lock": "lk",
+     "mode": "X"
+    },
+    {
+     "op": "set",
+     "id": "ringS",
+     "by": "S",
+     "state": "3 pending",
+     "tone": "progress"
+    }
+   ]
+  },
+  {
+   "baseline": {
+    "text": "До PR apply stripe сначала берёт lock G1 и только потом разбирает ring F. Lock занят, и apply stripe ждёт.",
+    "ops": [
+     {
+      "op": "wait",
+      "by": "ap",
+      "on": "lk",
+      "label": "before draining",
+      "after": "appended"
+     }
+    ]
+   },
+   "after": {
+    "text": "После PR apply stripe сначала переносит задачи из ring F в свою apply queue, без lock. В ring F освобождается место, и raft RPC просыпается.",
+    "ops": [
+     {
+      "op": "create",
+      "id": "aq",
+      "type": "state",
+      "name": "apply queue",
+      "at": "ap",
+      "state": "16 tasks",
+      "tone": "progress"
+     },
+     {
+      "op": "link",
+      "type": "refers",
+      "from": "ap",
+      "to": "aq",
+      "id": "laq",
+      "label": "moves to"
+     },
+     {
+      "op": "set",
+      "id": "rf",
+      "by": "ap",
+      "state": "0 / 16",
+      "tone": "good",
+      "after": "appended"
+     },
+     {
+      "op": "wake",
+      "by": "rpc",
+      "on": "rf"
+     }
+    ]
+   }
+  },
+  {
+   "baseline": {
+    "result": true,
+    "text": "Итог до PR: raft RPC ждёт ring F, ring F разбирает apply stripe, а он ждёт lock. Новые записи встают, пока stripe S не отпустит lock.",
+    "ops": [
+     {
+      "op": "violation",
+      "text": "appends stall: ring F is drained only under the lock",
+      "at": [
+       "rf",
+       "rpc",
+       "ap"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "result": true,
+    "text": "Итог после PR: raft RPC снова принимает записи. Stripe S отпускает lock, и apply stripe берёт его, чтобы применить свою очередь.",
+    "ops": [
+     {
+      "op": "set",
+      "id": "buf",
+      "by": "rpc",
+      "state": "empty",
+      "tone": "good"
+     },
+     {
+      "op": "release",
+      "by": "S",
+      "lock": "lk"
+     },
+     {
+      "op": "acquire",
+      "by": "ap",
+      "lock": "lk",
+      "mode": "X"
+     },
+     {
+      "op": "success",
+      "text": "appends go on while the lock is held",
+      "at": [
+       "rf",
+       "rpc",
+       "aq"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

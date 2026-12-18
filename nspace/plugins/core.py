@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import time
 from pathlib import Path
 
 from nspace import logs
@@ -59,6 +57,66 @@ def setup(ctx):
         return state
 '''
 
+# a data collector: the skeleton only - what to collect, from where and how is for the user's agent to write, from
+# the infrastructure the user (or the company) has; the secrets it needs are declared, the IDE asks the user for them
+COLLECTOR_BACKEND = '''"""{description}
+
+A collector: on a schedule it fetches data from a system the user works with (CI, tracker, code review, monitoring,
+chat...) and keeps what matters in nspace (ctx.store), where the IDE, the agent and other plugins find it.
+
+AGENT: this is a skeleton. Write the collection from the user's actual infrastructure - ask the user, or look at what
+they use (CLIs on PATH: gh, tc, glab, jira, kubectl...; URLs in their configs; the company's docs). Rules:
+- A CLI that keeps its own login (gh, tc, az, gcloud...) needs no secret here: call it with ctx.run([...]).
+- An API token or password: declare it in SECRETS (below) and read it with ctx.secrets.get(name) at the moment of the
+  request; never store it, log it, print it, put it in a file, a URL or a tool result, and never ask the user to paste
+  it into the chat. The IDE asks the user for it on the plugin's first start (encrypted by the OS: nspace/secrets.py).
+- A token the server rejects (401/403): await ctx.secrets.ask(name, "rejected by <server>") - the user is asked again.
+- Keep the data in ctx.store (entities, records, props); events on the bus let the window and agents react.
+"""
+from nspace.secrets import SecretMissing
+
+NAME = "{name}"
+DESCRIPTION = "{description}"
+MODES = ("full", "collector")       # the backend, or a collector next to the data (where = "collector")
+DEFAULTS = {{"where": "any", "interval": "every 15m", "url": ""}}   # [plugins.{name}] in the config overrides these
+
+# the secrets this plugin needs: name -> what the user sees in the dialog (title, where to get it, a link)
+SECRETS = {{
+    # AGENT: the real ones, e.g.
+    # "{name}.token": {{"title": "<System> API token", "help": "read-only rights are enough", "url": "https://..."}},
+}}
+
+
+def setup(ctx):
+    @ctx.schedule("collect", ctx.config["interval"])
+    async def collect(ev):
+        try:
+            # AGENT: fetch and store. E.g. with a token:
+            #   token = ctx.secrets.get("{name}.token")
+            #   http = await ctx.http()
+            #   async with http.get(ctx.config["url"] + "/api/...", headers={{"Authorization": f"Bearer {{token}}"}}) as r:
+            #       if r.status in (401, 403):
+            #           return await ctx.secrets.ask("{name}.token", f"{{ctx.config['url']}} rejected it")
+            #       data = await r.json()
+            # or a CLI that is logged in by itself:
+            #   code, out, err = await ctx.run(["gh", "pr", "list", "--json", "number,title"])
+            # or a CLI that takes the token from the environment (only the child process gets it):
+            #   await ctx.run(["tool", "..."], env=ctx.secrets.env({{"TOOL_TOKEN": "{name}.token"}}))
+            # then: await ctx.store....  /  await ctx.emit("{name}.updated", {{...}})
+            pass
+        except SecretMissing as e:
+            ctx.log.info("waiting for the secret %s (the IDE asks the user)", e)
+
+    @ctx.secrets.on_change
+    async def secret_changed(name, is_set):
+        if is_set:
+            await collect({{}})          # the user entered it: collect now
+
+    @ctx.tool("{name}_status", "What {name} collected last", {{}})
+    async def status(args, call):
+        return {{"secrets": {{n: ctx.secrets.has(n) for n in SECRETS}}}}
+'''
+
 PACKAGE_UI = '''// {description}
 // The window part of the plugin {name}. Everything registered through `ide` is removed on reload.
 // API: the tool plugin_api (nspace/plugin_api.md).
@@ -97,7 +155,8 @@ its window with `ide_command(id="{name}.show")`.
 
 
 def _session(args, call) -> str | None:
-    return call.session_id or args.get("session")
+    """The session a tool is about: the one named in the arguments, else the caller's."""
+    return args.get("session") or call.session_id
 
 
 def setup(ctx):
@@ -152,12 +211,13 @@ def setup(ctx):
 
     @ctx.tool("plugin_scaffold", "Create a working plugin in the first user plugin directory and load it. "
                                  "parts: backend (Python: tools, rpc, events, jobs), ui (a window part for the IDE: "
-                                 "commands, views), skill (an agent skill shipped with it). Without parts: a one-file "
+                                 "commands, views), collector (a skeleton of a data collector: schedule, declared secrets - write the collection "
+                                 "for the user's infrastructure), skill (an agent skill shipped with it). Without parts: a one-file "
                                  "backend plugin. Then edit the files: a saved change reloads the plugin; "
                                  "plugin_check and plugin_logs show what went wrong. API: plugin_api",
               {"name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "description": {"type": "string"},
                "title": {"type": "string"},
-               "parts": {"type": "array", "items": {"type": "string", "enum": ["backend", "ui", "skill"]}}},
+               "parts": {"type": "array", "items": {"type": "string", "enum": ["backend", "collector", "ui", "skill"]}}},
               required=["name"])
     async def plugin_scaffold(args, call):
         dirs = s.config.get("plugins.dirs", [])
@@ -181,7 +241,10 @@ def setup(ctx):
             (pd / "plugin.toml").write_text(f'name = "{name}"\ntitle = "{title}"\ndescription = "{desc}"\nversion = "0.1.0"\n',
                                             encoding="utf-8")
             files = [pd / "plugin.toml"]
-            if "backend" in parts:
+            if "collector" in parts:
+                (pd / "__init__.py").write_text(COLLECTOR_BACKEND.format(**fmt), encoding="utf-8")
+                files.append(pd / "__init__.py")
+            elif "backend" in parts:
                 (pd / "__init__.py").write_text(PACKAGE_BACKEND.format(**fmt), encoding="utf-8")
                 files.append(pd / "__init__.py")
             if "ui" in parts:
@@ -387,6 +450,10 @@ def setup(ctx):
         sid = _session(args, call)
         if not sid:
             raise ValueError("no session: call session_bind first or pass session")
+        if call.session_id and args.get("session"):     # taking marks them delivered: only your own messages
+            other = await s.sessions.resolve(args["session"])
+            if other and other["id"] != call.session_id:
+                raise ValueError("inbox_read takes only your own messages; session_info shows another session's count")
         rows = await s.sessions.wait_and_take(sid, "mcp", min(float(args.get("wait_seconds", 0)), 300))
         return format_inbox(rows) if rows else "no messages"
 

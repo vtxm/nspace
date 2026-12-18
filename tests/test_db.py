@@ -1,4 +1,3 @@
-import importlib
 import sys
 import tempfile
 import threading
@@ -57,7 +56,7 @@ class MigrateTest(unittest.TestCase):
         def writer(n):
             try:
                 for i in range(200):
-                    self.db.tx(lambda c: c.execute("INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)",
+                    self.db.tx(lambda c, i=i: c.execute("INSERT INTO kv (key, value, updated_at) VALUES (?, ?, ?)",
                                                    (f"{n}-{i}", "x", time.time())))
             except Exception as e:  # noqa: BLE001
                 errors.append(e)

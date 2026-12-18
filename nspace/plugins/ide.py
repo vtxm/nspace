@@ -55,17 +55,17 @@ def setup(ctx):
     async def ide_views(args, call):
         return await s.frontend_call(window(args, call), "ide.views", {})
 
-    @ctx.tool("ide_view", "Show, hide or move an IDE window (view): area left | right | bottom | float",
+    @ctx.tool("ide_view", "Show, hide or move an IDE window (view): area left | right | bottom | editor (the editor's bottom panel, under the code) | float",
               {"id": {"type": "string"}, "action": {"type": "string", "enum": ["show", "hide", "toggle", "move"]},
-               "area": {"type": "string", "enum": ["left", "right", "bottom", "float"]}, **FE}, required=["id"])
+               "area": {"type": "string", "enum": ["left", "right", "bottom", "editor", "float"]}, **FE}, required=["id"])
     async def ide_view(args, call):
         return await s.frontend_call(window(args, call), "ide.view",
                                      {"id": args["id"], "action": args.get("action", "show"), "area": args.get("area")})
 
-    @ctx.tool("ide_layout", "The IDE's panels (left, right, bottom): which are collapsed, which views each holds; "
+    @ctx.tool("ide_layout", "The IDE's panels (left, right, bottom, editor: under the editors): which are collapsed, which views each holds; "
                             "collapse or expand one, or hide them all (again: bring them back). A collapsed panel keeps its tabs",
               {"action": {"type": "string", "enum": ["state", "collapse", "expand", "toggle", "hide_all"]},
-               "area": {"type": "string", "enum": ["left", "right", "bottom"]}, **FE})
+               "area": {"type": "string", "enum": ["left", "right", "bottom", "editor"]}, **FE})
     async def ide_layout(args, call):
         a = args.get("action") or "state"
         if a in ("collapse", "expand", "toggle") and not args.get("area"):

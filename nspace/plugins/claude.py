@@ -13,7 +13,7 @@ import asyncio
 import json
 import time
 
-from nspace.agent.claude import run_pipe, scan_transcripts
+from nspace.agent.claude import app_sessions, run_pipe, scan_transcripts
 from nspace.agent.sessions import format_inbox
 
 def _load(p):
@@ -49,13 +49,29 @@ def setup(ctx):
         if not seen:
             seen = await asyncio.to_thread(_load, state_file)
         infos, new_seen = await asyncio.to_thread(scan_transcripts, ctx.path(projects), seen)
+        app = await asyncio.to_thread(app_sessions)        # the desktop app's titles, archived, scheduled, parents
         for i in infos:
+            i["app"] = app.get(i["id"]) or {}
             await s.register_session(i["id"], name=i["title"], cwd=i["cwd"], branch=i["branch"], transcript=i["transcript"],
                                      status="seen", seen=i["last_seen"],
                                      data={"started": i["started_at"], "messages": i["messages"], "model": i["model"],
                                            "tokens_in": i["input_tokens"], "tokens_out": i["output_tokens"],
                                            "tokens_cache_read": i["cache_read_tokens"],
-                                           "custom_title": i["custom_title"], "summary": i["summary"]})
+                                           "custom_title": i["custom_title"], "summary": i["summary"],
+                                           **({"app_title": i["app"].get("title"), "archived": i["app"].get("archived"),
+                                               "scheduled": i["app"].get("scheduled"), "parent": i["app"].get("parent"),
+                                               "app_id": i["app"].get("app_id")} if i["app"] else {})})
+        # archived / unarchived in the app without a new line in the transcript: its flags still change
+        known = {i["id"] for i in infos}
+        for sid, m in app.items():
+            if sid in known:
+                continue
+            old = await s.sessions.get(sid) if s.db is not None else None
+            d = (old or {}).get("data") or {}
+            if old and (d.get("archived") != m["archived"] or d.get("app_title") != m["title"]):
+                await s.register_session(sid, status=old.get("status") or "seen", seen=old.get("last_seen"),
+                                         data={"app_title": m["title"], "archived": m["archived"], "scheduled": m["scheduled"],
+                                               "parent": m["parent"], "app_id": m["app_id"]})
         seen = new_seen
         await asyncio.to_thread(_save, state_file, seen)
         return {"sessions": len(infos)}

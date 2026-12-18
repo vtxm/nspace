@@ -1,0 +1,382 @@
+// Agents: the agent sessions of the project on the left (Ctrl+2 in the switcher), the chat of the chosen session on
+// the right (Ctrl+4). Connect the project to an agent (Claude Code) and the service follows its sessions in the
+// project's folder. A click on a session opens its chat and makes it the project's session (voice and plugins send
+// there); Enter in the chat sends a message into the session's inbox (hooks / MCP / pipe deliver it). Children
+// (subagents, sessions started by a session) are under their session. Archived and scheduler-made sessions are left
+// out unless "Show archived". The agent writes into the chat too: ide_command('agents.chat.send', {text}).
+// how a queued message reaches the session (chat rpc: delivery)
+const DELIVERY = {
+  channel: 'Delivering through the nspace channel…',
+  mcp: 'Waits for the agent\'s next call to nspace: the session does not listen yet. nspace asks a new session to start its listener when it begins its first turn; in an older one ask the agent to run `nspace listen` with the Monitor tool',
+  listen: 'Delivering: the session listens to nspace (nspace listen), its agent gets the message at once',
+  restart: 'nspace is not in this session yet: it was started before nspace\'s MCP server was registered for the project. Restart the session (close it and resume it in Claude), then the message is delivered',
+  none: 'nspace is not registered for this project: Connect Claude in the Agents panel, then restart the session',
+};
+export function activate(ide) {
+  const css = document.createElement('style');
+  css.textContent = `
+    .ag { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+    .ag-head { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--border); color: var(--fg2); }
+    .ag-head .grow { flex: 1; }
+    .ag-list { flex: 1; overflow: auto; outline: none; }
+    .ag-row { display: flex; align-items: center; gap: 6px; padding: 3px 8px; cursor: pointer; white-space: nowrap; }
+    .ag-row:hover { background: var(--hover); }
+    .ag-row.sel { background: var(--sel); color: var(--selfg); }
+    .ag-row .tw { width: 12px; color: var(--mut); text-align: center; flex: none; }
+    .ag-row .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mut); flex: none; }
+    .ag-row .dot.on { background: var(--st-new); }
+    .ag-row .t { overflow: hidden; text-overflow: ellipsis; flex: 1; }
+    .ag-row .w { color: var(--mut); font-size: .9em; }
+    .ag-row.arch .t { color: var(--mut); font-style: italic; }
+    .ag-empty { padding: 12px; color: var(--fg2); line-height: 1.6; }
+    .ag-empty button { margin-top: 6px; }
+    .ag-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+    .ag-msgs { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 16px; }
+    .ag-m { line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: var(--fg); }
+    /* a message and, under it, always there, its copy button (two squares) */
+    .ag-w { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+    .ag-w.user { align-items: flex-end; }
+    .ag-w.assistant { align-items: stretch; } .ag-w.assistant > .ag-cp { align-self: flex-start; }
+    .ag-w > .ag-m.user { align-self: auto; }
+    .ag-cp { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0;
+      border: 0; border-radius: 4px; background: none; color: var(--mut); cursor: pointer; }
+    .ag-cp svg { width: 14px; height: 14px; }
+    .ag-cp:hover { color: var(--fg); background: var(--bg3); }
+    .ag-cp.done { color: var(--acc); }
+    .ag-m.user { align-self: flex-end; max-width: 85%; background: var(--bg3); border-radius: 8px; padding: 5px 9px; }
+    .ag-m.tool { font-family: var(--ed-font); font-size: .88em; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ag-m.tool::before { content: '▸ '; color: var(--mut); }
+    .ag-m.queued { opacity: .75; border: 1px dashed var(--border); }
+    .ag-m.ide::after { content: '  · IDE'; color: var(--mut); font-size: .85em; }
+    .ag-m.sent::after { content: '  · IDE, delivered'; }
+    .ag-m.queued::after { content: '  · queued'; color: var(--mut); font-size: .85em; }
+    .ag-m.speak::before { content: '🔊 '; }
+    .ag-m.voicing { opacity: .7; border: 1px dashed var(--border); font-style: italic; }
+    .ag-tools .ag-m.after-speak { white-space: normal; color: var(--fg2); padding-left: 12px; }
+    .ag-m pre { background: var(--bg2); padding: 6px 8px; border-radius: 4px; overflow: auto; white-space: pre; font-family: var(--ed-font); font-size: .9em; }
+    .ag-m code { font-family: var(--ed-font); font-size: .92em; background: var(--bg2); padding: 0 3px; border-radius: 3px; }
+    .ag-tools { color: var(--fg2); font-size: .9em; }
+    .ag-tools summary { cursor: pointer; color: var(--mut); list-style: none; }
+    .ag-tools summary::before { content: '▸ '; } .ag-tools[open] summary::before { content: '▾ '; }
+    .ag-tools .ag-m.tool { padding-left: 12px; }
+    .ag-note { align-self: center; color: var(--mut); font-size: .85em; border-top: 1px solid var(--border); padding-top: 4px; }
+    .ag-input { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--bg2); align-items: flex-end; }
+    .ag-input textarea { flex: 1; resize: none; min-height: 4.6em; max-height: 16em; background: var(--edit); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; outline: none; }
+    .ag-input textarea:focus { border-color: var(--acc); }
+    .ag-act { padding: 2px 8px 4px; background: var(--bg2); font-size: .9em; color: var(--fg2); }
+    .ag-act:empty { display: none; }
+    .ag-act .it { display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; line-height: 1.6; }
+    .ag-act .nm { color: var(--fg); } .ag-act .dt { overflow: hidden; text-overflow: ellipsis; color: var(--mut); }
+    .ag-act .it.failed .ic { color: #e06c75; } .ag-act .it.done .ic { color: #98c379; }
+    .ag-act .it.running .ic { display: inline-block; animation: ag-spin 1s linear infinite; }
+    @keyframes ag-spin { to { transform: rotate(360deg); } }
+    .ag-act .play { margin-left: auto; flex: none; border: 1px solid var(--acc); color: var(--acc); background: transparent; border-radius: 3px; padding: 0 8px; cursor: pointer; font: inherit; }
+    .ag-act .play:hover { background: var(--acc); color: var(--bg); }
+    .ag-send { flex: none; width: 26px; height: 26px; padding: 0; border: none; border-radius: 50%; background: transparent;
+      color: var(--mut); cursor: pointer; display: grid; place-items: center; }
+    .ag-send:hover:not(:disabled) { color: var(--acc); background: var(--hover); }
+    .ag-send:disabled { opacity: .35; cursor: default; }`;
+  document.head.appendChild(css);
+  ide.onDispose(() => css.remove());
+
+  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const ago = (t) => {
+    if (!t) return '';
+    const s = Date.now() / 1000 - t;
+    return s < 60 ? 'now' : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+  };
+  // a little markdown: ``` blocks, `code`, the rest as text
+  const md = (t) => esc(t).replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, (_, c) => `<pre>${c}</pre>`).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+
+  const root = () => ide.project()?.root || '';
+  const st = { list: null, chat: null, perProject: new Map(), archived: ide.storage.get('archived', false), timer: null, voice: null };
+  const mine = () => {
+    const k = root();
+    if (!st.perProject.has(k)) st.perProject.set(k, { connected: null, sessions: [], open: new Set(), sel: ide.storage.get(`sel:${k}`, null), chats: new Map() });
+    return st.perProject.get(k);
+  };
+  const keyOf = (s) => (s ? `${s.id}${s.child ? `/${s.child}` : ''}` : '');
+
+  // ------------------------------------------------------------------------------------------- the list (left)
+  async function loadList() {
+    const p = mine(), r = root();
+    if (!r) { p.connected = []; return drawList(); }
+    try {
+      const a = await ide.backend.call('agents', { root: r });
+      p.connected = a.connected; p.available = a.available;
+      p.sessions = a.connected.length ? (await ide.backend.call('sessions', { root: r, archived: st.archived })).sessions : [];
+    } catch (e) { p.error = String(e.message || e); }
+    if (r === root()) drawList();
+  }
+  function rows() {
+    const p = mine(), out = [];
+    const walk = (xs, depth, parent) => {
+      for (const s of xs) {
+        const kids = [...(s.sessions || []), ...(s.children || []).map((c) => ({ ...c, child: c.id, id: s.id, sub: true }))];
+        const key = s.sub ? `${s.id}/${s.child}` : s.id;
+        out.push({ s, depth, key, kids: kids.length, parent });
+        if (kids.length && p.open.has(key)) walk(kids, depth + 1, key);
+      }
+    };
+    walk(p.sessions, 0, null);
+    return out;
+  }
+  function drawList() {
+    const el = st.list; if (!el) return;
+    const p = mine();
+    const head = el.querySelector('.ag-head'), list = el.querySelector('.ag-list');
+    const names = (p.connected || []).map((a) => p.available?.[a] || a).join(', ');
+    head.innerHTML = `<span>${esc(names || 'No agent')}</span><span class="grow"></span>
+      <button class="tb" data-a="refresh" title="Refresh">⟳</button><button class="tb" data-a="menu" title="More">⋯</button>`;
+    if (!root()) { list.innerHTML = '<div class="ag-empty">No project</div>'; return; }
+    if (p.connected && !p.connected.length) {
+      list.innerHTML = `<div class="ag-empty">No agent is connected to this project.<br>
+        Connected, its sessions in the project's folder are followed: the list here, their chats on the right.<br>
+        ${Object.entries(p.available || { claude: 'Claude Code' }).map(([k, v]) => `<button class="btn" data-connect="${esc(k)}">Connect ${esc(v)}</button>`).join(' ')}</div>`;
+      return;
+    }
+    const rs = rows();
+    if (!rs.length) { list.innerHTML = `<div class="ag-empty">${p.error ? esc(p.error) : 'No sessions in this project yet'}</div>`; return; }
+    const selKey = keyOf(p.sel);
+    list.innerHTML = rs.map((r, i) => `<div class="ag-row ${r.key === selKey ? 'sel' : ''} ${r.s.archived ? 'arch' : ''}" data-i="${i}" style="padding-left:${8 + r.depth * 14}px" title="${esc(r.s.title)}">
+      <span class="tw">${r.kids ? (p.open.has(r.key) ? '⌄' : '›') : ''}</span><span class="dot ${r.s.active ? 'on' : ''}"></span>
+      <span class="t">${esc(r.s.title || r.s.id)}</span><span class="w">${ago(r.s.last_seen)}</span></div>`).join('');
+  }
+  function choose(r) {
+    const p = mine();
+    p.sel = { id: r.s.id, child: r.s.child || null, title: r.s.title, sub: !!r.s.sub };
+    ide.storage.set(`sel:${root()}`, p.sel);          // the project's chat comes back after a restart
+    if (!r.s.sub) ide.agent.use(r.s.id).catch(() => {});     // voice and ide.agent.send go here now
+    drawList();
+    ide.views.show('agents.chat', { focus: false });
+    drawChat(true);
+  }
+
+  ide.views.register('agents.sessions', {
+    title: 'Agents', area: 'left', description: 'agent sessions of the project', switcher: '2',
+    global: true,                          // one list for all projects: it shows the active project's sessions itself
+    create(el) {
+      el.innerHTML = '<div class="ag"><div class="ag-head"></div><div class="ag-list" tabindex="0"></div></div>';
+      st.list = el;
+      const list = el.querySelector('.ag-list');
+      el.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-connect]');
+        if (b) { await ide.backend.call('connect', { root: root(), agent: b.dataset.connect }); return loadList(); }
+        const a = e.target.closest('[data-a]');
+        if (a?.dataset.a === 'refresh') return loadList();
+        if (a?.dataset.a === 'menu') {
+          const p = mine();
+          return ide.ui.menu([
+            { title: st.archived ? '✓ Show archived and scheduled' : 'Show archived and scheduled', run: () => { st.archived = !st.archived; ide.storage.set('archived', st.archived); loadList(); } },
+            ...(p.connected || []).map((x) => ({ title: `Disconnect ${p.available?.[x] || x}`, run: async () => { await ide.backend.call('disconnect', { root: root(), agent: x }); loadList(); } })),
+            ...Object.entries(p.available || {}).filter(([k]) => !(p.connected || []).includes(k)).map(([k, v]) => ({ title: `Connect ${v}`, run: async () => { await ide.backend.call('connect', { root: root(), agent: k }); loadList(); } })),
+          ], { x: e.clientX, y: e.clientY });
+        }
+        const row = e.target.closest('.ag-row');
+        if (!row) return;
+        const r = rows()[+row.dataset.i];
+        if (e.target.closest('.tw') && r.kids) { const o = mine().open; o.has(r.key) ? o.delete(r.key) : o.add(r.key); return drawList(); }
+        choose(r);
+      });
+      list.addEventListener('keydown', (e) => {
+        const rs = rows(), p = mine();
+        let i = rs.findIndex((r) => r.key === keyOf(p.sel));
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          i = Math.max(0, Math.min(rs.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+          if (rs[i]) { p.sel = { id: rs[i].s.id, child: rs[i].s.child || null, title: rs[i].s.title, sub: !!rs[i].s.sub }; drawList(); }
+        } else if (e.key === 'Enter' && rs[i]) { choose(rs[i]); ide.views.show('agents.chat'); }
+        else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && rs[i]?.kids) {
+          e.key === 'ArrowRight' ? p.open.add(rs[i].key) : p.open.delete(rs[i].key); drawList();
+        } else return;
+        e.preventDefault();
+      });
+      loadList();
+      return { focus: () => list.focus(), shown: () => loadList(), dispose: () => { st.list = null; } };
+    },
+  });
+
+  // ------------------------------------------------------------------------------------------- the chat (right)
+  async function pull() {
+    const p = mine(), s = p.sel;
+    if (!s || !st.chat?.isConnected) return;
+    const k = keyOf(s);
+    let c = p.chats.get(k);
+    if (!c) { c = { msgs: [], offset: null, queued: [] }; p.chats.set(k, c); }
+    // one read at a time (the timer, showing the panel and sending all pull): two reads from the same offset both
+    // appended what they got, and the chat showed every message twice
+    if (c.reading) { c.again = true; return c.reading; }
+    c.reading = (async () => { try { await read(c, s, k); } finally { c.reading = null; } })();
+    await c.reading;
+    if (c.again) { c.again = false; return pull(); }
+  }
+  async function read(c, s, k) {
+    try {
+      const from = c.offset;
+      const r = await ide.backend.call('chat', { id: s.id, child: s.child, offset: from });
+      if (keyOf(mine().sel) !== k || c.offset !== from) return;
+      const first = c.offset == null;
+      const grew = r.messages.length || JSON.stringify(r.queued) !== JSON.stringify(c.queued) || r.delivery !== c.delivery
+        || JSON.stringify(r.sent || []) !== JSON.stringify(c.sent || []);
+      c.activity = r.activity || []; drawActivity(c);
+      c.msgs.push(...r.messages); c.offset = r.offset; c.queued = r.queued || []; c.missing = r.missing; c.delivery = r.delivery; c.sent = r.sent || [];
+      if (c.msgs.length > 2000) c.msgs.splice(0, c.msgs.length - 2000);
+      if (grew || first) drawChat(first);
+    } catch (e) { c.error = String(e.message || e); drawChat(false); }
+  }
+  // what the agent runs in nspace now (its tool calls, the jobs they started: a visualization, the voice-over...),
+  // under the input; a ready visualization has a Play button
+  function drawActivity(c) {
+    const el = st.chat?.querySelector('.ag-act'); if (!el) return;
+    const now = Date.now() / 1000;
+    const rows = (c?.activity || []).filter((x) => x.state === 'running' || x.play || now - (x.ended || now) < 20);
+    el.innerHTML = rows.map((x, i) => {
+      const ic = x.state === 'running' ? '◌' : x.state === 'failed' ? '✕' : '✓';
+      const took = x.state === 'running' ? `${Math.round(now - x.ts)} s` : x.ms != null ? `${x.ms < 1000 ? `${x.ms} ms` : `${(x.ms / 1000).toFixed(1)} s`}` : '';
+      const what = x.title || x.name;
+      const detail = x.state === 'failed' ? x.error || 'failed' : x.stage || x.args || '';
+      return `<div class="it ${x.state}" title="${esc([what, x.args, x.stage, x.error].filter(Boolean).join('\n'))}"><span class="ic">${ic}</span>`
+        + `<span class="nm">${esc(what)}</span><span class="dt">${esc(detail)}</span><span class="dt">${esc(took)}</span>`
+        + (x.play ? `<button class="play" data-i="${i}" title="Open it in the editor's bottom panel">▶ Play</button>` : '') + '</div>';
+    }).join('');
+    el.onclick = (e) => {
+      const b = e.target.closest('.play'); if (!b) return;
+      const x = rows[+b.dataset.i];
+      if (x?.play) ide.commands.run(x.play.command, x.play.args);
+    };
+  }
+  // a spoken answer earlier in the same turn (since the user's last message)
+  const spokeBefore = (msgs, i) => { for (let j = i - 1; j >= 0 && msgs[j].role !== 'user'; j--) if (msgs[j].kind === 'speak') return true; return false; };
+  // the user's voice message to this session while it is being recorded or recognized: shown at once, not when the
+  // agent's transcript gets it
+  const voicing = (s) => {
+    const v = st.voice;
+    if (!v || !s || v.session?.id !== s.id) return '';
+    return v.state === 'recording' ? 'recording…' : v.state === 'sending' || v.state === 'transcribing' ? 'recognizing…' : '';
+  };
+  const ICON_COPY = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/></svg>';
+  const ICON_DONE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 8.5l3 3 7-7"/></svg>';
+  const copyBtn = (k) => `<button class="ag-cp" data-k="${k}" title="Copy the message">${ICON_COPY}</button>`;
+  // a message bubble with its copy button under it
+  const wrap = (side, cls, html, k) => `<div class="ag-w ${side}"><div class="ag-m ${cls}">${html}</div>${copyBtn(k)}</div>`;
+  async function copyText(t) {
+    try { await navigator.clipboard.writeText(t); } catch {
+      const ta = document.createElement('textarea');       // no clipboard API (an old webview): the selection way
+      ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+  }
+  function drawChat(reset) {
+    const el = st.chat; if (!el) return;
+    const p = mine(), s = p.sel;
+    const title = el.querySelector('.ag-title'), box = el.querySelector('.ag-msgs'), input = el.querySelector('textarea');
+    title.textContent = s ? s.title || s.id : 'No session';
+    input.disabled = !s || s.sub;
+    const sb = el.querySelector('.ag-send'); if (sb) sb.disabled = input.disabled || !input.value.trim();
+    input.placeholder = !s ? 'Choose a session on the left (Ctrl+Tab 2)' : s.sub ? 'A subagent: read only' : 'A message to the session (Enter; Shift+Enter: a new line)';
+    if (!s) { box.innerHTML = '<div class="ag-empty">Choose a session in Agents (Ctrl+Tab, 2)</div>'; return; }
+    const c = p.chats.get(keyOf(s));
+    if (!c) { box.innerHTML = '<div class="ag-empty">…</div>'; pull(); return; }
+    const stick = reset || box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+    // the agent's tool calls between two messages: one folded line ("▸ 12 actions"), as a chat reads
+    const parts = [];
+    for (let i = 0; i < c.msgs.length;) {
+      const m = c.msgs[i];
+      if (m.role === 'tool') {
+        let j = i; while (j < c.msgs.length && c.msgs[j].role === 'tool') j++;
+        const n = j - i, k = `${i}`;
+        parts.push(`<details class="ag-tools" data-k="${k}"${c.openTools?.has(k) ? ' open' : ''}><summary>${n} action${n > 1 ? 's' : ''}: ${esc(c.msgs[j - 1].text.split('  ')[0])}${n > 1 ? '…' : ''}</summary>${c.msgs.slice(i, j).map((x) => `<div class="ag-m tool" title="${esc(x.text)}">${esc(x.text)}</div>`).join('')}</details>`);
+        i = j;
+      } else if (m.role === 'note') { parts.push(`<div class="ag-note">${esc(m.text)}</div>`); i++; }
+      else if (m.role === 'assistant' && m.kind !== 'speak' && spokeBefore(c.msgs, i)) {
+        // the agent's text after it answered aloud in this turn: its own account of the answer, folded
+        const k = `t${i}`;
+        parts.push(`<details class="ag-tools" data-k="${k}"${c.openTools?.has(k) ? ' open' : ''}><summary>text reply</summary><div class="ag-m after-speak">${md(m.text)}</div></details>`);
+        i++;
+      } else { parts.push(wrap(m.role, `${m.role}${m.kind === 'speak' ? ' speak' : ''}${m.via ? ' ide' : ''}`, md(m.text), `m${i}`)); i++; }
+    }
+    // sent from the IDE and taken by the agent, not in its transcript yet: shown until it is
+    const inTranscript = new Set(c.msgs.filter((m) => m.inbox_id).map((m) => m.inbox_id));
+    const sent = (c.sent || []).filter((m) => !inTranscript.has(m.id));
+    box.innerHTML = parts.join('')
+      + sent.map((m) => wrap('user', 'user ide sent', esc(m.text), `s${c.sent.indexOf(m)}`)).join('')
+      + (voicing(s) ? `<div class="ag-m user ide voicing">🎤 ${esc(voicing(s))}</div>` : '')
+      + c.queued.map((m, i) => wrap('user', 'user queued', esc(m.text), `q${i}`)).join('')
+      + (c.queued.length ? `<div class="ag-note">${esc(DELIVERY[c.delivery] || DELIVERY.none)}</div>` : '')
+      + (c.missing ? '<div class="ag-empty">The transcript is not on this machine</div>' : '')
+      + (c.error ? `<div class="ag-empty">${esc(c.error)}</div>` : '');
+    if (stick) box.scrollTop = box.scrollHeight;
+    // the copy button of a message: its text as written (markdown, not the shown HTML)
+    box.onclick = (e) => {
+      const b = e.target.closest('.ag-cp');
+      if (!b) return;
+      const k = b.dataset.k, m = ({ q: c.queued, s: c.sent || [], m: c.msgs })[k[0]][+k.slice(1)];
+      if (m) copyText(m.text).then(() => { b.innerHTML = ICON_DONE; b.classList.add('done'); b.title = 'Copied';
+        setTimeout(() => { b.innerHTML = ICON_COPY; b.classList.remove('done'); b.title = 'Copy the message'; }, 1200); });
+    };
+    box.querySelectorAll('.ag-tools').forEach((d) => d.addEventListener('toggle', () => {
+      c.openTools = c.openTools || new Set();
+      d.open ? c.openTools.add(d.dataset.k) : c.openTools.delete(d.dataset.k);
+    }));
+  }
+  async function send(text, to) {
+    const p = mine(), s = to ? { id: to } : p.sel;
+    if (!s || s.sub) throw new Error('no session: choose one in Agents');
+    const r = await ide.backend.call('send', { id: s.id, text });
+    await pull();
+    return r;
+  }
+
+  ide.views.register('agents.chat', {
+    title: 'Chat', area: 'right', description: 'the chat of the agent session chosen in Agents', switcher: '4',
+    create(el) {
+      el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
+        <button class="tb" data-a="voice" title="Talk (Ctrl+Alt+Space or Ctrl+Shift+Space)">🎤</button></div>
+        <div class="ag-msgs"></div><div class="ag-input"><textarea rows="3"></textarea><button class="ag-send" title="Send (Enter)">`
+        + '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 8h10M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        + '</button></div><div class="ag-act"></div></div>';
+      st.chat = el;
+      const input = el.querySelector('textarea');
+      const btn = el.querySelector('.ag-send');
+      const fit = () => {
+        input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 260)}px`;
+        btn.disabled = input.disabled || !input.value.trim();
+      };
+      const submit = async () => {
+        const t = input.value.trim();
+        if (!t || input.disabled) return;
+        input.value = ''; fit(); input.focus();
+        try { await send(t); } catch (err) { input.value = t; fit(); ide.ui.toast(String(err.message || err)); }
+      };
+      input.addEventListener('input', fit);
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+      });
+      btn.onclick = submit;
+      fit();
+      el.querySelector('[data-a=voice]').onclick = () => ide.commands.run('voice');
+      drawChat(true);
+      clearInterval(st.timer);
+      st.timer = setInterval(() => { if (st.chat?.offsetParent) pull(); }, 1500);
+      return { focus: () => input.focus(), shown: () => { drawChat(true); pull(); },
+               dispose: () => { clearInterval(st.timer); st.chat = null; } };
+    },
+  });
+  ide.onDispose(() => clearInterval(st.timer));
+
+  ide.commands.register({ id: 'agents.show', title: 'Agents: Sessions', run: () => ide.views.show('agents.sessions') });
+  ide.commands.register({ id: 'agents.chat.show', title: 'Agents: Chat', run: () => ide.views.show('agents.chat') });
+  ide.commands.register({
+    id: 'agents.chat.send', title: 'Agents: Send to the Chat', description: 'args {text, session?}: a message into the chosen session',
+    run: async (args = {}) => {
+      const text = args.text || await ide.ui.input('Message to the session', '', '');
+      if (text) return send(text, args.session);
+    },
+  });
+  ide.menus.add('View', 'agents.show');
+  ide.backend.on('changed', (d) => { if (d.root === root()) loadList(); });
+  ide.events.on('project', () => { loadList(); drawChat(true); });
+  ide.events.on('voice', (v) => {
+    const was = st.voice; st.voice = v;
+    if (was?.state !== v?.state) drawChat(false);
+    if (v?.state === 'idle' && was && was.state !== 'idle') pull();     // the message is in the inbox now: read it at once
+  });
+}

@@ -176,6 +176,24 @@ export function activate(ide) {
     st.view.mark(ids);
   }
   ide.events.on('cursor', (c) => markCursor({ file: c.path, line: c.line }));
+  // every project keeps its own graph (and its back history): switching the project shows that project's
+  const byRoot = new Map();
+  st.root = project();
+  ide.events.on('project', () => {
+    const k = project();
+    if (k === st.root) return;
+    byRoot.set(st.root, { g: st.g, title: st.title, history: st.history });
+    st.root = k;
+    Object.assign(st, byRoot.get(k) || { g: null, title: '', history: [] });
+    if (!st.el) return;
+    if (st.g) paint();
+    else {
+      try { st.view?.render({ nodes: [], edges: [], root: null }); } catch (e) { /* an empty canvas */ }
+      st.el.querySelector('.xg-title').textContent = 'No graph yet: Ctrl+Alt+G on a method';
+      st.el.querySelector('.xg-foot').textContent = '';
+    }
+    drawBar();
+  });
   ide.backend.on('built', (r) => ide.ui.status(r.errors && Object.keys(r.errors).length ? `Facts: ${JSON.stringify(r.errors)}` : `Execution facts rebuilt (${r.seconds} s)`));
   ide.backend.on('progress', (p) => ide.ui.status(p.message, true));
   ide.backend.on('semantics', () => { if (st.g) graphFrom({ method: st.g.root }, st.g.direction, true); });

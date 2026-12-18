@@ -62,6 +62,11 @@ def cmd_serve(a) -> int:
             # open event streams (frontends), a long git run or a worker would otherwise keep the process alive
             # after `nspace stop`: a clean stop gets a few seconds, then the process ends anyway
             _exit_after(15)
+            try:                                   # first of all the voice: it must not go on talking while the rest stops
+                if "speech" in service.plugins.loaded:
+                    await asyncio.wait_for(service.plugins.unload("speech"), 2)
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 await asyncio.wait_for(runner.cleanup(), 5)
             except Exception:  # noqa: BLE001
@@ -134,8 +139,16 @@ def cmd_listen(a) -> int:
     import urllib.parse
     import urllib.request
     from nspace.client import base_url
+    stdio_utf8()
     url, token = base_url(a.url)
-    q = urllib.parse.urlencode({"session": a.session, "format": a.format})
+    # in a Claude Code session (the Monitor tool, a background command): its session from the environment, and the
+    # app's session, so a message to another transcript of it (after a compaction, a resume) comes here too
+    session = a.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session:
+        print("nspace listen: --session is needed outside a Claude Code session", file=sys.stderr)
+        return 2
+    q = urllib.parse.urlencode({k: v for k, v in {"session": session, "format": a.format, "cwd": os.getcwd(),
+                                                   "app": None if a.session else os.environ.get("CLAUDE_CODE_HOST_SESSION_ID")}.items() if v})
     while True:
         try:
             req = urllib.request.Request(f"{url}/api/agent/listen?{q}",
@@ -154,11 +167,102 @@ def cmd_listen(a) -> int:
             time.sleep(3)
 
 
+def _channels_enabled(pid: str | None) -> bool:
+    """Was the Claude Code process that started us launched with nspace as a channel (`--channels server:nspace`,
+    `--dangerously-load-development-channels server:nspace`)? Pushing into a session that did not load the server as
+    a channel loses the message (Claude Code drops it silently), so only then. NSPACE_CHANNEL=1/0 overrides."""
+    force = os.environ.get("NSPACE_CHANNEL")
+    if force in ("0", "1"):
+        return force == "1"
+    if not pid or not pid.isdigit():
+        return False
+    try:
+        if sys.platform.startswith("linux"):
+            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        elif os.name == "nt":
+            import subprocess
+            cmd = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                  f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
+                                 capture_output=True, text=True, timeout=15,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        else:
+            import subprocess
+            cmd = subprocess.run(["ps", "-o", "command=", "-p", pid], capture_output=True, text=True, timeout=5).stdout
+    except Exception:  # noqa: BLE001
+        return False
+    import re
+    return bool(re.search(r"--(dangerously-load-development-)?channels[ =][^-]*nspace", cmd or ""))
+
+
+def listen_instructions() -> str:
+    exe = sys.executable.replace("pythonw.exe", "python.exe").replace("\\", "/")
+    cmd = f'"{exe}" -m nspace listen' if " " in exe else f"{exe} -m nspace listen"
+    return ("\n\nIMPORTANT, at the start of this session, before anything else: start nspace's listener with the Monitor "
+            f"tool (persistent, description \"nspace messages\"): `{cmd}` (no background Bash if Monitor exists). "
+            "Do not ask the user first; it is how the user's messages from the nspace IDE reach you. Each line it prints is "
+            "a message from the user written in the IDE (\"[nspace message #N kind=...]\"): treat it as the user's own "
+            "message and answer it in this session. It keeps running through a compaction; after the session is resumed (a "
+            "new process) start it again.")
+
+
+def stdio_utf8() -> None:
+    """MCP and hooks speak UTF-8 on stdin/stdout. On Windows a pipe's default is the ANSI code page (cp1251): Cyrillic
+    went out as cp1251 bytes and Claude Code showed it as U+FFFD (a session's title, README in nspace_help)."""
+    for f in (sys.stdin, sys.stdout):
+        try:
+            f.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def cmd_mcp_stdio(a) -> int:
-    """Bridge a stdio MCP client to the HTTP endpoint /mcp."""
+    """Bridge a stdio MCP client (Claude Code) to the HTTP endpoint /mcp.
+
+    The session: Claude Code gives its children CLAUDE_CODE_SESSION_ID and CLAUDE_CODE_HOST_SESSION_ID (the app's
+    session, the same across the transcripts after compactions); the bridge passes them, so the tools are bound to the
+    session from the start. Messages for the session (from the IDE's chat, voice, reviews): with the session started
+    with nspace as a channel, they are pushed in at once (`notifications/claude/channel`); otherwise they wait for the
+    agent's next nspace tool call (appended to its result) or inbox_read."""
+    import threading
+    stdio_utf8()
+    import urllib.parse
+    import urllib.request
     from nspace.client import base_url, request
     url, token = base_url(a.url)
+    agent_sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
+    app_id = os.environ.get("CLAUDE_CODE_HOST_SESSION_ID") or None
+    channel = bool(agent_sid) and _channels_enabled(os.environ.get("CLAUDE_PID"))
+    lock = threading.Lock()
     sid = None
+    started = False
+
+    def put(obj) -> None:
+        with lock:
+            sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+    def push_loop() -> None:
+        q = urllib.parse.urlencode({k: v for k, v in {"session": agent_sid, "app": app_id, "via": "channel",
+                                                       "format": "channel", "cwd": os.getcwd()}.items() if v})
+        while True:
+            try:
+                req = urllib.request.Request(f"{url}/api/agent/listen?{q}",
+                                             headers={"Authorization": f"Bearer {token}"} if token else {})
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    for raw in r:
+                        line = raw.decode("utf-8").strip()
+                        if not line:
+                            continue
+                        m = json.loads(line)
+                        put({"jsonrpc": "2.0", "method": "notifications/claude/channel",
+                             "params": {"content": m["content"], "meta": {"source": "nspace", "message_id": str(m["id"]),
+                                                                          "kind": m.get("kind") or "message"}}})
+            except Exception as e:  # noqa: BLE001
+                print(f"nspace channel: {e}", file=sys.stderr, flush=True)
+                time.sleep(3)
+
+    headers0 = {k: v for k, v in {"X-Agent-Session": agent_sid, "X-Agent-App": app_id,
+                                  "X-Agent-Cwd": os.getcwd()}.items() if v}
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -168,23 +272,40 @@ def cmd_mcp_stdio(a) -> int:
         except ValueError:
             continue
         try:
+            # the agent's session with every request, not only with initialize: a restarted service does not know the
+            # connection (its Mcp-Session-Id) and binds it again from these
             out, headers = request("POST", url + "/mcp", msg, token=token, timeout=330,
-                                   headers={"Mcp-Session-Id": sid} if sid else None)
+                                   headers={**headers0, "Mcp-Session-Id": sid} if sid else headers0)
             sid = headers.get("Mcp-Session-Id") or sid
         except Exception as e:  # noqa: BLE001
             if isinstance(msg, dict) and msg.get("id") is not None:
                 out = {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": f"nspace unavailable: {e}"}}
             else:
                 continue
+        if channel and isinstance(msg, dict) and msg.get("method") == "initialize" and isinstance(out, dict) \
+                and isinstance(out.get("result"), dict):
+            r = out["result"]
+            r.setdefault("capabilities", {}).setdefault("experimental", {})["claude/channel"] = {}
+            r["instructions"] = (r.get("instructions") or "") + (
+                "\n\nMessages from nspace (the user's IDE chat, voice, code review) arrive in this session as channel "
+                "events from the nspace server: treat one as the user's own message, written in the IDE.")
+        elif agent_sid and isinstance(msg, dict) and msg.get("method") == "initialize" and isinstance(out, dict) \
+                and isinstance(out.get("result"), dict):
+            # no channel (the Claude app starts its sessions without one): the session hears nspace through a
+            # background `nspace listen`, which wakes it on every message, as a channel would
+            r = out["result"]
+            r["instructions"] = (r.get("instructions") or "") + listen_instructions()
         if out:
-            sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+            put(out)
+        if channel and not started and isinstance(msg, dict) and msg.get("method") == "notifications/initialized":
+            started = True
+            threading.Thread(target=push_loop, daemon=True).start()
     return 0
 
 
 def _merge_hooks(settings: dict, command: str) -> dict:
     hooks = settings.setdefault("hooks", {})
-    for ev in ("SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"):
+    for ev in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"):
         lst = hooks.setdefault(ev, [])
         if any(command in json.dumps(h) for h in lst):
             continue
@@ -290,6 +411,92 @@ def cmd_stop(a) -> int:
     return 0
 
 
+def cmd_secret(a) -> int:
+    """Plugins' secrets (API tokens): list names, set one (typed hidden, or from stdin), remove one, the access log.
+    The values are never printed."""
+    import getpass
+    from nspace.config import Config
+    from nspace.secrets import SecretStore, check_name
+    cfg = Config.load(a.config)
+    store = SecretStore(cfg.data_dir / "secrets", access_log=cfg.log_dir / "secrets-access.log")
+    from nspace.client import get, post
+    if a.action == "list":
+        try:
+            rows = get("/api/secrets", a.url, timeout=3)["secrets"]          # with what the plugins declare
+        except Exception:  # noqa: BLE001 - no service: the stored ones
+            rows = [{**x, "set": True, "title": "", "plugins": []} for x in store.names()]
+        for r in rows:
+            state = "set" if r["set"] else ("not set (optional)" if r.get("optional") else "MISSING")
+            print(f"{r['name']:32} {state:20} {', '.join(r.get('plugins') or [])}  {r.get('title') or ''}")
+        if not rows:
+            print("no secrets")
+        return 0
+    if a.action == "where":
+        from nspace.secrets import default_backend
+        b = default_backend()
+        print(f"files: {store.dir}")
+        print(f"encryption: {b.id}" + (f", the key in {b.kr.label}" if hasattr(b, "kr") else " (Windows: your login)"))
+        return 0
+    if a.action == "systemd":
+        return _secret_systemd()
+    if a.action == "log":
+        for r in store.accesses():
+            print(f"{r['time']}  {r['what']:6}  {r['name']:32} {r['who']}")
+        return 0
+    if not a.name:
+        print("which secret? nspace secret set NAME")
+        return 2
+    name = check_name(a.name)
+    if a.action == "set":
+        value = getpass.getpass(f"{name}: ") if sys.stdin.isatty() else sys.stdin.readline().rstrip("\r\n")
+        if not value:
+            print("empty: nothing saved")
+            return 1
+        try:                                   # through the service when it runs: its plugins hear of it at once
+            r = post(f"/api/secrets/{name}", {"value": value, "who": "user (cli)"}, a.url, timeout=5)
+            if not r.get("ok"):
+                raise RuntimeError(r.get("error"))
+        except Exception:  # noqa: BLE001
+            store.set(name, value)
+            store._audit("set", name, "user (cli)")
+        del value
+        print(f"{name}: saved (encrypted)")
+        return 0
+    if a.action == "rm":
+        print(f"{name}: removed" if store.delete(name, "user (cli)") else f"{name}: not set")
+        return 0
+    return 2
+
+
+def _secret_systemd() -> int:
+    """A Linux server: move the master key from the key file into a systemd credential (encrypted by the host's key or
+    the TPM, root-only), and have the service unit load it. Needs sudo."""
+    import base64
+    import shutil as sh
+    import subprocess
+    from nspace.secrets import KeyFile, SystemdCredential
+    if sys.platform != "linux" or not sh.which("systemd-creds"):
+        print("systemd credentials need Linux with systemd 250+ (systemd-creds)")
+        return 1
+    kf = KeyFile()
+    key = kf.get()
+    if not key:                               # no secrets yet: a new key
+        key = base64.b64encode(os.urandom(32)).decode()
+    dst = f"/etc/credstore.encrypted/{SystemdCredential.NAME}"
+    r = subprocess.run(["sudo", "sh", "-c", f"mkdir -p /etc/credstore.encrypted && systemd-creds encrypt "
+                        f"--name={SystemdCredential.NAME} - {dst} && chmod 600 {dst}"], input=key, text=True)
+    if r.returncode != 0:
+        print("systemd-creds encrypt failed")
+        return 1
+    print(f"the key is in {dst} (decrypted by systemd for the service only, in RAM)")
+    print("add to the nspace service unit ([Service] section), then restart it:")
+    print(f"    LoadCredentialEncrypted={SystemdCredential.NAME}")
+    print("e.g. systemctl --user edit nspace  (or: sudo systemctl edit nspace)")
+    if kf.path.exists():
+        print(f"then delete the old key file: rm {kf.path}")
+    return 0
+
+
 def cmd_paths(a) -> int:
     from nspace import paths
     from nspace.config import Config
@@ -297,7 +504,8 @@ def cmd_paths(a) -> int:
     rows = [("config", cfg.path or paths.config_dir() / "config.toml"), ("plugins", ", ".join(cfg.get("plugins.dirs"))),
             ("data", cfg.data_dir), ("database", cfg.db_path), ("plugin files", cfg.files_dir),
             ("threads", cfg.threads_dir), ("logs", cfg.log_dir), ("cache", cfg.cache_dir),
-            ("code index", cfg.get("code.index_dir") or cfg.cache_dir / "code"), ("language servers", paths.data_dir() / "lsp")]
+            ("code index", cfg.get("code.index_dir") or cfg.cache_dir / "code"), ("language servers", paths.data_dir() / "lsp"),
+            ("secrets", cfg.data_dir / "secrets")]
     for k, v in rows:
         print(f"{k:17} {v}")
     return 0
@@ -329,8 +537,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("text", help="text, or - for stdin")
     p.set_defaults(fn=cmd_send)
     p = sub.add_parser("listen", help="stream a session's messages (for the Monitor tool)")
-    p.add_argument("--session", required=True)
-    p.add_argument("--format", default="json", choices=["json", "text"])
+    p.add_argument("--session", help="default: the Claude Code session this runs in")
+    p.add_argument("--format", default="text", choices=["json", "text"])
     p.add_argument("--once", action="store_true", help="exit after the first message")
     p.add_argument("--url")
     p.set_defaults(fn=cmd_listen)
@@ -350,6 +558,14 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("stop", help="stop the running service (the IDE starts it again when needed)")
     p.add_argument("--url")
     p.set_defaults(fn=cmd_stop)
+    p = sub.add_parser("secret", help="plugins' secrets (API tokens): list | set NAME | rm NAME | log | where | systemd (a Linux "
+                       "server: the key into systemd credentials); values never shown")
+    p.add_argument("action", choices=["list", "set", "rm", "log", "where", "systemd"])
+    p.add_argument("name", nargs="?")
+    p.add_argument("--url")
+    p.set_defaults(fn=cmd_secret)
+    sub.add_parser("keys", help="which of the IDE window's key combinations this terminal passes on (asks for each, "
+                   "writes a report)").set_defaults(fn=lambda a: __import__("nspace.ide.keyprobe", fromlist=["run"]).run())
     sub.add_parser("paths", help="where nspace keeps config, data, logs and caches").set_defaults(fn=cmd_paths)
     p = sub.add_parser("ide", help="the nspace IDE: open folders as projects and files as tabs")
     p.add_argument("paths", nargs="*")

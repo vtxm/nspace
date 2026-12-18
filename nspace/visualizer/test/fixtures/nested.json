@@ -1,0 +1,70 @@
+{
+  "dsl": "execviz/1",
+  "id": "DEMO-3",
+  "kind": "bug",
+  "title": "Compaction внутри storage engine теряет только что записанный SST: подтверждённая запись пропадает",
+  "initial": "K — клиент; A — нода с replication и storage engine внутри; B — follower ноды A.",
+  "invariants": [{"id": "I1", "text": "an acknowledged write stays readable"}],
+  "actors": [
+    {"id": "K", "type": "client", "name": "client K"},
+    {"id": "A", "type": "node", "name": "node A"},
+    {"id": "B", "type": "node", "name": "node B (follower)"},
+    {"id": "rep", "type": "component", "name": "replication", "in": "A"},
+    {"id": "eng", "type": "component", "name": "storage engine", "in": "A"},
+    {"id": "fl", "type": "thread", "name": "flusher", "in": "eng"},
+    {"id": "cpool", "type": "component", "name": "compaction pool", "in": "eng"},
+    {"id": "cp1", "type": "thread", "name": "compactor 1", "in": "cpool"}
+  ],
+  "objects": [
+    {"id": "la", "type": "log", "name": "log A", "at": "rep", "state": "index 6"},
+    {"id": "lb", "type": "log", "name": "log B", "at": "B", "state": "index 6"},
+    {"id": "mt", "type": "state", "name": "memtable", "at": "eng", "state": "empty"},
+    {"id": "s1", "type": "storage", "name": "sst1", "at": "eng", "state": "live"},
+    {"id": "s2", "type": "storage", "name": "sst2", "at": "eng", "state": "live"},
+    {"id": "mf", "type": "config", "name": "manifest", "at": "eng", "state": "sst1, sst2"},
+    {"id": "job", "type": "state", "name": "compaction job", "at": "cpool", "state": "idle"}
+  ],
+  "steps": [
+    {"text": "Клиент K пишет ключ x на ноду A. Запрос принимает replication.", "ops": [
+      {"op": "send", "from": "K", "to": "rep", "id": "w", "label": "put x=7"}
+    ]},
+    {"text": "Replication добавляет запись в log и реплицирует её на follower B.", "ops": [
+      {"op": "set", "id": "la", "state": "index 7"},
+      {"op": "send", "from": "rep", "to": "B", "id": "ap", "label": "append 7"},
+      {"op": "set", "id": "lb", "state": "index 7"}
+    ]},
+    {"text": "B подтверждает. Запись в большинстве, и клиенту уходит ok.", "ops": [
+      {"op": "send", "from": "B", "to": "rep", "id": "ack", "label": "ack 7", "kind": "response"},
+      {"op": "send", "from": "rep", "to": "K", "id": "ok", "label": "ok", "kind": "response"}
+    ]},
+    {"text": "Теперь заглянем в storage engine ноды A. Запись x=7 лежит в memtable, и flusher начинает сбрасывать её в новый файл sst3.", "ops": [
+      {"op": "set", "id": "mt", "state": "x=7"},
+      {"op": "create", "id": "s3", "type": "storage", "name": "sst3", "at": "eng", "state": "writing"},
+      {"op": "link", "type": "refers", "from": "fl", "to": "s3", "label": "flush"}
+    ]},
+    {"text": "В это же время compactor 1 из compaction pool берёт manifest. В нём только sst1 и sst2: sst3 туда ещё не попал.", "ops": [
+      {"op": "set", "id": "job", "state": "merge sst1+sst2"},
+      {"op": "link", "type": "refers", "from": "cp1", "to": "mf", "label": "read list"}
+    ]},
+    {"text": "Flusher дописывает sst3 и добавляет его в manifest.", "ops": [
+      {"op": "unlink", "type": "refers", "from": "fl", "to": "s3"},
+      {"op": "set", "id": "s3", "state": "live"},
+      {"op": "set", "id": "mf", "state": "sst1, sst2, sst3"},
+      {"op": "set", "id": "mt", "state": "empty"}
+    ]},
+    {"text": "Compactor 1 заканчивает слияние и записывает manifest из своего старого списка: только sst4. Про sst3 он не знал, поэтому sst3 выпадает из manifest и удаляется как мусор.", "ops": [
+      {"op": "unlink", "type": "refers", "from": "cp1", "to": "mf"},
+      {"op": "create", "id": "s4", "type": "storage", "name": "sst4", "at": "eng", "state": "live"},
+      {"op": "destroy", "id": "s1"},
+      {"op": "destroy", "id": "s2"},
+      {"op": "set", "id": "mf", "state": "sst4 (stale list)", "tone": "warn"},
+      {"op": "destroy", "id": "s3", "lost": true, "text": "not in manifest"},
+      {"op": "set", "id": "job", "state": "done"}
+    ]},
+    {"text": "Итог. Клиент читает x и получает старое значение. Запись x=7 была подтверждена, но её больше нет нигде на ноде A.", "result": true, "ops": [
+      {"op": "send", "from": "K", "to": "rep", "id": "rd", "label": "get x"},
+      {"op": "send", "from": "rep", "to": "K", "id": "old", "label": "x=old", "kind": "response"},
+      {"op": "violation", "at": ["I1", "mf"], "text": "an acknowledged write is lost: compaction published a stale file list"}
+    ]}
+  ]
+}

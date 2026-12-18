@@ -1,0 +1,37 @@
+{
+  "dsl": "execviz/1",
+  "id": "DEMO-1",
+  "kind": "bug",
+  "title": "Worker падает с захваченным mutex, и следующая job ждёт его вечно",
+  "initial": "C — worker; B — storage с файлом F и mutex M на него.",
+  "actors": [
+    {"id": "C", "type": "node", "name": "worker C"},
+    {"id": "B", "type": "node", "name": "storage B"}
+  ],
+  "objects": [
+    {"id": "j1", "type": "transaction", "name": "job J1", "at": "B", "state": "running"},
+    {"id": "j2", "type": "transaction", "name": "job J2", "at": "B", "state": "running"},
+    {"id": "r0", "type": "record", "name": "file F", "at": "B", "state": "v7"},
+    {"id": "m", "type": "lock", "name": "mutex M", "at": "B", "state": "free"}
+  ],
+  "steps": [
+    {"text": "Job J1 с worker C захватывает mutex M, чтобы переписать файл F.", "ops": [
+      {"op": "send", "from": "C", "to": "B", "label": "acquire M"},
+      {"op": "acquire", "by": "j1", "lock": "m", "mode": "X"}
+    ]},
+    {"text": "Job J2 тоже хочет файл F и ждёт mutex M.", "ops": [
+      {"op": "create", "id": "f2", "type": "future", "name": "J2 write", "at": "B", "state": "waiting"},
+      {"op": "wait", "by": "j2", "on": "m", "label": "waits"}
+    ]},
+    {"text": "Worker C падает посреди записи.", "ops": [
+      {"op": "crash", "id": "C"}
+    ]},
+    {"text": "У mutex M нет срока жизни, и снять его теперь некому.", "ops": [
+      {"op": "note", "at": "m", "text": "owner gone, no expiry"}
+    ]},
+    {"text": "Итог. J2 ждёт mutex, у которого больше нет владельца.", "result": true, "ops": [
+      {"op": "set", "id": "f2", "state": "waiting forever", "tone": "bad"},
+      {"op": "violation", "at": ["m", "f2"], "text": "a mutex of a crashed worker is never released"}
+    ]}
+  ]
+}

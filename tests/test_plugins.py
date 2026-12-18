@@ -1,6 +1,9 @@
 """Plugins as folders: backend + window part (ui.js) + skills; rpc from the window, ui events, logs, live reload."""
 import asyncio
-import json
+import os
+import shutil
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -89,3 +92,81 @@ class PluginPackageTest(unittest.IsolatedAsyncioTestCase):
         text = await self.s.tools.call("plugin_api", {}, None)
         self.assertIn("ide.views.register", text)
         self.assertIn("@ctx.rpc", text)
+
+
+class TerminalPluginTest(unittest.IsolatedAsyncioTestCase):
+    """The terminal panel's backend: output streams to the window, `cd` carries over, the exit code, Ctrl+C stops."""
+
+    async def asyncSetUp(self):
+        import importlib
+        mod = importlib.import_module("nspace.plugins.terminal")
+        test = self
+
+        class Ui:
+            async def emit(self, topic, data=None, frontend=None):
+                test.events.append((topic, data))
+
+        class Ctx:
+            ui = Ui()
+            rpcs = {}
+
+            def rpc(self, name):
+                def deco(fn):
+                    self.rpcs[name] = fn
+                    return fn
+                return deco
+
+            async def run(self, args, cwd=None):
+                p = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                out, err = await p.communicate()
+                return p.returncode, out, err
+
+            def on_unload(self, fn):
+                test.unload = fn
+
+        self.events = []
+        self.ctx = Ctx()
+        mod.setup(self.ctx)
+        self.dir = Path(tempfile.mkdtemp(prefix="nspace-term-"))
+        (self.dir / "sub").mkdir()
+
+    async def asyncTearDown(self):
+        self.unload()
+        shutil.rmtree(self.dir, True)
+
+    class Call:
+        frontend_id = "f1"
+
+    async def term(self, cmd, cwd):
+        r = await self.ctx.rpcs["run"]({"cmd": cmd, "cwd": str(cwd)}, self.Call())
+        for _ in range(300):
+            ex = [d for t, d in self.events if t == "exit" and d["id"] == r["id"]]
+            if ex:
+                out = "".join(d["text"] for t, d in self.events if t == "out" and d["id"] == r["id"] and not d["err"])
+                err = "".join(d["text"] for t, d in self.events if t == "out" and d["id"] == r["id"] and d["err"])
+                return out, err, ex[0]
+            await asyncio.sleep(0.05)
+        self.fail(f"{cmd} did not finish")
+
+    async def test_output_cd_and_exit_code(self):
+        out, err, ex = await self.term("echo hello", self.dir)
+        self.assertEqual(out.strip(), "hello")
+        self.assertEqual(ex["code"], 0)
+        self.assertEqual(os.path.realpath(ex["cwd"]), os.path.realpath(self.dir))
+        _, _, ex = await self.term("cd sub", self.dir)
+        self.assertEqual(os.path.realpath(ex["cwd"]), os.path.realpath(self.dir / "sub"))     # the next command starts there
+        out, _, ex = await self.term("exit 3" if os.name != "nt" else "cmd /c exit 3", self.dir)
+        self.assertEqual(ex["code"], 3)
+        self.assertNotIn("NSPACE-CWD", out)
+
+    async def test_kill_stops_a_running_command(self):
+        slow = "Start-Sleep 30" if os.name == "nt" else "sleep 30"
+        r = await self.ctx.rpcs["run"]({"cmd": slow, "cwd": str(self.dir)}, self.Call())
+        await asyncio.sleep(1.0)
+        t0 = time.monotonic()
+        self.assertTrue((await self.ctx.rpcs["kill"]({"id": r["id"]}, self.Call()))["killed"])
+        for _ in range(200):
+            if any(t == "exit" and d["id"] == r["id"] for t, d in self.events):
+                break
+            await asyncio.sleep(0.05)
+        self.assertLess(time.monotonic() - t0, 8)

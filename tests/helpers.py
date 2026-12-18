@@ -13,7 +13,9 @@ def make_service(extra: dict | None = None) -> tuple[Service, Path]:
     data = {"service": {"data_dir": str(tmp / "data"), "port": 0},
             "plugins": {"dirs": [str(tmp / "plugins")], "visualizer": {"viewer": str(tmp / "no-viewer")},
                         "claude": {"scan": "every 1d"},
-                        "lang_java": {"server": False}, "lang_kotlin": {"server": False}},   # never the real servers
+                        "lang_java": {"server": False}, "lang_kotlin": {"server": False},   # never the real servers
+                        "lang_python": {"server": False}},
+            "speech": {"enabled": False},           # on by itself where its packages are: never a test's models
             "agent": {"projects_dir": str(tmp / "claude-projects")},
             "code": {"index_dir": str(tmp / "cache" / "code")}}
     if extra:

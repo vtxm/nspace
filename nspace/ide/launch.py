@@ -93,6 +93,46 @@ def _instance_file() -> Path:
     return _dir() / "instance.json"
 
 
+def _my_windows() -> list[int]:
+    """The visible top-level windows of this process (Windows)."""
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    out: list[int] = []
+    me = os.getpid()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == me and u.IsWindowVisible(hwnd) and u.GetWindowTextLengthW(hwnd) > 0:
+            out.append(hwnd)
+        return True
+    u.EnumWindows(each, 0)
+    return out
+
+
+def bring_to_front() -> bool:
+    """The IDE window to the foreground (a file opened with nspace from Explorer while the IDE runs). Windows refuses
+    a background process unless the launcher allowed it (hand_over); a tap of Alt is the usual fallback that Windows
+    accepts as user input."""
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        for hwnd in _my_windows():
+            if u.IsIconic(hwnd):
+                u.ShowWindow(hwnd, 9)                               # SW_RESTORE
+            if not u.SetForegroundWindow(hwnd):
+                u.keybd_event(0x12, 0, 0, 0)                        # Alt down, up: the foreground lock lets go
+                u.keybd_event(0x12, 0, 2, 0)
+                u.SetForegroundWindow(hwnd)
+            u.BringWindowToTop(hwnd)
+            return u.GetForegroundWindow() == hwnd
+    except Exception as e:  # noqa: BLE001
+        log.info("bring to front: %s", e)
+    return False
+
+
 def hand_over(paths: list[str]) -> bool:
     """Give the paths to a running instance. True if one answered."""
     f = _instance_file()
@@ -112,6 +152,14 @@ def hand_over(paths: list[str]) -> bool:
         log.warning("the running IDE (pid %s) has no window: stopping it", inst.get("pid"))
         _kill(int(inst.get("pid") or 0))
         return False
+    if os.name == "nt":
+        # Windows lets only the foreground process (this one: the user just opened a file with it) bring a window
+        # forward; it passes that right on, so the running IDE's window comes up instead of blinking in the taskbar
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(0xFFFFFFFF)       # ASFW_ANY
+        except Exception:  # noqa: BLE001
+            pass
     try:
         body = json.dumps({"paths": [os.path.abspath(p) for p in paths]}).encode()
         req = urllib.request.Request(f"{url}/api/open", data=body, method="POST",
@@ -246,6 +294,82 @@ async def _run_browser(paths, port, timing, service) -> int:
     return 0
 
 
+class WindowState:
+    """The window as it was closed: maximized or not, and its normal size and place (kept while maximized, so
+    un-maximizing after a start goes back to them). In <data>/ide/window.json; a place off every screen (a monitor
+    unplugged since) is dropped, the window then opens where the system puts it."""
+
+    DEFAULT = {"width": 1500, "height": 950, "x": None, "y": None, "maximized": False}
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.st = dict(self.DEFAULT)
+        try:
+            got = json.loads(path.read_text(encoding="utf-8"))
+            self.st.update({k: got[k] for k in self.DEFAULT if k in got})
+        except (OSError, ValueError):
+            pass
+        self.minimized = False
+        self.changes: list = []             # (when, key, the value before): what maximizing moved just before saying so
+
+    def window_args(self, screens=()) -> dict:
+        st = self.st
+        w, h = max(400, int(st["width"] or 1500)), max(300, int(st["height"] or 950))
+        x, y = st["x"], st["y"]
+        if x is not None and y is not None and screens:
+            # at least a corner of the title bar on some screen
+            on = any(sc.x <= x + 40 < sc.x + sc.width and sc.y <= y + 10 < sc.y + sc.height for sc in screens)
+            if not on:
+                x = y = None
+        return {"width": w, "height": h, "x": x, "y": y, "maximized": bool(st["maximized"])}
+
+    def maximized(self) -> None:
+        # Windows moves the window to (-8, -8) and sizes it to the screen first, then says it is maximized: undo that
+        now = time.monotonic()
+        for t, k, v in reversed(self.changes):
+            if now - t < 0.6:
+                self.st[k] = v
+        self.changes.clear()
+        self.minimized = False
+        self.st["maximized"] = True
+        self.save()
+
+    def restored(self) -> None:
+        if self.minimized:                  # back from the taskbar: as it was before (maximized or not)
+            self.minimized = False
+            return
+        self.st["maximized"] = False
+        self.save()
+
+    def minimized_(self) -> None:
+        self.minimized = True
+
+    def resized(self, width, height) -> None:
+        if not (self.st["maximized"] or self.minimized) and width and height:
+            self._set("width", int(width))
+            self._set("height", int(height))
+
+    def moved(self, x, y) -> None:
+        if not (self.st["maximized"] or self.minimized) and x is not None and x > -10000:
+            self._set("x", int(x))
+            self._set("y", int(y))
+
+    def _set(self, k, v) -> None:
+        if self.st[k] != v:
+            self.changes.append((time.monotonic(), k, self.st[k]))
+            del self.changes[:-20]
+            self.st[k] = v
+
+    def save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.st), encoding="utf-8")
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log.info("window state not saved: %s", e)
+
+
 def _run_webview(webview, paths, port, timing, service) -> int:
     """pywebview needs the main thread for the window; the core runs its event loop in a second thread."""
     loop = asyncio.new_event_loop()
@@ -260,8 +384,19 @@ def _run_webview(webview, paths, port, timing, service) -> int:
 
     threading.Thread(target=core_thread, daemon=True, name="ide-core").start()
     ready.wait()
-    win = webview.create_window("nspace", box["url"], width=1500, height=950, background_color="#1e1f22",
-                                text_select=True)
+    state = WindowState(_dir() / "window.json")
+    try:
+        screens = list(webview.screens or [])
+    except Exception:  # noqa: BLE001
+        screens = []
+    win = webview.create_window("nspace", box["url"], background_color="#1e1f22", text_select=True,
+                                **state.window_args(screens))
+    win.events.maximized += state.maximized
+    win.events.restored += state.restored
+    win.events.minimized += state.minimized_
+    win.events.resized += state.resized
+    win.events.moved += state.moved
+    win.events.closing += state.save
 
     server = box["server"]
 
@@ -319,6 +454,8 @@ def _run_webview(webview, paths, port, timing, service) -> int:
                 win.show()
             except Exception:  # noqa: BLE001
                 pass
+            if os.name == "nt":
+                bring_to_front()
     box["core"].listen(on_core_event)
     if timing:
         print(f"core ready, opening the window at {(time.perf_counter() - T0) * 1000:.0f} ms", flush=True)

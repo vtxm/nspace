@@ -1,0 +1,24 @@
+{
+ "dsl": "execviz/1",
+ "id": "BANDS-1",
+ "kind": "bug",
+ "title": "Ring под write lock: stripe ждёт сам себя",
+ "initial": "N — нода, на ней NodeImpl G1 и четыре потока.",
+ "actors": [
+  {"id": "N", "type": "node", "name": "node N"},
+  {"id": "g1", "type": "component", "name": "NodeImpl G1", "in": "N"},
+  {"id": "rpc", "type": "thread", "name": "raft RPC", "in": "N"},
+  {"id": "S", "type": "thread", "name": "shared stripe S", "in": "N"},
+  {"id": "F", "type": "thread", "name": "FSMCaller stripe F", "in": "N"},
+  {"id": "P", "type": "thread", "name": "NodeImpl apply stripe P", "in": "N"}
+ ],
+ "objects": [
+  {"id": "wlk", "type": "lock", "name": "writeLock G1", "at": "g1", "state": "free"},
+  {"id": "rS", "type": "counter", "name": "shared ring S", "at": "S", "state": "0"},
+  {"id": "rF", "type": "counter", "name": "FSM ring F", "at": "F", "state": "0"}
+ ],
+ "steps": [
+  {"text": "Raft RPC берёт writeLock.", "ops": [{"op": "acquire", "by": "rpc", "lock": "wlk", "mode": "X"}]},
+  {"text": "Stripe S ждёт сам себя.", "result": true, "ops": [{"op": "wait", "by": "S", "on": "rS", "label": "self"}, {"op": "violation", "text": "self wait", "at": ["S", "rS"]}]}
+ ]
+}

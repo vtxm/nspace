@@ -1,0 +1,13 @@
+{
+  "name": "execviz",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Viewer for execution scenarios of distributed-system bugs (2D SVG + 3D three.js). No runtime dependencies.",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "node tools/check.js",
+    "bundle": "node tools/bundle.js",
+    "schema": "node tools/gen-schema.js"
+  },
+  "license": "MIT"
+}

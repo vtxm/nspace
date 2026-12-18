@@ -1,0 +1,3 @@
+/* a page that is only the player (index.html, an iframe, an editor's webview): the player fills the window */
+html, body { margin: 0; height: 100%; background: #05080c; overflow: hidden; }
+#execviz-app { position: fixed; inset: 0; }
