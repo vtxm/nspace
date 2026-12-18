@@ -373,3 +373,78 @@ class ChatVoiceTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await pg.is_visible(".ag-m.after-speak"))
             self.assertEqual(errors, [])
             await b.close()
+
+
+class VisualizationsOfTheSessionTest(unittest.TestCase):
+    """"не вижу в чате ссылку на визуализацию... список всех визуализаций, которые он присылал"."""
+
+    def test_links_and_the_list(self):
+        from nspace.agent.claude import visualizations_of
+        d = Path(tempfile.mkdtemp(prefix="nspace-viz-"))
+        try:
+            t = d / "s.jsonl"
+            use = lambda name, inp, ts: line(type="assistant", timestamp=ts,  # noqa: E731
+                                             message={"content": [{"type": "tool_use", "name": name, "input": inp}]})
+            t.write_text(use("mcp__nspace__viz_add", {"scenario": {"id": "A-1", "title": "Гонка при остановке"}}, "2026-12-18T10:00:00Z")
+                         + use("mcp__nspace__viz_add", {"scenario": {"id": "B-2", "title": "Корректный путь"}}, "2026-12-18T10:05:00Z")
+                         + use("mcp__nspace__viz_open", {"id": "A-1"}, "2026-12-18T10:09:00Z")
+                         + use("Bash", {"command": "ls"}, "2026-12-18T10:10:00Z"), encoding="utf-8")
+            m = read_chat(t, 0)["messages"]
+            self.assertEqual([(x["role"], x.get("id")) for x in m], [("viz", "A-1"), ("viz", "B-2"), ("viz", "A-1"), ("tool", None)])
+            v = visualizations_of(t)
+            # each once, the latest shown first; the title from viz_add stays when viz_open has none
+            self.assertEqual([(x["id"], x["title"]) for x in v], [("A-1", "Гонка при остановке"), ("B-2", "Корректный путь")])
+        finally:
+            shutil.rmtree(d, True)
+
+
+@unittest.skipUnless(__import__("importlib").util.find_spec("playwright") is not None, "needs playwright")
+class ChatVisualizationLinksTest(unittest.IsolatedAsyncioTestCase):
+    async def test_open_from_the_chat_and_from_files(self):
+        from playwright.async_api import async_playwright
+        src = (Path(__file__).resolve().parents[1] / "nspace/plugins/agents/ui.js").read_text(encoding="utf-8")
+        mock = """
+        const noop = () => {}, views = {};
+        window.ran = [];
+        window.ide = {
+          project: () => ({ root: 'R' }), storage: { get: (k, d) => (k.startsWith('sel:') ? { id: 's1', title: 'T' } : d), set: noop },
+          views: { register: (id, spec) => { views[id] = spec; }, show: noop },
+          backend: { on: noop, call: async (name) => name === 'chat' ? { messages: [
+              { role: 'viz', id: 'A-1', title: 'Гонка при остановке', exists: true },
+              { role: 'viz', id: 'X-0', title: '', exists: false }], offset: 1, queued: [], sent: [], delivery: 'listen', activity: [] }
+            : name === 'files' ? { visualizations: [{ id: 'A-1', title: 'Гонка при остановке', exists: true, saved: 1797600000 },
+                                                     { id: 'B-2', title: 'Корректный путь', exists: true, saved: 1797500000 }] }
+            : name === 'agents' ? { connected: ['claude'] } : { sessions: [] } },
+          commands: { register: noop, run: (id, args) => window.ran.push([id, args]) }, menus: { add: noop }, events: { on: noop },
+          onDispose: noop, ui: { toast: noop, input: noop, menu: noop }, agent: { send: noop, use: noop },
+        };
+        window.__views = views;"""
+        async with async_playwright() as pw:
+            try:
+                b = await pw.chromium.launch()
+            except Exception:  # noqa: BLE001
+                b = await pw.chromium.launch(channel="msedge")
+            pg = await (await b.new_context()).new_page()
+            errors = []
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            await pg.set_content("<body><div id=c style='height:500px;display:flex'></div></body>")
+            await pg.add_script_tag(content=mock)
+            await pg.add_script_tag(content=src + "\nactivate(window.ide); window.__done = true;", type="module")
+            await pg.wait_for_function("window.__done")
+            await pg.evaluate("window.__views['agents.chat'].create(document.querySelector('#c'))")
+            await pg.wait_for_selector(".ag-vbtn")
+            self.assertIn("Гонка при остановке", await pg.text_content(".ag-vbtn"))
+            self.assertTrue(await pg.is_disabled(".ag-viz:nth-of-type(2) .ag-vbtn, .ag-vbtn[data-viz='X-0']"))
+            await pg.click(".ag-vbtn[data-viz='A-1']")
+            # Files: a view of its own next to Chat (not a button under the input, which looked like attaching)
+            self.assertEqual(await pg.query_selector("[data-a=files]"), None)
+            self.assertEqual(await pg.evaluate("window.__views['agents.files'].title"), "Files")
+            await pg.evaluate("document.body.insertAdjacentHTML('beforeend', '<div id=f style=\"height:400px;display:flex\"></div>');"
+                              "window.__views['agents.files'].create(document.querySelector('#f'))")
+            await pg.wait_for_selector("#f .ag-files .it")
+            self.assertEqual(await pg.text_content("#f .tabs .on"), "Visualizations")
+            self.assertIn("Гонка при остановке", await pg.text_content("#f .it[data-viz='A-1']"))
+            await pg.click("#f .it[data-viz='B-2']")
+            self.assertEqual(await pg.evaluate("window.ran"), [["viz", {"id": "A-1"}], ["viz", {"id": "B-2"}]])
+            self.assertEqual(errors, [])
+            await b.close()

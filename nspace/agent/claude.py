@@ -277,6 +277,40 @@ def nspace_messages(text: str, ts) -> list[dict]:
     return out
 
 
+def viz_of(p: dict) -> dict | None:
+    """The visualization of a tool call: viz_add {scenario: {id, title}} or viz_open {id} -> {id, title, made}."""
+    name, inp = str(p.get("name", "")), p.get("input") or {}
+    if not isinstance(inp, dict):
+        return None
+    if name.endswith("viz_add") and isinstance(inp.get("scenario"), dict) and inp["scenario"].get("id"):
+        sc = inp["scenario"]
+        return {"id": str(sc["id"]), "title": str(sc.get("title") or ""), "text": f"visualization {sc['id']}", "made": True}
+    if name.endswith("viz_open") and inp.get("id"):
+        return {"id": str(inp["id"]), "title": "", "text": f"visualization {inp['id']}", "made": False}
+    return None
+
+
+def visualizations_of(path: str | Path) -> list[dict]:
+    """Every visualization a transcript's agent made or showed (viz_add, viz_open), the latest first: {id, title, ts}."""
+    seen: dict[str, dict] = {}
+    try:
+        with open(path, "rb") as f:
+            for raw in f:
+                if b"viz_add" not in raw and b"viz_open" not in raw:
+                    continue
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                for m in chat_of(e):
+                    if m["role"] == "viz":
+                        x = seen.pop(m["id"], {})
+                        seen[m["id"]] = {"id": m["id"], "title": m["title"] or x.get("title", ""), "ts": m["ts"]}
+    except OSError:
+        return []
+    return list(reversed(seen.values()))
+
+
 def chat_of(e: dict) -> list[dict]:
     """The chat messages of one transcript entry: user / assistant text, the agent's tool calls (one line each)."""
     t = e.get("type")
@@ -314,6 +348,9 @@ def chat_of(e: dict) -> list[dict]:
                 and isinstance((p.get("input") or {}).get("text"), str):
             # what the agent said aloud is its answer: the chat shows it as the agent's message
             out.append({"role": "assistant", "kind": "speak", "text": p["input"]["text"], "ts": ts})
+        elif p.get("type") == "tool_use" and t == "assistant" and viz_of(p):
+            # a visualization the agent made or showed: a link in the chat that opens it
+            out.append({"role": "viz", **viz_of(p), "ts": ts})
         elif p.get("type") == "tool_use" and t == "assistant":
             out.append({"role": "tool", "text": f"{p.get('name')}  {_short_input(p.get('input'))}".rstrip(), "ts": ts})
     merged: list[dict] = []                         # one user message of one entry: its text and its pictures together

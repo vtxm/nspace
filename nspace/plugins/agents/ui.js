@@ -30,7 +30,26 @@ export function activate(ide) {
     .ag-row.arch .t { color: var(--mut); font-style: italic; }
     .ag-empty { padding: 12px; color: var(--fg2); line-height: 1.6; }
     .ag-empty button { margin-top: 6px; }
-    .ag-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+    .ag-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
+    /* a visualization the agent sent: a link that opens it */
+    .ag-viz { display: flex; align-items: center; gap: 8px; }
+    .ag-vbtn { border: 1px solid var(--acc); color: var(--fg2); background: transparent; border-radius: 6px; padding: 3px 10px;
+      cursor: pointer; font: inherit; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ag-vbtn:hover:not(:disabled) { background: var(--bg3); }
+    .ag-vbtn:disabled { border-color: var(--border); color: var(--mut); cursor: default; }
+    .ag-viz .id { color: var(--mut); font-size: .85em; white-space: nowrap; }
+    /* Files: what the session's agent sent, a tab of its own next to Chat */
+    .ag-files { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+    .ag-files .tabs { display: flex; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid var(--border); background: var(--bg2); }
+    .ag-files .tabs span { padding: 4px 12px; cursor: pointer; color: var(--mut); border-bottom: 2px solid transparent; }
+    .ag-files .tabs span.on { color: var(--fg2); border-bottom-color: var(--acc); }
+    .ag-files .list { overflow: auto; flex: 1; padding: 4px 0; }
+    .ag-files .it { display: flex; flex-direction: column; gap: 2px; padding: 6px 12px; cursor: pointer; border-bottom: 1px solid var(--border); }
+    .ag-files .it:hover { background: var(--bg3); }
+    .ag-files .it.missing { opacity: .5; cursor: default; }
+    .ag-files .it .t { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ag-files .it .d { color: var(--mut); font-size: .85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ag-files .empty { padding: 10px 12px; color: var(--mut); }
     .ag-msgs { flex: 1; min-height: 0; overflow: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 16px; }
     .ag-m { line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: var(--fg); }
     /* a message and, under it, always there, its copy button (two squares) */
@@ -150,6 +169,7 @@ export function activate(ide) {
     drawList();
     ide.views.show('agents.chat', { focus: false });
     drawChat(true);
+    drawFiles();
   }
 
   ide.views.register('agents.sessions', {
@@ -221,6 +241,7 @@ export function activate(ide) {
       c.msgs.push(...r.messages); c.offset = r.offset; c.queued = r.queued || []; c.missing = r.missing; c.delivery = r.delivery; c.sent = r.sent || [];
       if (c.msgs.length > 2000) c.msgs.splice(0, c.msgs.length - 2000);
       if (grew || first) drawChat(first);
+      if (r.messages.some((m) => m.role === 'viz')) drawFiles();      // the agent sent one: the Files list has it
     } catch (e) { c.error = String(e.message || e); drawChat(false); }
   }
   // what the agent runs in nspace now (its tool calls, the jobs they started: a visualization, the voice-over...),
@@ -285,6 +306,9 @@ export function activate(ide) {
         const n = j - i, k = `${i}`;
         parts.push(`<details class="ag-tools" data-k="${k}"${c.openTools?.has(k) ? ' open' : ''}><summary>${n} action${n > 1 ? 's' : ''}: ${esc(c.msgs[j - 1].text.split('  ')[0])}${n > 1 ? '…' : ''}</summary>${c.msgs.slice(i, j).map((x) => `<div class="ag-m tool" title="${esc(x.text)}">${esc(x.text)}</div>`).join('')}</details>`);
         i = j;
+      } else if (m.role === 'viz') {
+        parts.push(`<div class="ag-viz"><button class="ag-vbtn" data-viz="${esc(m.id)}"${m.exists ? '' : ' disabled'} title="${m.exists ? 'Open it in the editor\'s bottom panel' : 'not saved (the agent\'s attempt failed, or it was deleted)'}">▶ ${esc(m.title || m.id)}</button><span class="id">${esc(m.id)}${m.exists ? '' : ' · not saved'}</span></div>`);
+        i++;
       } else if (m.role === 'note') { parts.push(`<div class="ag-note">${esc(m.text)}</div>`); i++; }
       else if (m.role === 'assistant' && m.kind !== 'speak' && spokeBefore(c.msgs, i)) {
         // the agent's text after it answered aloud in this turn: its own account of the answer, folded
@@ -306,6 +330,8 @@ export function activate(ide) {
     if (stick) box.scrollTop = box.scrollHeight;
     // the copy button of a message: its text as written (markdown, not the shown HTML)
     box.onclick = (e) => {
+      const v = e.target.closest('.ag-vbtn');
+      if (v && !v.disabled) { ide.commands.run('viz', { id: v.dataset.viz }); return; }
       const b = e.target.closest('.ag-cp');
       if (!b) return;
       const k = b.dataset.k, m = ({ q: c.queued, s: c.sent || [], m: c.msgs })[k[0]][+k.slice(1)];
@@ -317,6 +343,35 @@ export function activate(ide) {
       d.open ? c.openTools.add(d.dataset.k) : c.openTools.delete(d.dataset.k);
     }));
   }
+  // Files: what the session's agent sent, by kind (a tab each; now its visualizations)
+  async function drawFiles() {
+    const el = st.files; if (!el?.isConnected) return;
+    const list = el.querySelector('.list'), s = mine().sel;
+    el.querySelector('.ttl').textContent = s ? (s.title || s.id) : '';
+    if (!s) { list.innerHTML = '<div class="empty">Choose a session in Agents</div>'; return; }
+    const k = keyOf(s);
+    try {
+      const r = await ide.backend.call('files', { id: s.id, child: s.child });
+      if (keyOf(mine().sel) !== k) return;
+      const when = (t) => (t ? new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+      list.innerHTML = r.visualizations.length ? r.visualizations.map((v) => `<div class="it${v.exists ? '' : ' missing'}" data-viz="${esc(v.id)}" title="${v.exists ? 'Open it in the editor\'s bottom panel' : 'not saved'}">`
+        + `<span class="t">▶ ${esc(v.title || v.id)}</span><span class="d">${esc(v.id)}${v.kind ? ` · ${esc(v.kind)}` : ''}${v.steps ? ` · ${v.steps} steps` : ''} · ${esc(when(v.saved || v.ts))}${v.exists ? '' : ' · not saved'}</span></div>`).join('')
+        : '<div class="empty">No visualizations from this session yet</div>';
+    } catch (err) { list.innerHTML = `<div class="empty">${esc(String(err.message || err))}</div>`; }
+  }
+  ide.views.register('agents.files', {
+    title: 'Files', area: 'right', description: 'what the agent of the chosen session sent: its visualizations',
+    create(el) {
+      el.innerHTML = '<div class="ag-files"><div class="ag-head"><span class="ag-title ttl"></span></div>'
+        + '<div class="tabs"><span class="on" data-tab="viz">Visualizations</span></div><div class="list"></div></div>';
+      st.files = el;
+      el.querySelector('.list').onclick = (e) => {
+        const it = e.target.closest('.it'); if (it && !it.classList.contains('missing')) ide.commands.run('viz', { id: it.dataset.viz });
+      };
+      drawFiles();
+      return { shown: () => drawFiles(), dispose: () => { st.files = null; } };
+    },
+  });
   async function send(text, to) {
     const p = mine(), s = to ? { id: to } : p.sel;
     if (!s || s.sub) throw new Error('no session: choose one in Agents');
@@ -329,7 +384,7 @@ export function activate(ide) {
     title: 'Chat', area: 'right', description: 'the chat of the agent session chosen in Agents', switcher: '4',
     create(el) {
       el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
-        <button class="tb" data-a="voice" title="Talk (Ctrl+Alt+Space or Ctrl+Shift+Space)">🎤</button></div>
+        <button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
         <div class="ag-msgs"></div><div class="ag-input"><textarea rows="3"></textarea><button class="ag-send" title="Send (Enter)">`
         + '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 8h10M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
         + '</button></div><div class="ag-act"></div></div>';
@@ -364,6 +419,7 @@ export function activate(ide) {
 
   ide.commands.register({ id: 'agents.show', title: 'Agents: Sessions', run: () => ide.views.show('agents.sessions') });
   ide.commands.register({ id: 'agents.chat.show', title: 'Agents: Chat', run: () => ide.views.show('agents.chat') });
+  ide.commands.register({ id: 'agents.files.show', title: 'Agents: Files (visualizations)', run: () => ide.views.show('agents.files') });
   ide.commands.register({
     id: 'agents.chat.send', title: 'Agents: Send to the Chat', description: 'args {text, session?}: a message into the chosen session',
     run: async (args = {}) => {

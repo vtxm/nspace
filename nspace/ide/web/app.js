@@ -2004,12 +2004,12 @@ function showVoice(v) {
     const t0 = Date.now() - (v.seconds || 0) * 1000;
     const draw = () => { const s = Math.floor((Date.now() - t0) / 1000); el.textContent = `● REC ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} → ${v.session?.name || ''}`; };
     draw(); S.voiceTimer = setInterval(draw, 500);
-    el.title = 'Ctrl+Alt+Space or Ctrl+Shift+Space: send to the agent · Esc: cancel';
+    el.title = 'Ctrl+R: send to the agent · Ctrl+Shift+R or Esc: cancel';
   } else if (v.state === 'sending' || v.state === 'transcribing') {
     el.textContent = '… recognizing'; el.title = '';
   } else {
     el.textContent = v.heard ? `🎤 “${v.heard.length > 40 ? v.heard.slice(0, 40) + '…' : v.heard}”` : '🎤';
-    el.title = 'Ctrl+Alt+Space or Ctrl+Shift+Space: talk to the agent · Alt+Shift+A: choose the session';
+    el.title = 'Ctrl+R: talk to the agent (also Ctrl+Alt+Space) · Alt+Shift+A: choose the session';
     if (v.heard) setTimeout(() => { if (S.voice === v) { v.heard = ''; showVoice(v); } }, 8000);
   }
 }
@@ -2083,7 +2083,7 @@ function speechInstallDialog(missing) {
 on.speech_install = (d) => {
   if (d.line) status(`Voice: installing… ${d.line.length > 90 ? `${d.line.slice(0, 90)}…` : d.line}`, true);
   if (d.done) {
-    if (d.ok) { status('Voice is installed: the models are loading. Ctrl+Alt+Space to talk'); toast('Voice is installed'); }
+    if (d.ok) { status('Voice is installed: the models are loading. Ctrl+R to talk'); toast('Voice is installed'); }
     else { status(`Voice: ${d.error || 'the installation failed'}`, true); toast(`Voice: ${d.error || 'the installation failed'}`); }
   }
 };
@@ -2409,7 +2409,7 @@ const ACTIONS = [
   { id: 'paste', title: 'Paste', keys: [], run: () => edCmd('paste') },
   { id: 'select-all', title: 'Select All', keys: [], run: () => edCmd('selectAll') },
   { id: 'find-in-file', title: 'Find…', keys: [], run: () => edCmd('find') },
-  { id: 'replace-in-file', title: 'Replace…', keys: ['Ctrl+R'], run: () => edCmd('replace') },
+  { id: 'replace-in-file', title: 'Replace…', keys: [], run: () => edCmd('replace') },     // Ctrl+R is the voice; replace: in the Ctrl+F bar
   { id: 'duplicate', title: 'Duplicate Line', keys: [], run: () => edCmd('duplicate') },
   { id: 'delete-line', title: 'Delete Line', keys: [], run: () => edCmd('deleteLine') },
   { id: 'comment', title: 'Comment with Line Comment', keys: [], run: () => edCmd('comment') },
@@ -2420,8 +2420,8 @@ const ACTIONS = [
   { id: 'fullscreen', title: 'Full Screen', keys: ['F11'], run: toggleFullscreen },
   { id: 'about', title: 'About nspace', keys: [], run: about },
   { id: 'close-project', title: 'Close Project', keys: [], run: () => S.project && call('close_project', { pid: S.project }) },
-  { id: 'voice', title: 'Talk to the Agent (press again to send)', keys: ['Ctrl+Alt+Space', 'Ctrl+Shift+Space'], run: voiceToggle },
-  { id: 'voice-cancel', title: 'Cancel the Recording (nothing is sent)', keys: [], run: voiceCancel },
+  { id: 'voice', title: 'Talk to the Agent (press again to send)', keys: ['Ctrl+R', 'Ctrl+Alt+Space', 'Ctrl+Shift+Space'], run: voiceToggle },
+  { id: 'voice-cancel', title: 'Cancel the Recording (nothing is sent)', keys: ['Ctrl+Shift+R'], run: voiceCancel },
   { id: 'voice-session', title: 'Choose the Agent Session for Voice', keys: ['Alt+Shift+A'], run: chooseSession },
   { id: 'hover', title: 'Quick Documentation', keys: ['Ctrl+Q'], run: () => S.tabs.get(S.active)?.editor?.showHover() },
   { id: 'complete', title: 'Basic Completion', keys: ['Ctrl+Space'], run: () => S.tabs.get(S.active)?.editor?.complete() },

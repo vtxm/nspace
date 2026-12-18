@@ -118,7 +118,8 @@ def setup(ctx):
     @ctx.tool("viz_add", "Save a scenario and show it: validates, writes it to the user's visualizations (scenarios/<id>.json "
                          "in nspace's data folder; a diff scenario also gets its code, <id>.src.js), makes the voice-over "
                          "(voice=false to skip) and opens it in the IDE (open=false not to). A bug and its correct run: one "
-                         "scenario with an alternative (kind bug, the fix as kind normal), or two scenarios. Runs as a job; "
+                         "scenario with an alternative (kind bug, the fix as kind normal), or two scenarios. \"title\" is required: a "
+                         "short human name, the one the user finds it by in the chat and its Files list. Runs as a job; "
                          "waits up to wait_seconds for the result",
               {"scenario": {"type": "object"}, "voice": {"type": "boolean", "default": True},
                "overwrite": {"type": "boolean"}, "open": {"type": "boolean", "default": True},

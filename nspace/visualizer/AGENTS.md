@@ -6,6 +6,9 @@ The tool must stay product-neutral: no product-specific types or names in the co
 
 ## In nspace: the tools, and which visualization for which request
 
+Every scenario has a `title` (required): a short human name in the user's language, what the chat's link and its
+Files → Visualizations list show ("Гонка при остановке узла", not the id).
+
 You work through nspace's MCP tools, not the scripts: `viz_dsl` (this guide and the format), `viz_source` (the
 files and changed blocks of a change), `viz_validate`, `viz_add` (save, voice, open), `viz_list`, `viz_open`
 (`id`, optional `step`, `alternative`), `viz_export_svg`. Scenarios are saved in the user's data folder, never in a

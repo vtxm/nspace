@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from nspace.agent.claude import project_dir_name, read_chat, scan_transcripts, subagents_of
+from nspace.agent.claude import project_dir_name, read_chat, scan_transcripts, subagents_of, visualizations_of
 
 NAME = "agents"
 DESCRIPTION = "agent sessions of the project and a session's chat in the IDE"
@@ -251,6 +251,33 @@ def setup(ctx):
         live = [x for x in rows if x["state"] == "running" or now - x.get("ended", now) < (900 if x.get("play") else 60)]
         return sorted(live, key=lambda x: x["ts"])[-8:]
 
+    def viz_info(vid: str, title: str | None = None) -> dict:
+        """A visualization as the chat shows it: its title and whether it is saved (the user's visualizations folder)."""
+        from nspace.visualizer import data_dir
+        p = data_dir(s.config) / "scenarios" / f"{vid}.json"
+        info = {"exists": p.is_file(), "title": title or ""}
+        if info["exists"]:
+            try:
+                j = json.loads(p.read_text(encoding="utf-8"))
+                info.update(title=j.get("title") or info["title"], kind=j.get("kind"), steps=len(j.get("steps") or []),
+                            saved=p.stat().st_mtime)
+            except (OSError, ValueError):
+                pass
+        return info
+
+    @ctx.rpc("files")
+    async def files(args, call):
+        """What the session's agent sent: its visualizations (made with viz_add or shown with viz_open), the latest first."""
+        sess = await s.sessions.resolve(args["id"])
+        if not sess:
+            raise KeyError(f"no session {args['id']}")
+        path = sess.get("transcript")
+        if args.get("child") and path:
+            kid = next((c for c in subagents_of(path) if c["id"] == args["child"]), None)
+            path = kid and kid["transcript"]
+        vis = await asyncio.to_thread(visualizations_of, path) if path else []
+        return {"visualizations": [{**v, **viz_info(v["id"], v["title"])} for v in vis]}
+
     @ctx.rpc("chat")
     async def chat(args, call):
         sess = await s.sessions.resolve(args["id"])
@@ -261,6 +288,9 @@ def setup(ctx):
             kid = next((c for c in subagents_of(path) if c["id"] == args["child"]), None) if path else None
             path = kid and kid["transcript"]
         r = await asyncio.to_thread(read_chat, path, args.get("offset")) if path else {"messages": [], "offset": 0, "missing": True}
+        for m in r["messages"]:
+            if m.get("role") == "viz":
+                m.update(viz_info(m["id"], m.get("title")))
         rows = await s.sessions.messages(sess["id"], 30)
         r["queued"] = [{"id": m["id"], "text": shown(m), "ts": m["created_at"]} for m in reversed(rows) if m["status"] == "pending"]
         # taken by the agent but maybe not in its transcript yet (a listener takes a message at once, the agent's turn

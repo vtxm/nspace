@@ -174,7 +174,7 @@ shows text (code, logs) uses `font: var(--ed-size)/var(--ed-lh) var(--ed-font)`,
 Each plugin window has its own font size (Ctrl+wheel over it, Settings → Appearance → Plugin windows): it is set on
 the view's element, so size text in `em` or inherit it, and use `var(--ed-size)` for code inside the view.
 
-What the user looks at, for the agent: a voice message (Ctrl+Alt+Space) carries the place in the editor and the window
+What the user looks at, for the agent: a voice message (Ctrl+R) carries the place in the editor and the window
 that has the focus. A view says what is in it by a function on any of its elements, the nearest one above the focus
 answers; without it the agent gets the view's title and the selected text:
 

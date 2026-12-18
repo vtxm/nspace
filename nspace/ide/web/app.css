@@ -182,6 +182,19 @@ body.dragging iframe { pointer-events: none; }
 .cm-searchMatch { background: var(--match); outline: 1px solid var(--a); }
 .cm-panels { background: var(--bg2); color: var(--fg); border-color: var(--border) !important; }
 .cm-panels input, .cm-panels button { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 3px; }
+/* the find / replace bar: CodeMirror's base theme (.ͼ1 .cm-panels, light gradients on the buttons) won over the line
+   above; the IDE's colours and a readable size */
+.cm-editor .cm-panels { background: var(--bg2) !important; color: var(--fg) !important; }
+.cm-editor .cm-panel.cm-search { font-size: var(--ui-size); padding: 4px 28px 4px 8px; }
+.cm-editor .cm-panel.cm-search label { font-size: var(--ui-size); color: var(--fg2); }
+.cm-editor .cm-panels .cm-textfield { background: var(--edit) !important; color: var(--fg) !important; border: 1px solid var(--border);
+  font-size: var(--ui-size); padding: 3px 6px; border-radius: 3px; }
+.cm-editor .cm-panels .cm-textfield:focus { border-color: var(--acc); outline: none; }
+.cm-editor .cm-panels .cm-button { background: var(--bg3) !important; background-image: none !important; color: var(--fg2) !important;
+  border: 1px solid var(--border); font-size: var(--ui-size); padding: 2px 8px; border-radius: 3px; }
+.cm-editor .cm-panels .cm-button:hover { border-color: var(--acc); }
+.cm-editor .cm-panels input[type=checkbox] { accent-color: var(--acc); }
+.cm-editor .cm-panel.cm-search [name=close] { color: var(--mut) !important; background: none !important; font-size: calc(var(--ui-size) + 4px); }
 /* tooltips, completion list, hover docs, lint messages: CodeMirror's base theme is light and its generated classes
    come later than this file, so these rules carry #app to win (they follow the color scheme) */
 #app .cm-tooltip, #app .cm-tooltip-autocomplete, #app .cm-completionInfo, #app .cm-tooltip-hover,

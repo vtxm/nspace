@@ -8,7 +8,7 @@ session as a `voice` message with that context and the instruction to answer bri
 Runs where the microphone is: the local full service or the collector. [speech] enabled = "auto" (the default): on
 when its packages are installed; when they are not, GET status says what is missing and POST install installs them
 and downloads the models (nspace.speech.setup, in the background), then the plugin reloads and loads the models -
-the IDE offers this on the first Ctrl+Alt+Space. enabled = false: off. On a backend without speech, `speak` forwards
+the IDE offers this on the first Ctrl+R. enabled = false: off. On a backend without speech, `speak` forwards
 the text with the event `speech.say` to the agent's machine.
 
 HTTP (under /api/p/speech/): POST listen/start {session, context, frontend}, POST listen/stop {context?},

@@ -125,3 +125,16 @@ class SourceFieldsTest(unittest.TestCase):
         self.assertIn("commit", json.loads(out))
         schema = json.loads((VIEWER / "schema" / "execviz.schema.json").read_text(encoding="utf-8"))
         self.assertIn("branches", json.dumps(schema))
+
+
+class TitleRequiredTest(unittest.TestCase):
+    """"сделаем обязательным параметром в схеме визуализации, чтобы у нее было название"."""
+
+    def test_no_title_is_refused(self):
+        sc = {"dsl": 1, "id": "T-1", "kind": "normal", "actors": [{"id": "a", "type": "node", "label": "A"}],
+              "steps": [{"text": "x", "ops": []}]}
+        js = "const d=require('./src/dsl.js');const r=d.compile(JSON.parse(require('fs').readFileSync(0,'utf8')));console.log(JSON.stringify(r.errors))"
+        out = subprocess.run(["node", "-e", js], input=json.dumps(sc), cwd=VIEWER, capture_output=True, text=True).stdout
+        self.assertIn('scenario: "title" is required', json.loads(out))
+        schema = json.loads((VIEWER / "schema" / "execviz.schema.json").read_text(encoding="utf-8"))
+        self.assertIn("title", schema["required"])
