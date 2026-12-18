@@ -119,7 +119,9 @@ def setup(ctx):
                          "in nspace's data folder; a diff scenario also gets its code, <id>.src.js), makes the voice-over "
                          "(voice=false to skip) and opens it in the IDE, playing (open=false not to; play=false: opened, paused). After it is shown, do not explain the scenario in the chat (its steps, what it shows): the player tells it with its voice-over. Answer in one short line that it is playing. A bug and its correct run: one "
                          "scenario with an alternative (kind bug, the fix as kind normal), or two scenarios. \"title\" is required: a "
-                         "short human name, the one the user finds it by in the chat and its Files list. Runs as a job; "
+                         "short human name, the one the user finds it by in the chat and its Files list. A scenario about code: "
+                         "\"source\": {\"root\"}, each step's \"code\", and a \"transition\" on every step but the last "
+                         "(the call that leads to the next step: the IDE blinks it and walks to the next place). Runs as a job; "
                          "waits up to wait_seconds for the result",
               {"scenario": {"type": "object"}, "voice": {"type": "boolean", "default": True},
                "overwrite": {"type": "boolean"}, "open": {"type": "boolean", "default": True}, "play": {"type": "boolean", "default": True},

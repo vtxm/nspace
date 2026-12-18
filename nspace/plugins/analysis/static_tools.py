@@ -14,7 +14,7 @@ from pathlib import Path
 
 from nspace.analysis.semsets import SCHEMA, check, get as semsets
 from nspace.analysis.static.ir import Program
-from nspace.analysis.static.scenario import analyze, check_notes, describe_request, to_execviz
+from nspace.analysis.static.scenario import _call_on, analyze, check_notes, describe_request, to_execviz
 
 GUIDE = Path(__file__).resolve().parents[2] / "analysis" / "static" / "GUIDE.md"
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
@@ -211,15 +211,28 @@ def setup_static(ctx, an, root_of, ROOT):
             for a in v["instances"][:3]:
                 code.append({"at": f"{a['file']}:{a['line']}", "method": a["method"], "context": a.get("context"),
                              "lines": _lines(root, a["file"], a["line"], n)})
+            note = (notes.get("steps") or {}).get(vid) or {}
+            a0 = v["instances"][0] if v["instances"] else None
+            guess = _call_on(root, a0["file"], a0["line"]) if a0 and i + 1 < len(doc["run"]) else None
             steps.append({"step": i + 1, "id": vid, "kind": v["kind"], "after": preds.get(vid, []),
-                          "precondition": v.get("precondition"), "code": code,
-                          "text": ((notes.get("steps") or {}).get(vid) or {}).get("text")})
+                          "precondition": v.get("precondition"), "code": code, "text": note.get("text"),
+                          # how the player walks the code to the next step: the agent's, else a guess (the first call
+                          # on the step's line) to check against the code above
+                          **({"transition": note["transition"]} if note.get("transition") else
+                             {"transition_guess": {"file": a0["file"], "line": a0["line"], "text": guess}} if guess else {}),
+                          **({"select": note["select"]} if note.get("select") else {})})
         return {"id": doc["id"], "title": notes.get("title") or doc.get("title"), "steps": steps,
-                "note": "static_annotate sets the words of these steps; the steps themselves and their order are the analysis'"}
+                "note": "static_annotate sets the words of these steps and how the code is walked (per step: "
+                        "transition - the call that leads to the next step; select - text to select); the steps "
+                        "themselves and their order are the analysis'"}
 
     @ctx.tool("static_annotate", "The agent's words for a static scenario: title, summary, initial (the intro: '<actor> — "
-                                 "<role>; ...'), and per step id {\"text\"} (what the narrator says). Only the words: "
-                                 "unknown step ids are an error. merge=true (default) keeps the words not given",
+                                 "<role>; ...'), and per step id {\"text\"} (what the narrator says), and how the IDE "
+                                 "walks the code: {\"transition\": {\"line\", \"text\", \"file\"?}} - the call on the "
+                                 "step's code that leads to the next step (it blinks, then the editor goes on; add it to "
+                                 "every step but the last: static_steps shows a guess to check), {\"select\": {\"line\", "
+                                 "\"text\"?, \"end_line\"?}} - text selected on the step. The steps and their order stay "
+                                 "the analysis'. Unknown step ids are an error. merge=true (default) keeps what is not given",
               {"id": {"type": "string"}, "notes": {"type": "object"}, "merge": {"type": "boolean", "default": True}, **ROOT},
               required=["id", "notes"], local=True)
     async def static_annotate(args, call):
@@ -228,7 +241,10 @@ def setup_static(ctx, an, root_of, ROOT):
         notes = args["notes"]
         if args.get("merge", True):
             old = load_notes(root, args["id"])
-            steps = {**(old.get("steps") or {}), **(notes.get("steps") or {})}
+            # per step too: transitions added later keep the step's words, and the other way round
+            steps = dict(old.get("steps") or {})
+            for vid, x in (notes.get("steps") or {}).items():
+                steps[vid] = {**(steps.get(vid) or {}), **x} if isinstance(x, dict) else x
             notes = {**old, **notes, "steps": steps}
         errs = check_notes(doc, notes)
         if errs:

@@ -192,6 +192,26 @@ class ToVisualizationTest(unittest.TestCase):
                              encoding="utf-8")
         self.assertTrue(json.loads(out.stdout)["ok"], out.stdout)
 
+    def test_the_agents_transitions_and_selections_change_no_step(self):
+        notes = {"steps": {"request:Grant": {"transition": {"line": 32, "text": "thenCompose"},
+                                             "select": {"line": 31, "text": "new Grant(node)"}}}}
+        self.assertEqual(check_notes(DOC, notes), [])
+        self.assertTrue(check_notes(DOC, {"steps": {"request:Grant": {"transition": {"text": "x"}}}}))     # no line
+        self.assertTrue(check_notes(DOC, {"steps": {"request:Grant": {"ops": []}}}))
+        with tempfile.TemporaryDirectory() as root:
+            for rel, text in DEMO.items():
+                f = Path(root) / "src" / rel
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text, encoding="utf-8")
+            plain, _ = to_execviz(DOC, {}, root=root)
+            sc, _ = to_execviz(DOC, notes, root=root)
+        self.assertEqual([x["ops"] for x in sc["steps"]], [x["ops"] for x in plain["steps"]])
+        self.assertEqual(sc["steps"][0]["transition"], {"file": "src/demo/app/Coordinator.java", "line": 32, "text": "thenCompose"})
+        self.assertEqual(sc["steps"][0]["select"], {"file": "src/demo/app/Coordinator.java", "line": 31, "text": "new Grant(node)"})
+        out = subprocess.run(["node", "tools/validate.js"], input=json.dumps(sc), cwd=VIEWER, capture_output=True, text=True,
+                             encoding="utf-8")
+        self.assertTrue(json.loads(out.stdout)["ok"], out.stdout)
+
     def test_steps_name_their_code_in_the_project(self):
         with tempfile.TemporaryDirectory() as root:
             for rel, text in DEMO.items():

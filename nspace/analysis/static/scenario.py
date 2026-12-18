@@ -182,7 +182,9 @@ NOTE_KEYS = {"title", "summary", "initial", "steps"}
 
 
 def check_notes(doc: dict, notes: dict) -> list[str]:
-    """The agent may set words, not steps: unknown fields or vertices are errors."""
+    """The agent may set words and how the code is walked, not steps: unknown fields or vertices are errors. A step's
+    note: {"text"} (what the narrator says), {"transition": {"line", "text"?, "file"?}} (the call on the step's code
+    that leads to the next step), {"select": {"line", "text"?, "end_line"?, "file"?}} (text selected on the step)."""
     errs = []
     for k in notes:
         if k not in NOTE_KEYS:
@@ -191,8 +193,16 @@ def check_notes(doc: dict, notes: dict) -> list[str]:
     for vid, s in (notes.get("steps") or {}).items():
         if vid not in ids:
             errs.append(f"notes.steps: {vid!r} is not a step of the analysis (steps: {', '.join(doc['run'])})")
-        elif not isinstance(s, dict) or set(s) - {"text"} or not isinstance(s.get("text", ""), str):
-            errs.append(f"notes.steps.{vid}: only {{\"text\": \"...\"}}")
+        elif not isinstance(s, dict) or set(s) - {"text", "transition", "select"} or not isinstance(s.get("text", ""), str):
+            errs.append(f"notes.steps.{vid}: {{\"text\", \"transition\", \"select\"}} only (the steps are the analysis')")
+        else:
+            for k, extra in (("transition", {"line", "text", "file"}), ("select", {"line", "text", "end_line", "file"})):
+                x = s.get(k)
+                if x is None:
+                    continue
+                if not isinstance(x, dict) or set(x) - extra or not isinstance(x.get("line"), int) or x["line"] < 1 \
+                        or any(not isinstance(x[f], str) for f in ("text", "file") if f in x):
+                    errs.append(f"notes.steps.{vid}.{k}: {{\"line\": N (1-based), {', '.join(sorted(extra - {'line'}))} optional}}")
     for k in ("title", "summary", "initial"):
         if k in notes and not isinstance(notes[k], str):
             errs.append(f"notes.{k}: a string")
@@ -332,11 +342,21 @@ def to_execviz(doc: dict, notes: dict | None = None, lang: str = "ru", root: str
         step = {"at": f"t{i + 1}", "text": text, "ops": ops}
         places = [(_rel(x["file"], root), x["line"]) for x in v["instances"][:4] if x.get("file") and x.get("line")]
         places = list(dict.fromkeys(places))
+        note = (notes.get("steps") or {}).get(vid) or {}
         if root and places:
             step["code"] = [f"{f}:{ln}" for f, ln in places]
             if i + 1 < len(run):
-                call = _call_on(root, places[0][0], places[0][1])
-                step["transition"] = {"file": places[0][0], "line": places[0][1], **({"text": call} if call else {})}
+                if note.get("transition"):             # the agent's: the call it read in the code
+                    tr = note["transition"]
+                    step["transition"] = {"file": _rel(tr.get("file") or places[0][0], root), "line": tr["line"],
+                                          **({"text": tr["text"]} if tr.get("text") else {})}
+                else:                                  # a guess: the first call on the step's line
+                    call = _call_on(root, places[0][0], places[0][1])
+                    step["transition"] = {"file": places[0][0], "line": places[0][1], **({"text": call} if call else {})}
+            if note.get("select"):
+                sel = note["select"]
+                step["select"] = {"file": _rel(sel.get("file") or places[0][0], root), "line": sel["line"],
+                                  **{k: sel[k] for k in ("text", "end_line") if sel.get(k)}}
         steps.append(step)
         anchors[str(i + 1)] = v["instances"][:4]
     must = [(e["from"], e["to"]) for e in doc["edges"] if e["kind"] == "must" and e["from"] in ev and e["to"] in ev]

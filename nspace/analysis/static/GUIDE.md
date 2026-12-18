@@ -73,10 +73,20 @@ then analyze again. `static_get` gives the whole document (preconditions of each
 
 ```json
 {"title": "Выдача лиза", "summary": "...", "initial": "LeaseUpdater — выдаёт лизы; ReplicaManager — реплика.",
- "steps": {"request:LeaseGrantedMessage": {"text": "LeaseUpdater предлагает лиз реплике"}}}
+ "steps": {"request:LeaseGrantedMessage": {"text": "LeaseUpdater предлагает лиз реплике",
+                                           "transition": {"line": 581, "text": "sendMessage"},
+                                           "select": {"line": 575, "text": "new LeaseGrantedMessage"}}}}
 ```
 
-Write `text` as a narrator says it, in the language of the voice (Russian), keeping technical terms in English. Then
+Write `text` as a narrator says it, in the language of the voice (Russian), keeping technical terms in English.
+
+Add a `transition` to every step but the last (preferred: it does not change the steps, only how the IDE walks the
+code between them). It is the call on the step's code that leads to the next step: `line` (1-based, in the step's
+file), `text` (the call as written on that line), `file` if it is another file. As the player goes, the call blinks;
+if the next step is in another file, a frame shrinks onto that file's tab and it blinks; then the editor goes there
+(in the same file it slides). `static_steps` shows `transition_guess` (the first call on the step's line) where you
+have not set one: check it against the code and set the real call. `select` (optional): text the editor selects on
+the step as a hand would. Then
 `static_show {id}` converts the scenario into a visualization (deterministically: actors are the classes of the
 steps, messages fly between them, the must edges are its claims), voices it and opens it; the editor opens the code
 of each step as the player goes. The chat keeps a card of each analysis call: what went in and what came out.

@@ -284,7 +284,8 @@ nspace IDE) walks it as the player's code panel walks a diff's.
 - `source.root`: the folder the `code` paths are relative to (absolute paths need none).
 - `code`: the step's places, `"path:from-to"` or `{"file", "lines": [from, to]}` (no sides): the lines are lit, the method
   around them faintly.
-- `transition` (`{"line", "text"?, "file"?}`): the call on this step's code that leads to the next step; it blinks
+- `transition` (`{"line", "text"?, "file"?}`, give it on every step but the last): the call on this step's code that
+  leads to the next step; it blinks
   for 350 ms (no `text`: the whole line). If the next step's code is in another file, a frame shrinks onto that file's
   tab (500 ms), the tab blinks (350 ms), then the editor goes there; in the same file the view slides (350 ms).
 - `select` (`{"line", "text"?, "end_line"?, "file"?}`): text the editor selects on this step as a hand would, from its

@@ -25,6 +25,11 @@ words of the steps. The visualization shows exactly the steps the analysis found
    analyze again. Never invent steps to fill a gap: a gap the code really has stays (say so).
 6. `static_steps {id}` - each step with its code; `static_annotate {id, notes}` - the title, the intro (`initial`:
    actors and their roles) and the narrator's text of each step (Russian for the voice, technical terms in English).
+   Also give each step but the last a `transition`: the call on its code that leads to the next step (`{"line",
+   "text"}`; `file` when it is in another file). It changes no step, only how the IDE walks the code: the call blinks,
+   the next file's tab is pointed at, the editor goes there. `static_steps` shows a `transition_guess`: check it in the
+   code and set the real call. `select` (optional) selects text on a step. An already shown scenario: annotate the
+   transitions and `static_show` it again.
 7. `static_show {id}` - converts, voices, opens and plays it; the editor follows the code of each step as it plays.
    Then do NOT explain the scenario in the chat: the voice-over tells it. One short line that it is playing.
 
