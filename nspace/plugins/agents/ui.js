@@ -33,6 +33,15 @@ export function activate(ide) {
     .ag-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
     /* a visualization the agent sent: a link that opens it */
     .ag-viz { display: flex; align-items: center; gap: 8px; }
+    .ag-walk { margin: 6px 0; padding: 0; list-style: none; counter-reset: w; }
+    .ag-walk li { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; counter-increment: w; }
+    .ag-walk li::before { content: counter(w) "."; color: var(--mut); min-width: 1.4em; text-align: right; padding-top: 3px; }
+    .ag-wbtn { flex: none; width: 24px; height: 22px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg2);
+      color: var(--acc); cursor: pointer; font-size: 10px; }
+    .ag-wbtn:hover, .ag-wbtn.on { background: var(--acc); color: var(--bg); border-color: var(--acc); }
+    .ag-wtext { flex: 1; min-width: 0; }
+    .ag-wtext p { margin: 0; }
+    .ag-wat { display: block; color: var(--mut); font-size: .85em; font-family: var(--mono-font, monospace); }
     .ag-vbtn { border: 1px solid var(--acc); color: var(--fg2); background: transparent; border-radius: 6px; padding: 3px 10px;
       cursor: pointer; font: inherit; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ag-vbtn:hover:not(:disabled) { background: var(--bg3); }
@@ -411,6 +420,12 @@ export function activate(ide) {
         const n = j - i, k = `${i}`;
         parts.push(`<details class="ag-tools" data-k="${k}"${c.openTools?.has(k) ? ' open' : ''}><summary>${n} action${n > 1 ? 's' : ''}: ${esc(c.msgs[j - 1].text.split('  ')[0])}${n > 1 ? '…' : ''}</summary>${c.msgs.slice(i, j).map((x) => `<div class="ag-m tool" title="${esc(x.text)}">${esc(x.text)}</div>`).join('')}</details>`);
         i = j;
+      } else if (m.role === 'walk') {
+        // an answer by showing: its steps as a list, each with a button that shows its place again
+        const where = (x) => (x.file ? `${String(x.file).split(/[\\/]/).pop()}${x.line ? `:${x.line}` : ''}` : x.symbol || '')
+          + (x.viz?.ids?.length ? `${x.file || x.symbol ? ' · ' : ''}◎ ${x.viz.ids.join(', ')}` : '');
+        parts.push(`<ol class="ag-walk">${m.steps.map((x, j) => `<li><button class="ag-wbtn" data-k="${i}" data-s="${j}" title="Show where the agent points at this step">▶</button><div class="ag-wtext">${md(x.say || '')}${where(x) ? `<span class="ag-wat">${esc(where(x))}</span>` : ''}</div></li>`).join('')}</ol>`);
+        i++;
       } else if (m.role === 'viz') {
         parts.push(`<div class="ag-viz"><button class="ag-vbtn" data-viz="${esc(m.id)}"${m.exists ? '' : ' disabled'} title="${m.exists ? 'Open it in the editor\'s bottom panel' : 'not saved (the agent\'s attempt failed, or it was deleted)'}">▶ ${esc(m.title || m.id)}</button><span class="id">${esc(m.id)}${m.exists ? '' : ' · not saved'}</span></div>`);
         i++;
@@ -436,6 +451,18 @@ export function activate(ide) {
     st.downShown?.();
     // the copy button of a message: its text as written (markdown, not the shown HTML)
     box.onclick = (e) => {
+      const w = e.target.closest('.ag-wbtn');
+      if (w) {
+        const x = c.msgs[+w.dataset.k]?.steps?.[+w.dataset.s];
+        if (!x) return;
+        const step = { ...x, message: x.say || '', highlight: true, select: !!(x.select || x.text), id: 'walk', clear: 'walk' };
+        box.querySelectorAll('.ag-wbtn.on').forEach((b) => b.classList.remove('on'));
+        w.classList.add('on');
+        // a step named by its symbol: the service finds its place (the code index), the window shows it
+        (x.file || !x.symbol ? ide.editor.show(step) : ide.backend.tool('editor_show', { steps: [{ ...x, say: undefined, message: x.say }], speak: false }))
+          .catch((err) => ide.ui.toast(`Could not show it: ${err.message || err}`));
+        return;
+      }
       const v = e.target.closest('.ag-vbtn');
       if (v && !v.disabled) { ide.commands.run('viz', { id: v.dataset.viz }); return; }
       const b = e.target.closest('.ag-cp');

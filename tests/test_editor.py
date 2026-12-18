@@ -82,6 +82,16 @@ class EditorControlTest(unittest.IsolatedAsyncioTestCase):
                                     "A:editor.show:30", "say-start:second", "say-end"])
         self.assertEqual([st["voice"] for st in res["steps"]], ["done", "done"])
 
+    async def test_a_walk_step_is_short_and_may_point_at_the_visualization(self):
+        await self.frontend("A", focused=True)
+        with self.assertRaisesRegex(ValueError, "300 characters"):
+            await self.s.tools.call("editor_show", {"steps": [{"file": "src/A.java", "line": 1, "say": "слово " * 80}]},
+                                    ToolCall(service=self.s))
+        self.assertEqual(self.log, [])                       # refused before anything was shown
+        res = await self.s.tools.call("editor_show", {"steps": [{"viz": {"ids": ["LeaseUpdater"]}, "say": "вот он"}],
+                                                      "speak": False}, ToolCall(service=self.s))
+        self.assertEqual(len(res["steps"]), 1)
+
     async def test_target_frontend(self):
         a = await self.frontend("A", focused=True)
         b = await self.frontend("B")

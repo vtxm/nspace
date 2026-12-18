@@ -83,7 +83,9 @@
     panels: (p, m) => p.togglePanels(m.panels || m),
     getState: (p) => p.getState(),
     getFile: (p, m) => p.getFile(m.file, m.side),
-    gotoCode: (p, m) => p.gotoCode(m.file, +m.line, m.side)
+    gotoCode: (p, m) => p.gotoCode(m.file, +m.line, m.side),
+    // the host (an agent explaining) points at parts of the scene: rings around them until the next point ([]: none)
+    point: (p, m) => p.point(m.ids || (m.id ? [m.id] : []), m.step)
   };
 
   /**

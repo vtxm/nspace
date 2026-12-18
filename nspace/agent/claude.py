@@ -381,6 +381,12 @@ def chat_of(e: dict) -> list[dict]:
             res = _tool_result(p)
             if res is not None:
                 out.append({"role": "result", "call": p["tool_use_id"], "result": res, "error": bool(p.get("is_error")), "ts": ts})
+        elif p.get("type") == "tool_use" and t == "assistant" and str(p.get("name", "")).endswith("editor_show") \
+                and isinstance((p.get("input") or {}).get("steps"), list):
+            # an answer by showing: the chat lists its steps, each with a button that shows its place again
+            keep = ("say", "file", "line", "end_line", "col", "end_col", "text", "symbol", "select", "viz")
+            steps = [{k: x[k] for k in keep if k in x} for x in p["input"]["steps"] if isinstance(x, dict)]
+            out.append({"role": "walk", "call": p.get("id"), "steps": steps, "ts": ts})
         elif p.get("type") == "tool_use" and t == "assistant" and viz_of(p):
             # a visualization the agent made or showed: a link in the chat that opens it
             out.append({"role": "viz", **viz_of(p), "ts": ts})
@@ -388,7 +394,8 @@ def chat_of(e: dict) -> list[dict]:
             out.append({"role": "tool", "text": f"{p.get('name')}  {_short_input(p.get('input'))}".rstrip(), "ts": ts})
     merged: list[dict] = []                         # one user message of one entry: its text and its pictures together
     for m in out:
-        if merged and m["role"] == "user" and merged[-1]["role"] == "user":
+        # (messages from nspace stay apart: each is one the user sent)
+        if merged and m["role"] == "user" and merged[-1]["role"] == "user" and not (m.get("inbox_id") or merged[-1].get("inbox_id")):
             merged[-1]["text"] = f"{merged[-1]['text']}\n{m['text']}"
         else:
             merged.append(m)

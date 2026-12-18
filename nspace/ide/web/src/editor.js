@@ -540,6 +540,11 @@ export class Editor {
     } else to = end_line ? (end_col ? this.pos(end_line, end_col) : this.lineEnd(end_line)) : (col ? from : this.lineEnd(line));
     if (!col && !text) from = this.pos(line, 1) + (d.line(line).text.length - d.line(line).text.trimStart().length);
     cancelAnimationFrame(this._sel || 0);
+    // shown even while the focus is elsewhere (the chat the user clicked in), until the user works in the editor
+    const root = this.view.dom;
+    root.classList.add('agent-sel');
+    const off = () => { root.classList.remove('agent-sel'); root.removeEventListener('mousedown', off, true); root.removeEventListener('keydown', off, true); };
+    root.addEventListener('mousedown', off, true); root.addEventListener('keydown', off, true);
     const t0 = performance.now();
     const step = (now) => {
       const k = Math.min(1, (now - t0) / ms);

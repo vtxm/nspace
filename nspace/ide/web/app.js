@@ -305,6 +305,7 @@ const host = new PluginHost({
       return true;
     },
     activePath: () => S.active,
+    show: (step) => showStep(step || {}),
     // select text in a file's editor as a hand would (first character to last, ms): {line, col?, end_line?, end_col?, text?}
     selectText(path, range, ms = 350) {
       const t = tabOfPath(path);
@@ -859,6 +860,33 @@ function tabMenu(key, e) {
     { title: 'Close', run: () => closeTab(key) },
     ...(others.length ? [{ title: 'Close Other Tabs', run: async () => { for (const k of others) await closeTab(k); } }] : []),
   ], { x: e.clientX, y: e.clientY });
+}
+
+// One step of an agent's walk through the code (editor_show; again from the button of that step in the chat): the
+// file opens (in the same file the view slides, 350 ms), the place is lit with the step's note, the text is selected
+// as a hand would (first character to last, 350 ms), and in the visualization the parts named are ringed.
+async function showStep(a) {
+  if (a.clear) for (const x of S.tabs.values()) x.editor?.clearHighlights(a.clear);   // the previous step may be in another file
+  host.fire('viz.point', a.viz || { ids: [] });                 // each step points at its own parts (none: no rings)
+  if (!a.file && !a.line) return { viz: a.viz || null };
+  let t = a.file ? null : S.tabs.get(S.active);
+  if (a.file) {
+    const r = await host.d.editor.open(a.file, { line: a.line || 1, smooth: 350 });
+    t = tabOfPath(r.path);
+  }
+  await (t && loadTab(t));
+  const ed = t?.editor;
+  if (!ed) return { error: `could not open ${a.file || 'the editor'}` };
+  if (!a.file) ed.reveal({ line: a.line || 1, select: false });
+  const range = { line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col };
+  if (a.highlight) {
+    const id = a.id || `agent-${Date.now()}`;
+    ed.highlight(id, range, a.message || '', a.kind || 'focus');
+    if (a.duration_s) setTimeout(() => ed.clearHighlights(id), a.duration_s * 1000);
+  }
+  if (a.select || a.text) ed.selectAnimated({ ...range, text: a.text }, a.select_ms || 350);
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));   // painted
+  return { file: t.path, line: a.line, end_line: a.end_line || a.line, ...(a.viz ? { viz: a.viz } : {}) };
 }
 
 // the tab of a file, however its path is spelled (slashes, letter case)
@@ -1982,22 +2010,7 @@ on['agent.command'] = async (d) => {
   try {
     const a = d.args || {};
     if (d.command === 'editor.show') {
-      const t = S.tabs.get(a.file) || S.tabs.get(S.active);
-      await (t && loadTab(t));
-      const ed = t?.editor;
-      if (ed) {
-        ed.reveal({ line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col, select: false });
-        // selected as a hand would: from the first character to the last, in 350 ms
-        if (a.select || a.text) ed.selectAnimated({ line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col, text: a.text }, a.select_ms || 350);
-        if (a.clear) for (const x of S.tabs.values()) x.editor?.clearHighlights(a.clear);   // the previous step may be in another file
-        if (a.highlight) {
-          const id = a.id || `agent-${Date.now()}`;
-          ed.highlight(id, { line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col }, a.message || '', a.kind || 'focus');
-          if (a.duration_s) setTimeout(() => ed.clearHighlights(id), a.duration_s * 1000);
-        }
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));   // painted
-        result = { file: t.path, line: a.line, end_line: a.end_line || a.line };
-      }
+      result = await showStep(a);
     } else if (d.command === 'editor.clear') {
       for (const t of S.tabs.values()) t.editor?.clearHighlights(d.args?.id);
       result = { cleared: true };

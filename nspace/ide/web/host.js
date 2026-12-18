@@ -644,6 +644,8 @@ export class PluginHost {
         openBackground: (path) => d.editor.openBackground(path),
         blinkCall: (id, path, line, text) => d.editor.blinkCall(id, path, line, text),
         selectText: (path, range, ms) => d.editor.selectText(path, range, ms),
+        // one step of a walk through the code: {file, line, end_line?, text?, select?, message?, viz?: {ids, step?}}
+        show: (step) => d.editor.show(step),
       },
       project: () => d.project(),
       projects: () => d.projects(),

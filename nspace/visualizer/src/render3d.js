@@ -952,7 +952,7 @@
         u.ring.material.color.set(toneHex);
         u.ring.material.opacity = Math.max(vio * 0.55, good ? 0.4 + 0.1 * Math.sin(time * 2) : 0, e.hot ? 0.22 : 0, pulse * 0.5) * e.alpha;
         u.ring.scale.setScalar(Math.max(u.size[0], u.size[2]) * (1.1 + (e.violated ? 0.15 * Math.sin(time * 5) : 0) + pulse * 0.4));
-        if (fr.highlight === e.id) { // intro: this actor is being introduced
+        if (fr.highlight === e.id || (fr.points && fr.points.includes(e.id))) { // intro: this actor is being introduced; or the host points at it
           u.ring.material.color.set(0x7fe0ff);
           u.ring.material.opacity = (0.7 + 0.3 * Math.sin(time * 4)) * e.alpha;
           u.ring.scale.setScalar(Math.max(u.size[0], u.size[2]) * (1.3 + 0.06 * Math.sin(time * 4)));

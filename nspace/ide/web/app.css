@@ -231,6 +231,7 @@ body.dragging iframe { pointer-events: none; }
 @keyframes hl-call { 0% { opacity: 0; } 25% { opacity: 1; } 50% { opacity: .35; } 75% { opacity: 1; } 100% { opacity: .8; } }
 #tabs .tab.blink { color: #1e1f22; background: #ffd666; animation: tab-blink var(--blink-ms, .35s) ease-in-out 2; }
 @keyframes tab-blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.cm-editor.agent-sel .cm-selectionBackground { background: rgba(80, 140, 255, .5) !important; }
 .tab-ring { position: fixed; z-index: 1000; pointer-events: none; box-sizing: border-box; border: 2px solid #ffd666; border-radius: 4px;
   transform-origin: 0 0; box-shadow: 0 0 12px 2px rgba(255, 214, 102, .55); }
 .cm-note { margin-left: 18px; font-style: italic; color: var(--a); font-family: var(--ui-font); font-size: calc(var(--ed-size) - 1px); }

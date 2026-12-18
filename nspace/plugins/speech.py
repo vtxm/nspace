@@ -29,19 +29,33 @@ DESCRIPTION = "local STT/TTS: voice messages to agent sessions, speak tool"
 MODES = ("full", "collector")
 DEFAULTS = {"where": "any"}
 
+SPEAK_MAX = 480        # a spoken answer: 50-70 words
 VOICE_PROMPT = {
-    "ru": ("Голосовое сообщение. Пользователь слушает ответ через синтез речи. Отвечай кратко и по делу, простым "
-           "текстом без форматирования: без markdown, списков, кода и ссылок; идентификаторы называй словами, как их "
-           "произносят. Ответ передай инструментом speak(text) — пользователь слышит только его. Если нужна долгая "
-           "работа, сначала коротко скажи через speak, что делаешь. Чтобы показать код, о котором говоришь, используй "
-           "editor_show: он прокрутит редактор, выделит место и только потом произнесёт фразу шага. Сказанное "
-           "через speak чат показывает сам: не пересказывай его текстом и не описывай, что ответил голосом."),
-    "en": ("Voice message. The user listens to your answer through text-to-speech. Answer briefly, in plain text: "
-           "no markdown, lists, code or links; say identifiers the way people say them. Pass the answer to the tool "
-           "speak(text): the user hears only that. For longer work, first say briefly via speak what you are doing. "
-           "To show the code you talk about, use editor_show: it scrolls the editor, selects the place, then speaks. "
-           "The chat shows what you say via speak: do not repeat it in text or describe that you answered aloud."),
+    "ru": ("Голосовое сообщение. Пользователь слушает ответ через синтез речи. Отвечай вслух не больше 50-70 слов, "
+           "простым текстом без форматирования: без markdown, списков, кода и ссылок; идентификаторы называй словами, "
+           "как их произносят. Ответ передай инструментом speak(text) — пользователь слышит только его. Если нужна "
+           "долгая работа, сначала коротко скажи через speak, что делаешь. Если ответ не помещается в 70 слов или он про "
+           "код или визуализацию, не говори длинно, а покажи: editor_show с несколькими шагами, по 30-40 слов на шаг. "
+           "На каждом шаге редактор переходит к месту в коде, выделяет нужный текст (text) или строки, а в открытой "
+           "визуализации обводит колечками названные части (viz.ids), и только потом звучит фраза шага. В чате такой "
+           "ответ виден списком шагов с кнопкой у каждого. Сказанное через speak и editor_show чат показывает сам: не "
+           "пересказывай его текстом и не описывай, что ответил голосом."),
+    "en": ("Voice message. The user listens to your answer through text-to-speech. Say at most 50-70 words, in plain "
+           "text: no markdown, lists, code or links; say identifiers the way people say them. Pass the answer to the "
+           "tool speak(text): the user hears only that. For longer work, first say briefly via speak what you are "
+           "doing. When the answer does not fit in 70 words, or it is about code or a visualization, do not talk "
+           "long: show it - editor_show with a few steps, 30-40 words each. At each step the editor goes to the place, "
+           "selects the text (text) or lines, rings the parts of the open visualization you name (viz.ids), then the "
+           "step is spoken. The chat shows such an answer as a list of steps, each with a button. The chat shows what "
+           "you say via speak and editor_show: do not repeat it in text or describe that you answered aloud."),
 }
+
+
+def too_long(text: str) -> None:
+    if len(text or "") > SPEAK_MAX:
+        raise ValueError(f"{len(text)} characters: a spoken answer is 50-70 words ({SPEAK_MAX} characters at most). "
+                         "Say less, or show it with editor_show: a few steps of 30-40 words, each at its place in the "
+                         "code or the visualization")
 
 
 def _focus(f: dict) -> str:
@@ -204,9 +218,11 @@ def setup(ctx):
 
     if not enabled:
         _install_routes(ctx, lacking, off=want in (False, "false", "off"))
-        @ctx.tool("speak", "Say a short plain-text answer aloud to the user (voice conversations)",
-                  {"text": {"type": "string"}, "lang": {"type": "string", "enum": ["ru", "en"]}}, required=["text"])
+        @ctx.tool("speak", "Say a short plain-text answer aloud to the user (voice conversations): 50-70 words at most; a longer answer, or one about code or a visualization, goes as editor_show steps",
+                  {"text": {"type": "string", "maxLength": SPEAK_MAX, "description": "50-70 words of plain spoken text"},
+                   "lang": {"type": "string", "enum": ["ru", "en"]}}, required=["text"])
         async def speak_remote(args, call):
+            too_long(args["text"])
             sess = await s.resolve_session(call.session_id) if call.session_id else None
             await ctx.emit("speech.say", {"text": args["text"], "lang": args.get("lang"),
                                           "host": (sess or {}).get("host")}, session_id=call.session_id)
@@ -309,9 +325,11 @@ def setup(ctx):
                                                         "frontend": state.get("frontend")}, owner="speech")
         return {"job": job["id"], "seconds": round(len(audio) / rec.rate, 1)}
 
-    @ctx.tool("speak", "Say a short plain-text answer aloud to the user (voice conversations)",
-              {"text": {"type": "string"}, "lang": {"type": "string", "enum": ["ru", "en"]}}, required=["text"], local=True)
+    @ctx.tool("speak", "Say a short plain-text answer aloud to the user (voice conversations): 50-70 words at most; a longer answer, or one about code or a visualization, goes as editor_show steps",
+              {"text": {"type": "string", "maxLength": SPEAK_MAX, "description": "50-70 words of plain spoken text"},
+                   "lang": {"type": "string", "enum": ["ru", "en"]}}, required=["text"], local=True)
     async def speak(args, call):
+        too_long(args["text"])
         job = await s.jobs.submit("speech.say", {"text": args["text"], "lang": args.get("lang")}, owner=call.session_id or "agent")
         return {"speaking": True, "job": job["id"]}
 

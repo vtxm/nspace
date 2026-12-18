@@ -174,6 +174,8 @@ export function activate(ide) {
   };
   window.addEventListener('message', onMessage);
   ide.onDispose(() => window.removeEventListener('message', onMessage));
+  // an agent's walk points at parts of the scene: rings around them (a step of the scenario first, if it names one)
+  ide.events.on('viz.point', (p) => { if (p) send({ type: 'execviz.point', ids: p.ids || [], step: p.step }); });
 
   let playWhenLoaded = null;          // the scenario to play as soon as the player has it (viz_add / viz_open play)
   const open = (id, { step = null, alternative = null, play = false } = {}) => {

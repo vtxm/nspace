@@ -701,6 +701,7 @@
   }
 
   function load(i) {
+    st.points = [];
     st.idx = i; sel.value = String(i);
     const res = dsl.compile(scenarios[i]);
     showErrors(res.errors);
@@ -1024,6 +1025,7 @@
     const fr = engine.frameAt(st.model, st.L, st.pos);
     const ik = introShown();
     if (ik >= 0) { const it = st.model.intro[ik]; fr.highlight = it.id; fr.introText = it.text; fr.introK = ik; }
+    if (st.points && st.points.length) fr.points = st.points;
     if (!st.autoZoom || ik >= 0) { fr.view = null; fr.zoom = null; }   // the intro shows the whole scene
     drawHB(fr);
     drawCode(fr);
@@ -1209,6 +1211,13 @@
     next: () => stepBy(1),
     prev: () => stepBy(-1),
     seek: (k) => seekStep(k),
+    point: (ids, step) => {
+      if (step != null && st.model) seekStep(+step);
+      st.points = (ids || []).map(String).filter(Boolean);
+      st.redraw = Math.max(st.redraw || 0, 2);
+      const known = st.model ? st.points.filter((id) => st.model.decl[id]) : [];
+      return { pointed: known, unknown: st.points.filter((id) => !known.includes(id)) };
+    },
     setVersion: (v) => { setBranch(v === 'now' ? 'baseline' : v); return st.branch; },
     setAlternative: (v) => { setBranch(v === 'now' ? 'baseline' : v); return st.branch; },
     setNarration: (m) => { setNarration(m); return narrState(); },

@@ -160,6 +160,21 @@ class ChatEntriesTest(unittest.TestCase):
                          [("assistant", "speak", "Вижу, у тебя открыт метод name."), ("tool", None, "Bash  ls")])
 
 
+    def test_an_answer_by_showing_is_a_list_of_steps(self):
+        m = chat_of({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "mcp__nspace__editor_show", "input": {"steps": [
+                {"file": "src/A.java", "line": 10, "text": "x * 2", "say": "Здесь удваивается."},
+                {"viz": {"ids": ["B"]}, "say": "А это получатель.", "frontend": "fe"}]}}]}})
+        self.assertEqual([x["role"] for x in m], ["walk"])
+        self.assertEqual(m[0]["steps"], [{"say": "Здесь удваивается.", "file": "src/A.java", "line": 10, "text": "x * 2"},
+                                         {"say": "А это получатель.", "viz": {"ids": ["B"]}}])
+
+    # the agent read what `nspace listen --once` printed (a background command's output file)
+    def test_ide_messages_from_the_listen_output(self):
+        res = "     1\t[nspace message #9 kind=message]\\nпривет\\nещё\n     2\t[nspace message #10 kind=message]\\nвторое\n"
+        m = chat_of({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "r1", "content": res}]}})
+        self.assertEqual([(x["text"], x["inbox_id"]) for x in m], [("привет\nещё", 9), ("второе", 10)])
+
 class OneRowPerAppSessionTest(unittest.IsolatedAsyncioTestCase):
     """"какие-то дубли сессий в левой панели агента": the app's session goes on in a new transcript after a compaction
     or a resume; the panel shows it once - the newest transcript."""
