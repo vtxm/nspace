@@ -91,6 +91,23 @@ export function activate(ide) {
     .ag-tools summary::before { content: '▸ '; } .ag-tools[open] summary::before { content: '▾ '; }
     .ag-tools .ag-m.tool { padding-left: 12px; }
     .ag-note { align-self: center; color: var(--mut); font-size: .85em; border-top: 1px solid var(--border); padding-top: 4px; }
+    /* a session nspace runs: its permission mode and a stop button in the head; a new one: the first message */
+    .ag-mode { background: var(--edit); color: var(--fg); border: 1px solid var(--border); border-radius: 3px; font: inherit; font-size: .85em; padding: 0 2px; max-width: 150px; }
+    .ag-head .stop { color: #e06c75; }
+    .ag-new { color: var(--fg2); line-height: 1.5; padding: 4px 2px; }
+    .ag-new b { color: var(--fg); }
+    .ag-new .modes { margin-top: 8px; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; font-size: .9em; }
+    .ag-new .modes label { display: contents; cursor: pointer; } .ag-new .modes .d { color: var(--mut); }
+    /* skills: typed as /name at the start of the message, or chosen with the ⚡ button */
+    .ag-input { position: relative; }
+    .ag-sk { position: absolute; left: 8px; right: 8px; bottom: 100%; max-height: 260px; overflow: auto; background: var(--bg2);
+      border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 -4px 14px rgba(0,0,0,.35); z-index: 5; padding: 2px 0; }
+    .ag-sk .it { display: flex; gap: 8px; padding: 3px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+    .ag-sk .it.sel, .ag-sk .it:hover { background: var(--hover); }
+    .ag-sk .nm { color: var(--acc); flex: none; } .ag-sk .d { color: var(--mut); overflow: hidden; text-overflow: ellipsis; }
+    .ag-sk .w { color: var(--mut); font-size: .85em; flex: none; margin-left: auto; }
+    .ag-skb { flex: none; width: 26px; height: 26px; padding: 0; border: none; border-radius: 50%; background: transparent; color: var(--mut); cursor: pointer; }
+    .ag-skb:hover:not(:disabled) { color: var(--acc); background: var(--hover); } .ag-skb:disabled { opacity: .35; cursor: default; }
     .ag-input { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--bg2); align-items: flex-end; }
     .ag-input textarea { flex: 1; resize: none; min-height: 4.6em; max-height: 16em; background: var(--edit); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; outline: none; }
     .ag-input textarea:focus { border-color: var(--acc); }
@@ -165,7 +182,7 @@ export function activate(ide) {
     const head = el.querySelector('.ag-head'), list = el.querySelector('.ag-list');
     const names = (p.connected || []).map((a) => p.available?.[a] || a).join(', ');
     head.innerHTML = `<span>${esc(names || 'No agent')}</span><span class="grow"></span>
-      <button class="tb" data-a="refresh" title="Refresh">⟳</button><button class="tb" data-a="menu" title="More">⋯</button>`;
+      <button class="tb" data-a="new" title="A new Claude Code session in this project, run by nspace">＋</button><button class="tb" data-a="refresh" title="Refresh">⟳</button><button class="tb" data-a="menu" title="More">⋯</button>`;
     if (!root()) { list.innerHTML = '<div class="ag-empty">No project</div>'; return; }
     if (p.connected && !p.connected.length) {
       list.innerHTML = `<div class="ag-empty">No agent is connected to this project.<br>
@@ -191,6 +208,23 @@ export function activate(ide) {
     drawFiles();
   }
 
+  // a new session: the chat shows a draft; its first message starts `claude -p` in the project (the backend's start)
+  function newSession() {
+    const p = mine();
+    if (!root()) return ide.ui.toast('No project');
+    p.sel = { draft: true, id: '', title: 'New session' };
+    drawList();
+    ide.views.show('agents.chat');
+    drawChat(true);
+  }
+  async function skillsOf() {
+    const p = mine();
+    if (!p.skills || Date.now() - p.skills.at > 30000) {
+      try { p.skills = { at: Date.now(), ...(await ide.backend.call('skills', { root: root() })) }; } catch { p.skills = { at: Date.now(), skills: [], modes: [] }; }
+    }
+    return p.skills;
+  }
+
   ide.views.register('agents.sessions', {
     title: 'Agents', area: 'left', description: 'agent sessions of the project', switcher: '2',
     global: true,                          // one list for all projects: it shows the active project's sessions itself
@@ -203,6 +237,7 @@ export function activate(ide) {
         if (b) { await ide.backend.call('connect', { root: root(), agent: b.dataset.connect }); return loadList(); }
         const a = e.target.closest('[data-a]');
         if (a?.dataset.a === 'refresh') return loadList();
+        if (a?.dataset.a === 'new') return newSession();
         if (a?.dataset.a === 'menu') {
           const p = mine();
           return ide.ui.menu([
@@ -237,7 +272,7 @@ export function activate(ide) {
   // ------------------------------------------------------------------------------------------- the chat (right)
   async function pull() {
     const p = mine(), s = p.sel;
-    if (!s || !st.chat?.isConnected) return;
+    if (!s || s.draft || !st.chat?.isConnected) return;
     const k = keyOf(s);
     let c = p.chats.get(k);
     if (!c) { c = { msgs: [], offset: null, queued: [] }; p.chats.set(k, c); }
@@ -257,6 +292,7 @@ export function activate(ide) {
       const grew = r.messages.length || JSON.stringify(r.queued) !== JSON.stringify(c.queued) || r.delivery !== c.delivery
         || JSON.stringify(r.sent || []) !== JSON.stringify(c.sent || []);
       c.activity = r.activity || []; c.progress = r.progress || {}; drawActivity(c);
+      if (JSON.stringify(c.headless) !== JSON.stringify(r.headless)) { c.headless = r.headless; drawHead(mine().sel); }
       c.msgs.push(...r.messages); c.offset = r.offset; c.queued = r.queued || []; c.missing = r.missing; c.delivery = r.delivery; c.sent = r.sent || [];
       if (c.msgs.length > 2000) c.msgs.splice(0, c.msgs.length - 2000);
       if (grew || first) drawChat(first);
@@ -300,6 +336,25 @@ export function activate(ide) {
       if (x?.play) ide.commands.run(x.play.command, x.play.args);
     };
   }
+  // the head of a session nspace runs: its permission mode (from its next turn) and, while a turn runs, Stop
+  function drawHead(s) {
+    const el = st.chat; if (!el) return;
+    let box = el.querySelector('.ag-hl');
+    if (!box) { box = document.createElement('span'); box.className = 'ag-hl'; el.querySelector('.ag-head [data-a=voice]').before(box); }
+    const c = s && !s.draft ? mine().chats.get(keyOf(s)) : null;
+    const h = c?.headless;
+    if (!h) { box.innerHTML = ''; return; }
+    const modes = mine().skills?.modes || [{ id: h.mode || 'acceptEdits', title: '' }];
+    if (!mine().skills) skillsOf().then(() => drawHead(mine().sel));
+    const html = `${h.running ? '<button class="tb stop" data-a="stop" title="Stop the turn it is in now">■</button>' : ''}<select class="ag-mode" title="Permissions of this session (from its next turn)">${modes.map((m) => `<option value="${esc(m.id)}"${m.id === h.mode ? ' selected' : ''} title="${esc(m.title)}">${esc(m.id)}</option>`).join('')}</select>`;
+    if (box.dataset.html === html) return;
+    box.dataset.html = html; box.innerHTML = html;
+    box.querySelector('.ag-mode').onchange = async (e) => {
+      try { await ide.backend.call('set_mode', { id: s.id, mode: e.target.value }); h.mode = e.target.value; } catch (err) { ide.ui.toast(String(err.message || err)); }
+    };
+    const stop = box.querySelector('[data-a=stop]');
+    if (stop) stop.onclick = async () => { await ide.backend.call('stop', { id: s.id }); pull(); };
+  }
   // a spoken answer earlier in the same turn (since the user's last message)
   const spokeBefore = (msgs, i) => { for (let j = i - 1; j >= 0 && msgs[j].role !== 'user'; j--) if (msgs[j].kind === 'speak') return true; return false; };
   // the user's voice message to this session while it is being recorded or recognized: shown at once, not when the
@@ -325,10 +380,21 @@ export function activate(ide) {
     const p = mine(), s = p.sel;
     const title = el.querySelector('.ag-title'), box = el.querySelector('.ag-msgs'), input = el.querySelector('textarea');
     title.textContent = s ? s.title || s.id : 'No session';
+    drawHead(s);
     input.disabled = !s || s.sub;
     const sb = el.querySelector('.ag-send'); if (sb) sb.disabled = input.disabled || !input.value.trim();
     input.placeholder = !s ? 'Choose a session on the left (Ctrl+Tab 2)' : s.sub ? 'A subagent: read only' : 'A message to the session (Enter; Shift+Enter: a new line)';
     if (!s) { box.innerHTML = '<div class="ag-empty">Choose a session in Agents (Ctrl+Tab, 2)</div>'; return; }
+    if (s.draft) {
+      input.placeholder = 'The first message (Enter starts the session; / — a skill)';
+      const sk = mine().skills;
+      const mode = st.newMode || sk?.default_mode || 'acceptEdits';
+      box.innerHTML = `<div class="ag-new"><b>A new Claude Code session</b> in ${esc(root())}.<br>nspace runs it (claude -p): the chat here is its window; a message while it works reaches it after its next step.
+        Start with <code>/</code> to run a skill.<div class="modes">${(sk?.modes || []).map((m) => `<label><input type="radio" name="ag-mode" value="${esc(m.id)}"${m.id === mode ? ' checked' : ''}><span><b>${esc(m.id)}</b> <span class="d">${esc(m.title)}</span></span></label>`).join('')}</div></div>`;
+      box.querySelectorAll('input[name=ag-mode]').forEach((r) => { r.onchange = () => { st.newMode = r.value; }; });
+      if (!sk) skillsOf().then(() => { if (mine().sel?.draft) drawChat(false); });
+      return;
+    }
     const c = p.chats.get(keyOf(s));
     if (!c) { box.innerHTML = '<div class="ag-empty">…</div>'; pull(); return; }
     const stick = reset || box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
@@ -462,6 +528,14 @@ export function activate(ide) {
   });
   async function send(text, to) {
     const p = mine(), s = to ? { id: to } : p.sel;
+    if (s?.draft) {
+      const r = await ide.backend.call('start', { root: root(), text, mode: st.newMode || p.skills?.default_mode });
+      p.sel = { id: r.id, title: r.title };
+      ide.storage.set(`sel:${root()}`, p.sel);
+      ide.agent.use(r.id).catch(() => {});
+      await loadList(); drawChat(true);
+      return r;
+    }
     if (!s || s.sub) throw new Error('no session: choose one in Agents');
     const r = await ide.backend.call('send', { id: s.id, text });
     await pull();
@@ -473,7 +547,7 @@ export function activate(ide) {
     create(el) {
       el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
         <button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
-        <div class="ag-msgs"></div><div class="ag-act"></div><div class="ag-input"><textarea rows="3"></textarea><button class="ag-send" title="Send (Enter)">`
+        <div class="ag-msgs"></div><div class="ag-act"></div><div class="ag-input"><div class="ag-sk" hidden></div><textarea rows="3"></textarea><button class="ag-skb" title="Run a skill (or type / at the start)">⚡</button><button class="ag-send" title="Send (Enter)">`
         + '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 8h10M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
         + '</button></div></div>';
       st.chat = el;
@@ -482,6 +556,7 @@ export function activate(ide) {
       const fit = () => {
         input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 260)}px`;
         btn.disabled = input.disabled || !input.value.trim();
+        el.querySelector('.ag-skb').disabled = input.disabled;
       };
       const submit = async () => {
         const t = input.value.trim();
@@ -489,8 +564,33 @@ export function activate(ide) {
         input.value = ''; fit(); input.focus();
         try { await send(t); } catch (err) { input.value = t; fit(); ide.ui.toast(String(err.message || err)); }
       };
-      input.addEventListener('input', fit);
+      // the skills: a list over the input while the message is `/name` (or after ⚡); arrows, Enter / Tab, Esc
+      const pop = el.querySelector('.ag-sk'), skb = el.querySelector('.ag-skb');
+      const sk = { items: [], i: 0, forced: false };
+      const hide = () => { pop.hidden = true; sk.items = []; sk.forced = false; };
+      const pick = (x) => { input.value = `/${x.name} ${input.value.replace(/^\/\S*\s?/, '')}`; hide(); fit(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); };
+      const showSkills = async () => {
+        const m = /^\/([\w:.-]*)$/.exec(input.value);
+        if (!m && !sk.forced) return hide();
+        const q = (m ? m[1] : '').toLowerCase();
+        const all = (await skillsOf()).skills || [];
+        sk.items = all.filter((x) => x.name.toLowerCase().includes(q)).sort((a, b) => (b.name.toLowerCase().startsWith(q)) - (a.name.toLowerCase().startsWith(q)));
+        if (!sk.items.length) { pop.innerHTML = '<div class="it"><span class="d">no such skill</span></div>'; pop.hidden = false; return; }
+        sk.i = Math.min(sk.i, sk.items.length - 1);
+        pop.innerHTML = sk.items.map((x, i) => `<div class="it${i === sk.i ? ' sel' : ''}" data-i="${i}" title="${esc(x.description)}"><span class="nm">/${esc(x.name)}</span><span class="d">${esc(x.description)}</span><span class="w">${esc(x.where)}</span></div>`).join('');
+        pop.hidden = false;
+        pop.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+      };
+      pop.addEventListener('mousedown', (e) => { const it = e.target.closest('[data-i]'); if (it) { e.preventDefault(); pick(sk.items[+it.dataset.i]); } });
+      skb.onclick = () => { if (!pop.hidden) return hide(); sk.forced = true; sk.i = 0; showSkills(); input.focus(); };
+      input.addEventListener('input', () => { fit(); sk.i = 0; showSkills(); });
+      input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) hide(); }, 150));
       input.addEventListener('keydown', (e) => {
+        if (!pop.hidden && sk.items.length) {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { sk.i = (sk.i + (e.key === 'ArrowDown' ? 1 : -1) + sk.items.length) % sk.items.length; showSkills(); e.preventDefault(); return; }
+          if (e.key === 'Enter' || e.key === 'Tab') { pick(sk.items[sk.i]); e.preventDefault(); return; }
+        }
+        if (e.key === 'Escape' && !pop.hidden) { hide(); e.preventDefault(); return; }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
       });
       btn.onclick = submit;

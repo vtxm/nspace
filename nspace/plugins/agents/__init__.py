@@ -23,6 +23,8 @@ import os
 import time
 from pathlib import Path
 
+from nspace.agent import headless
+from nspace.agent.sessions import format_inbox
 from nspace.agent.claude import project_dir_name, read_chat, scan_transcripts, subagents_of, turn_progress, visualizations_of
 
 NAME = "agents"
@@ -159,7 +161,8 @@ def setup(ctx):
             d = r.get("data") or {}
             if not archived and (d.get("archived") or d.get("scheduled")):
                 continue
-            out.append({"id": r["id"], "title": d.get("app_title") or r.get("name") or r["id"][:8],
+            out.append({"id": r["id"], "title": d.get("app_title") or r.get("name") or d.get("title") or r["id"][:8],
+                        "headless": bool(d.get("headless")), "mode": d.get("mode"),
                         "last_seen": r.get("last_seen"), "cwd": r.get("cwd"), "branch": r.get("branch"),
                         "messages": d.get("messages"), "model": d.get("model"), "archived": bool(d.get("archived")),
                         "parent": same.get(d.get("parent"), d.get("parent")), "agent": r.get("agent") or "claude",
@@ -295,8 +298,11 @@ def setup(ctx):
         r["queued"] = [{"id": m["id"], "text": shown(m), "ts": m["created_at"]} for m in reversed(rows) if m["status"] == "pending"]
         # taken by the agent but maybe not in its transcript yet (a listener takes a message at once, the agent's turn
         # writes it later): the panel shows these until the transcript has them (its messages carry inbox_id)
+        # (a session nspace runs gets the user's text as its own prompt: the transcript has it at once, not as an
+        # nspace message)
         r["sent"] = [{"id": m["id"], "text": shown(m), "ts": m["created_at"]} for m in reversed(rows)
-                     if m["status"] != "pending" and time.time() - (m["created_at"] or 0) < 1800]
+                     if m["status"] != "pending" and m.get("delivered_via") != "headless"
+                     and time.time() - (m["created_at"] or 0) < 1800]
         r["delivery"] = delivery(sess)
         r["activity"] = activity_of(sess)
         # the current turn: the skills it used, the tools running now (from the transcript); working: the hooks say
@@ -309,6 +315,13 @@ def setup(ctx):
             if pr["ended"] and not pr["running"]:
                 pr["working"] = False
         r["progress"] = pr
+        d = sess.get("data") or {}
+        if d.get("headless"):
+            r["headless"] = {"mode": d.get("mode"), "running": runner.running(sess["id"]), "last": d.get("last_turn")}
+            if runner.running(sess["id"]) and pr:
+                pr["working"] = True
+        if r["delivery"] == "none" and d.get("headless"):
+            r["delivery"] = "headless"
         if r["delivery"] == "none":
             # registered for its project: the session is older than the registration (or ran without it) - restart it
             cwd = sess.get("cwd")
@@ -336,8 +349,117 @@ def setup(ctx):
         if not text:
             raise ValueError("an empty message")
         meta = {"source": "nspace-ide", **({"frontend": call.frontend_id} if call.frontend_id else {})}
+        sess = await s.sessions.resolve(args["id"])
+        if sess and not (sess.get("data") or {}).get("headless"):
+            # `/skill args`: Claude Code expands it only in its own prompt; this one comes inside an nspace message
+            text = headless.as_instruction(text, {k["name"] for k in headless.skills(sess.get("cwd"))})
         m = await s.sessions.send(args["id"], text, meta=meta, source="nspace-ide")
         return {"id": m["id"], "session": m["session_id"]}
+
+    # ------------------------------------------------------------------ sessions nspace runs (claude -p)
+    def claude_exe() -> str | list[str] | None:
+        from nspace.agent.claude_mcp import claude_cli
+        import shutil
+        b = s.config.get("agent.claude_bin") or "claude"
+        if isinstance(b, list):                 # a command with its arguments (a wrapper)
+            return b
+        return shutil.which(b) or (b if os.path.isfile(b) else None) or claude_cli()
+
+    async def after_turn(sid: str, res: dict) -> None:
+        sess = await s.sessions.get(sid)
+        if not sess:
+            return
+        stopped = bool((sess.get("data") or {}).get("stopping"))
+        await s.sessions.register(sid, status="idle", data={"last_turn": {**res, "stopped": stopped, "ended": time.time()},
+                                                             "stopping": False})
+        await ctx.emit("agent.headless.turn", {"session": sid, **res}, session_id=sid)
+        await ctx.ui.emit("changed", {"root": sess.get("cwd")})
+        if not stopped:
+            await kick(sid)                 # what came while the turn ran and its hooks did not take: the next turn
+
+    # one runner for the service: a reload of the plugin keeps the turns that run (it only takes the new callback)
+    runner = getattr(s, "headless_runner", None)
+    if runner is None:
+        runner = s.headless_runner = headless.Runner(claude_exe)
+    runner.exe, runner.on_exit = claude_exe, after_turn
+    runner.timeout = float(s.config.get("agent.headless_timeout_seconds", 3600) or 3600)
+
+    async def kick(sid: str) -> None:
+        """A message for a session nspace runs and no turn of it runs now: a turn with it (`--resume`)."""
+        sess = await s.sessions.get(sid)
+        d = (sess or {}).get("data") or {}
+        if not d.get("headless") or runner.running(sid):
+            return
+        rows = await s.sessions.take(sid, "headless")
+        if not rows:
+            return
+        one = rows[0]
+        # the user's own words as the prompt (a skill as `/name` works only so); others in nspace's form
+        plain = len(rows) == 1 and one.get("kind") == "message" and (one.get("meta") or {}).get("source") == "nspace-ide"
+        text = one["text"] if plain else format_inbox(rows)
+        try:
+            await s.sessions.register(sid, status="active")
+            await runner.turn(sid, sess.get("cwd"), text, new=False, mode=d.get("mode") or headless.DEFAULT_MODE)
+        except Exception as e:  # noqa: BLE001
+            for r in rows:
+                await s.sessions.mark_failed(r["id"], f"{type(e).__name__}: {e}")
+            await s.sessions.register(sid, status="idle", data={"last_turn": {"exit": -1, "error": str(e), "ended": time.time()}})
+
+    @ctx.subscribe("agent.inbox")
+    async def on_inbox(ev):
+        if ev.get("session_id"):
+            await kick(ev["session_id"])
+
+    @ctx.rpc("start")
+    async def start(args, call):
+        """A new Claude Code session in the project, run by nspace: {root, text, mode?}. The text may start with
+        `/skill`."""
+        root, text = args["root"], (args.get("text") or "").strip()
+        if not text:
+            raise ValueError("an empty message")
+        if not os.path.isdir(root):
+            raise FileNotFoundError(root)
+        mode = args.get("mode") if args.get("mode") in headless.MODES else headless.DEFAULT_MODE
+        sid = headless.new_id()
+        title = " ".join(text.split())[:60]
+        await s.sessions.register(sid, cwd=root, transcript=str(headless.transcript_of(root, sid)), status="active",
+                                  data={"headless": True, "mode": mode, "title": title, "started_by": "nspace-ide"})
+        try:
+            await runner.turn(sid, root, text, new=True, mode=mode, name=title)
+        except Exception:
+            await s.sessions.register(sid, status="ended")
+            raise
+        await ctx.ui.emit("changed", {"root": root})
+        return {"id": sid, "title": title, "mode": mode}
+
+    @ctx.rpc("stop")
+    async def stop(args, call):
+        """Stop the turn a session nspace runs is in now."""
+        sess = await s.sessions.resolve(args["id"])
+        if not sess:
+            raise KeyError(f"no session {args['id']}")
+        sid = sess["id"]
+        if runner.running(sid):
+            await s.sessions.register(sid, data={"stopping": True}, status="idle")
+        ok = await runner.stop(sid)
+        return {"stopped": ok}
+
+    @ctx.rpc("set_mode")
+    async def set_mode(args, call):
+        """The permission mode of a session nspace runs (from its next turn)."""
+        if args.get("mode") not in headless.MODES:
+            raise ValueError(f"mode: one of {', '.join(headless.MODES)}")
+        sess = await s.sessions.resolve(args["id"])
+        if not sess or not (sess.get("data") or {}).get("headless"):
+            raise KeyError("not a session nspace runs")
+        await s.sessions.register(sess["id"], status=sess.get("status") or "idle", data={"mode": args["mode"]})
+        return {"mode": args["mode"]}
+
+    @ctx.rpc("skills")
+    async def skills(args, call):
+        """The skills a session in the project can run (the project's and the user's), and the permission modes."""
+        return {"skills": await asyncio.to_thread(headless.skills, args.get("root")),
+                "modes": [{"id": k, "title": v} for k, v in headless.MODES.items()], "default_mode": headless.DEFAULT_MODE}
 
 
 def scan_transcripts_dir(d: Path, seen: dict) -> tuple[list[dict], dict]:
