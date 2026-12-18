@@ -43,7 +43,7 @@ export function activate(ide) {
     if (m.type === 'execviz.ready') { ready = true; for (const x of pending) frame.contentWindow.postMessage(x, '*'); }
     // one after another: a tab's blink must not let the next step's code overtake it
     if (m.type === 'execviz.code' && m.focus) chain = chain.then(() => showCode(m)).catch((err) => console.warn('visualizer: code', err));
-    // a scenario from static analysis: each step's places in the project's files (scenarios/<ID>.anchors.json)
+    // a scenario from static analysis: each step's places in the project's files (anchors/<ID>.json)
     if (m.type === 'execviz.step' && m.scenario && !m.intro && m.step) {
       chain = chain.then(() => showAnchors(m.scenario, m.step)).catch((err) => console.warn('visualizer: anchors', err));
     }
@@ -66,7 +66,7 @@ export function activate(ide) {
   let lastAnchor = null;
   async function showAnchors(id, step) {
     if (!anchorsOf.has(id)) {
-      anchorsOf.set(id, await fetch(`/viz/data/scenarios/${encodeURIComponent(id)}.anchors.json`, { cache: 'no-cache' })
+      anchorsOf.set(id, await fetch(`/viz/data/anchors/${encodeURIComponent(id)}.json`, { cache: 'no-cache' })
         .then((r) => (r.ok ? r.json() : null)).catch(() => null));
     }
     const a = anchorsOf.get(id);
