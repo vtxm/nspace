@@ -103,10 +103,12 @@ export function activate(ide) {
     for (const x of at.slice(1)) if (full(x.file) === path) ide.editor.highlight('viz-static', { path, line: x.line }, x.method, 'focus');
   }
   // ---- the code of any scenario tied to code, in the project's own files, walked as the player's code panel walks
-  // it (diffview.transition): on a transition the call that leads on blinks (350 ms); in another file a frame
-  // shrinks onto that file's tab (500 ms), the tab blinks (350 ms), then the editor goes there; in the same file
-  // the view slides (350 ms). The step's lines are lit, the method around them faintly; "select" is selected as a
-  // hand would. The player paces it: 'transition-go' comes when the panel would switch.
+  // it (diffview.transition). A transition happens on the code the user is looking at: the call that leads on is lit
+  // (800 ms) only if it is on screen - the view never jumps to it. Then in another file a frame shrinks onto that
+  // file's tab (500 ms), the tab blinks (350 ms), and the editor goes there; in the same file the view slides
+  // (350 ms). No call on screen: the code moves on at once (the slide, or the tab). The step's lines are lit, the
+  // method around them faintly; "select" is selected as a hand would. 'transition-go' comes when the panel would
+  // switch.
   const codeSeen = new Set();
   let fileShown = null, walkT = [];
   const abs = (m, f) => (!f || /^([A-Za-z]:)?[\\/]/.test(f) || !m.source?.root ? f : `${m.source.root.replace(/[\\/]$/, '')}/${f}`);
@@ -126,10 +128,15 @@ export function activate(ide) {
     if (m.phase === 'transition-blink') {
       walkT.forEach(clearTimeout); walkT = [];
       const h = (m.highlights || [])[0], at = h && abs(m, h.file);
-      if (h) ide.editor.blinkCall?.('viz-call', at, h.line, h.text);
+      const lit = !!h && sameFile(at, fileShown) && !!ide.editor.blinkCall?.('viz-call', at, h.line, h.text);
       const to = m.next && m.next[0] && abs(m, m.next[0].file);
+      if (to && fileShown && sameFile(to, fileShown) && !lit) {
+        // nothing to show on this screen: the view slides to the next step now, not after a pause
+        const line = m.next[0].lines[0];
+        later(0, () => ide.editor.open(to, { line, smooth: 350 }));
+      }
       if (to && fileShown && !sameFile(to, fileShown)) {       // another file: the eye goes to its tab first
-        later(350, async () => {
+        later(lit ? 800 : 0, async () => {
           const key = await ide.editor.openBackground?.(to);
           if (!key) return;
           ide.editor.ringTab?.(key, 500);
@@ -157,11 +164,22 @@ export function activate(ide) {
     if (!f) return;
     const key = `viz:${m.scenario}:${f.path}`;
     const opened = ide.editor.hasDiff(key);
+    if (m.phase === 'transition-blink') {
+      // the call that leads on, lit where the user looks: only on the tab in front and on screen; never a scroll to it
+      ide.editor.diffUnmark(null, 'viz-call');
+      for (const h of (m.highlights || []).filter((x) => x.file === f.path)) {
+        if (!(shown === key && ide.editor.diffVisible?.(key, h.side, h.line))) continue;
+        const range = h.start != null ? { line: h.line, col: h.start + 1, end_col: h.end + 1 } : { line: h.line };
+        ide.editor.diffMark(key, h.side, 'viz-call', range, h.start != null ? 'call' : 'focus');
+      }
+      return;
+    }
     if (m.phase === 'transition-go' && shown && shown !== key) {      // the code goes on in another file: its tab blinks first
       if (!opened) await ide.editor.diff({ key, path: f.path, title: `${f.path}: ${label(src)}`, left: f.before, right: f.after });
       ide.editor.blinkTab(key, 700);
       await new Promise((r) => setTimeout(r, 700));
     }
+    const slideOn = m.phase === 'transition-go' && shown === key;     // the same file: the view slides on
     await ide.editor.diff({ key, path: f.path, title: `${f.path}: ${label(src)}`, left: f.before, right: f.after });
     shown = key;
     ide.editor.diffUnmark(null, 'viz');
@@ -169,11 +187,8 @@ export function activate(ide) {
     for (const r of (m.refs || []).filter((x) => x.file === f.path)) {
       ide.editor.diffMark(key, r.side, 'viz', { line: r.lines[0], end_line: r.lines[1] }, 'info');
     }
-    for (const h of (m.highlights || []).filter((x) => x.file === f.path)) {
-      const range = h.start != null ? { line: h.line, col: h.start + 1, end_col: h.end + 1 } : { line: h.line };
-      ide.editor.diffMark(key, h.side, 'viz-call', range, h.start != null ? 'call' : 'focus');
-    }
-    ide.editor.diffShow(key, m.focus.side, m.focus.line);
+    // (the call of the transition that led here was lit on the previous screen: not again on this one)
+    ide.editor.diffShow(key, m.focus.side, m.focus.line, slideOn ? 350 : 0);
   };
   window.addEventListener('message', onMessage);
   ide.onDispose(() => window.removeEventListener('message', onMessage));

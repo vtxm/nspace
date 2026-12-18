@@ -321,7 +321,8 @@
   const slotU = (t, i, len) => (isSay(i) ? Math.min(1, t / len) : engine.stepU(t, len, Math.min(animLen() * phaseK(i), len)));
   const TRANSITION_LEAD = 1.25;  // s before the end of a step (at 1×): its transition (350 ms blink + 500 ms ring onto the tab + 350 ms tab blink, or a 350 ms scroll)
   // the code view's transition runs at the playback speed, like the steps and the voice
-  const transOpts = () => ({ blink: 350 / st.speed, ring: 500 / st.speed, tab: 350 / st.speed, scroll: 350 / st.speed });
+  // the call that leads on is held long enough to be seen (800 ms) before the code moves on
+  const transOpts = () => ({ blink: 800 / st.speed, ring: 500 / st.speed, tab: 350 / st.speed, scroll: 350 / st.speed });
   const animLen = () => (SECONDS_PER_STEP * engine.TRANSITION) / st.speed;
   // keep the audio in step with the position: playing while the voice of the current step lasts
   // The step clock waits for its audio to actually start (st.voiceWait), so the first word is never cut.

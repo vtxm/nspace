@@ -253,7 +253,9 @@ const host = new PluginHost({
     },
     diffMark(key, side, id, range, kind = 'focus') { const t = S.tabs.get(`xdiff:${key}`); if (t?.diff) t.diff.mark(side === 'before' || side === 'a' ? 'a' : 'b', id, range, kind); return !!t; },
     diffUnmark(key, id) { const t = key ? S.tabs.get(`xdiff:${key}`) : null; for (const x of t ? [t] : S.tabs.values()) x.diff?.unmark?.(id); },
-    diffShow(key, side, line) { const t = S.tabs.get(`xdiff:${key}`); if (t?.diff) t.diff.show(side === 'before' || side === 'a' ? 'a' : 'b', line); },
+    diffShow(key, side, line, ms = 0) { const t = S.tabs.get(`xdiff:${key}`); if (t?.diff) t.diff.show(side === 'before' || side === 'a' ? 'a' : 'b', line, ms); },
+    // is the line on screen in that diff tab now (the tab in front)?
+    diffVisible(key, side, line) { const t = S.tabs.get(`xdiff:${key}`); return !!(t?.diff && S.active === `xdiff:${key}` && t.diff.visible(side === 'before' || side === 'a' ? 'a' : 'b', line)); },
     hasDiff: (key) => S.tabs.has(`xdiff:${key}`),
     // a tab blinks (the visualizer: the code goes on in that file)
     blinkTab(key, ms = 700) {
@@ -294,10 +296,11 @@ const host = new PluginHost({
       return find()?.path || null;
     },
     // the call on a line (its text; none: the whole line) blinks and stays lit until cleared
+    // only where the user looks: the file in front, the line on screen (never scrolls); false when it is not
     blinkCall(id, path, line, text) {
       const t = tabOfPath(path);
       const ed = t?.editor;
-      if (!ed) return false;
+      if (!ed || S.tabs.get(S.active) !== t || !ed.lineVisible(line)) return false;
       ed.clearHighlights(id);
       const lt = ed.lineText ? ed.lineText(line) : null;
       const at = text && lt != null ? lt.indexOf(text) : -1;

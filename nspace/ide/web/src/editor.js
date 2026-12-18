@@ -558,21 +558,13 @@ export class Editor {
 
   /** Scroll smoothly (ms, ease in-out) so that a line comes to the middle: a step of code within the same file. */
   smoothReveal(line, ms = 350) {
-    const v = this.view, sc = v.scrollDOM;
     const pos = this.pos(line, 1);
-    const block = v.lineBlockAt(pos);
-    const to = Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, block.top + block.height / 2 - sc.clientHeight / 2));
-    const from = sc.scrollTop, t0 = performance.now();
-    cancelAnimationFrame(this._smooth || 0);
-    v.dispatch({ selection: EditorSelection.cursor(pos) });
-    if (Math.abs(to - from) < 2) return;
-    const step = (now) => {
-      const k = Math.min(1, (now - t0) / ms), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
-      sc.scrollTop = from + (to - from) * e;
-      if (k < 1) this._smooth = requestAnimationFrame(step);
-    };
-    this._smooth = requestAnimationFrame(step);
+    this.view.dispatch({ selection: EditorSelection.cursor(pos) });
+    slide(this.view, pos, ms);
   }
+
+  /** Is the line on screen now (the user sees it without scrolling)? */
+  lineVisible(line) { return posVisible(this.view, this.pos(line, 1)); }
 
   /** The lines of the method (function, constructor) that contains a line, by the syntax tree; null when the language
    * has no tree or the line is outside any. */
@@ -713,6 +705,37 @@ function chunkKinds(getChunks, side) {
   });
 }
 
+// the element that scrolls a view: its own scroller, or (a merge view: both sides scroll together) an ancestor
+function scrollerOf(v) {
+  for (let e = v.scrollDOM; e && e !== document.body; e = e.parentElement) {
+    if (e.scrollHeight > e.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)) return e;
+  }
+  return v.scrollDOM;
+}
+function posVisible(v, pos) {
+  const c = v.coordsAtPos(pos);
+  if (!c) return false;
+  const r = scrollerOf(v).getBoundingClientRect();
+  return c.top >= r.top - 1 && c.bottom <= r.bottom + 1;
+}
+// slide the view (ms, ease in-out) so that pos comes to the middle
+function slide(v, pos, ms = 350) {
+  const sc = scrollerOf(v);
+  const c = v.coordsAtPos(pos), r = sc.getBoundingClientRect();
+  const block = v.lineBlockAt(pos);
+  const y = c ? c.top - r.top + sc.scrollTop : block.top + (v.documentTop - sc.getBoundingClientRect().top + sc.scrollTop);
+  const to = Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, y + block.height / 2 - sc.clientHeight / 2));
+  const from = sc.scrollTop, t0 = performance.now();
+  cancelAnimationFrame(sc._slide || 0);
+  if (!ms || Math.abs(to - from) < 2) { sc.scrollTop = to; return; }
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / ms), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    sc.scrollTop = from + (to - from) * e;
+    if (k < 1) sc._slide = requestAnimationFrame(step);
+  };
+  sc._slide = requestAnimationFrame(step);
+}
+
 export async function createMerge(parent, { left, right, language, editable = false, onChange }) {
   const { MergeView, goToNextChunk, goToPreviousChunk, getChunks } = await import('@codemirror/merge');
   const ext = await loadLanguage(language);
@@ -769,10 +792,16 @@ export async function createMerge(parent, { left, right, language, editable = fa
     v.dispatch({ effects: setHighlight.of({ id, from, to, message: '', kind, whole }) });
   };
   const unmark = (id) => { for (const v of [mv.a, mv.b]) v.dispatch({ effects: setHighlight.of(id ? { id, clear: true } : { clearAll: true }) }); };
-  const show = (s, line) => { const v = viewOf(s); v.dispatch({ effects: EditorView.scrollIntoView(posOf(v, line, 1), { y: 'center' }) }); };
+  // ms: slide there (the next step of the same file), else at once
+  const show = (s, line, ms = 0) => {
+    const v = viewOf(s);
+    if (ms) slide(v, posOf(v, line, 1), ms);
+    else v.dispatch({ effects: EditorView.scrollIntoView(posOf(v, line, 1), { y: 'center' }) });
+  };
+  const visible = (s, line) => posVisible(viewOf(s), posOf(viewOf(s), line, 1));
   return {
     view: mv,
-    mark, unmark, show,
+    mark, unmark, show, visible,
     next: () => go(1),
     prev: () => go(-1),
     first: () => edge(false),

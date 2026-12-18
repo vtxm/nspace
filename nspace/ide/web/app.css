@@ -226,8 +226,8 @@ body.dragging iframe { pointer-events: none; }
    around them faint, the call that leads on blinking, the next file's tab drawn to (a frame) and blinking */
 .cm-hl.cm-hl-hit { box-shadow: inset 3px 0 0 #f2c55c; background: rgba(242, 197, 92, .22); }
 .cm-hl.cm-hl-method { box-shadow: inset 2px 0 0 rgba(242, 197, 92, .4); background: rgba(242, 197, 92, .06); }
-.cm-hlm.cm-hl-call { background: rgba(255, 214, 102, .55); box-shadow: 0 0 0 1px #ffd666, 0 0 10px 2px rgba(255, 214, 102, .7); border-radius: 3px; animation: hl-call .35s ease-in-out forwards; }
-.cm-hl.cm-hl-callline { background: rgba(255, 214, 102, .35); box-shadow: inset 3px 0 0 #ffd666; animation: hl-call .35s ease-in-out forwards; }
+.cm-hlm.cm-hl-call { background: rgba(255, 214, 102, .55); box-shadow: 0 0 0 1px #ffd666, 0 0 10px 2px rgba(255, 214, 102, .7); border-radius: 3px; animation: hl-call .8s ease-in-out forwards; }
+.cm-hl.cm-hl-callline { background: rgba(255, 214, 102, .35); box-shadow: inset 3px 0 0 #ffd666; animation: hl-call .8s ease-in-out forwards; }
 @keyframes hl-call { 0% { opacity: 0; } 25% { opacity: 1; } 50% { opacity: .35; } 75% { opacity: 1; } 100% { opacity: .8; } }
 #tabs .tab.blink { color: #1e1f22; background: #ffd666; animation: tab-blink var(--blink-ms, .35s) ease-in-out 2; }
 @keyframes tab-blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
