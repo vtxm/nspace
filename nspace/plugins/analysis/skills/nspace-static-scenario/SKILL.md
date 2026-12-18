@@ -25,6 +25,7 @@ words of the steps. The visualization shows exactly the steps the analysis found
    analyze again. Never invent steps to fill a gap: a gap the code really has stays (say so).
 6. `static_steps {id}` - each step with its code; `static_annotate {id, notes}` - the title, the intro (`initial`:
    actors and their roles) and the narrator's text of each step (Russian for the voice, technical terms in English).
-7. `static_show {id}` - converts, voices, opens; the editor follows the code of each step as it plays.
+7. `static_show {id}` - converts, voices, opens and plays it; the editor follows the code of each step as it plays.
+   Then do NOT explain the scenario in the chat: the voice-over tells it. One short line that it is playing.
 
 The chat shows a card for each analysis call: the inputs, the steps found, the raw JSON.

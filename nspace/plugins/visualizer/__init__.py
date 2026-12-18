@@ -112,17 +112,17 @@ def setup(ctx):
         if res.get("ok") and p.get("open", True):          # the schema's default: shown as soon as it is made
             await ctx.emit("viz.open", {"id": res.get("id"), "viewer": str(viewer), "host": ctx.service.instance_id},
                            session_id=p.get("session"))
-            await ctx.ui.emit("open", {"id": res.get("id")})
+            await ctx.ui.emit("open", {"id": res.get("id"), "play": p.get("play", True)})
         return res
 
     @ctx.tool("viz_add", "Save a scenario and show it: validates, writes it to the user's visualizations (scenarios/<id>.json "
                          "in nspace's data folder; a diff scenario also gets its code, <id>.src.js), makes the voice-over "
-                         "(voice=false to skip) and opens it in the IDE (open=false not to). A bug and its correct run: one "
+                         "(voice=false to skip) and opens it in the IDE, playing (open=false not to; play=false: opened, paused). After it is shown, do not explain the scenario in the chat (its steps, what it shows): the player tells it with its voice-over. Answer in one short line that it is playing. A bug and its correct run: one "
                          "scenario with an alternative (kind bug, the fix as kind normal), or two scenarios. \"title\" is required: a "
                          "short human name, the one the user finds it by in the chat and its Files list. Runs as a job; "
                          "waits up to wait_seconds for the result",
               {"scenario": {"type": "object"}, "voice": {"type": "boolean", "default": True},
-               "overwrite": {"type": "boolean"}, "open": {"type": "boolean", "default": True},
+               "overwrite": {"type": "boolean"}, "open": {"type": "boolean", "default": True}, "play": {"type": "boolean", "default": True},
                "wait_seconds": {"type": "number", "default": 60}}, required=["scenario"], local=True)
     async def viz_add(args, call):
         job = await ctx.service.jobs.submit("viz.add", {**{k: v for k, v in args.items() if k != "wait_seconds"},
@@ -137,8 +137,8 @@ def setup(ctx):
         return scenarios(data)
 
     @ctx.tool("viz_open", "Show a saved scenario to the user: the IDE plays it in its Visualization window; the code of a diff "
-                          "scenario's steps opens in the editor's diff tabs. step: start at this step",
-              {"id": {"type": "string"}, "step": {"type": "integer"},
+                          "scenario's steps opens in the editor's diff tabs. step: start at this step; play=false: opened, paused. After it is shown, do not explain the scenario in the chat (its steps, what it shows): the player tells it with its voice-over. Answer in one short line that it is playing.",
+              {"id": {"type": "string"}, "step": {"type": "integer"}, "play": {"type": "boolean", "default": True},
                "alternative": {"type": "string", "description": "a scenario with alternatives: which run to show (e.g. the fix, "
                                                                 "or \"after\" of a diff); default: the baseline"}},
               required=["id"], local=True)
@@ -147,7 +147,8 @@ def setup(ctx):
                                     "host": ctx.service.instance_id,
                                     "url": f"/api/p/visualizer/viewer/index.html?scenario={args['id']}"},
                        session_id=call.session_id)
-        await ctx.ui.emit("open", {"id": args["id"], "step": args.get("step"), "alternative": args.get("alternative")})
+        await ctx.ui.emit("open", {"id": args["id"], "step": args.get("step"), "alternative": args.get("alternative"),
+                                   "play": args.get("play", True)})
         return "sent to the frontends"
 
     @ctx.tool("viz_export_svg", "Export a scenario as an animated SVG to attach to a ticket", {"id": {"type": "string"}},

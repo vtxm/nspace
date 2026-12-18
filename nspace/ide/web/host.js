@@ -211,7 +211,8 @@ export class Dock {
     if (!v.open) { v.open = true; this._attach(v); }
     if (v.area === 'float') { v.fw.style.zIndex = String(++this.z); }
     else {
-      this.areas[v.area].active = id;
+      // background: a tab of its own in the area, the one in front stays in front
+      if (!opts.background || !this.areas[v.area].active || this.areas[v.area].active === id) this.areas[v.area].active = id;
       if (this.isCollapsed(v.area) && !opts.keepCollapsed) {
         if (v.area === 'left') this.d.app.classList.remove('no-left'); else this.areas[v.area].collapsed = false;
         this._areasChanged();
@@ -654,6 +655,8 @@ export class PluginHost {
         // the project's session (voice and ide.agent.send go to it): set it, read it
         use: (sessionId) => d.call('set_agent_session', { session_id: sessionId || null }),
         current: () => d.call('voice_session').catch(() => null),
+        // what the user points at in this plugin's view while they speak ({clicked, ...}): sent with their words
+        point: (what) => !!(d.point && d.point(what)),
         skill: (skill, args, text) => d.call('agent_send', {
           text: `/${skill}${args && Object.keys(args).length ? ` ${JSON.stringify(args)}` : ''}${text ? `\n\n${text}` : ''}`,
           meta: { plugin: name, skill } }),

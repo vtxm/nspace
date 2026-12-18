@@ -176,6 +176,7 @@ const dock = new Dock({
 });
 const host = new PluginHost({
   call, dock, actions: actionsApi, menus: menusApi,
+  point: (what) => pointing.mark(what),
   appearance: { get: () => appearance.get(), set: (p) => appearance.set(p), themes: () => THEMES.slice() },
   ui: {
     toast, status, contextMenu,
@@ -201,18 +202,32 @@ const host = new PluginHost({
     }),
   },
   editor: {
+    // at: {line, col, end_line, end_col, select, highlight (an id), message, kind, smooth (a line further in the file
+    // that is open: scrolled to over 350 ms, or the ms given), method (an id: the method around the line lit too)}
     async open(path, at = {}) {
       const p = curProject();
       const abs = /^([a-zA-Z]:)?[\\/]/.test(path) || !p ? path : `${p.root}/${path}`.replace(/\\/g, '/');
-      await openFile(abs, { line: at.line, col: at.col, end_line: at.end_line, end_col: at.end_col, select: at.select });
-      // the tab comes with the tab.open event: resolve once its editor is there (plugins highlight right after)
       const low = abs.replace(/\\/g, '/').toLowerCase();
-      for (let i = 0; i < 100; i++) {
-        const t = [...S.tabs.values()].find((x) => x.path.replace(/\\/g, '/').toLowerCase() === low);
-        if (t?.editor && S.active === t.path) break;
-        await new Promise((r) => setTimeout(r, 30));
+      const tabOf = () => [...S.tabs.values()].find((x) => x.path.replace(/\\/g, '/').toLowerCase() === low);
+      const open = tabOf();
+      if (at.smooth && at.line && open?.editor && S.active === open.path) {
+        open.editor.smoothReveal(at.line, typeof at.smooth === 'number' ? at.smooth : 350);
+      } else {
+        await openFile(abs, { line: at.line, col: at.col, end_line: at.end_line, end_col: at.end_col, select: at.select });
+        // the tab comes with the tab.open event: resolve once its editor is there (plugins highlight right after)
+        for (let i = 0; i < 100; i++) {
+          const t = tabOf();
+          if (t?.editor && S.active === t.path) break;
+          await new Promise((r) => setTimeout(r, 30));
+        }
       }
       if (at.highlight) host.d.editor.highlight(at.highlight, { ...at, path: abs }, at.message || '', at.kind || 'focus');
+      const t = tabOf();
+      if (at.method && at.line && t?.editor) {
+        t.editor.clearHighlights(at.method);
+        const m = t.editor.methodAt(at.line);
+        if (m) t.editor.highlight(at.method, m, '', 'info');
+      }
       return { path: abs };
     },
     active: () => ({ project: curProject()?.root || null, ...viewContext() }),
@@ -1998,6 +2013,14 @@ const pointing = {
     this.marks = []; this.last = ''; this.on = true;
   },
   stop() { this.on = false; const m = this.marks; this.marks = []; return m; },
+  // a plugin's view says what the user clicked in it (the visualizer: a block, a link, a message of the scene),
+  // while they speak: it goes to the agent with their words, as an editor click does
+  mark(what) {
+    if (!this.on || !what) return false;
+    this.marks.push({ at: Date.now() / 1000, context: { ...viewContext(), ...what } });
+    if (this.marks.length > 30) this.marks.shift();
+    return true;
+  },
   note(e) {
     if (!this.on) return;
     const at = Date.now() / 1000;

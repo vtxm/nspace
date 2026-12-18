@@ -12,8 +12,8 @@ description: Explain how an execution unfolds (a race, a bug, a protocol, a PR's
    one path; for a big change make a main scenario plus scoped ones (`<ID>-<CASE>`).
 3. For a bug, add a fix as an alternative if one is known (`kind: normal` with its `success`).
 4. `viz_validate(scenario)`; fix every error.
-5. `viz_add(scenario, voice=true)` — saves, rebuilds the bundle and voices it (a job; check `job_status` if it is
-   still running). Exit details are in the result (`errors`, `warnings`, `voice`).
-6. `viz_open(id)` — the player opens beside the user's editor. Tell the user what to watch for (in a voice
-   conversation: briefly via `speak`).
+5. `viz_add(scenario, voice=true)` — saves, voices and opens it in the IDE, playing (a job; check `job_status` if it
+   is still running). Exit details are in the result (`errors`, `warnings`, `voice`).
+6. Once it plays, do NOT explain the scenario in the chat (its steps, what it shows, what to watch for): the player
+   tells it with its voice-over. Answer in one short line that it is playing. An older one: `viz_open(id)` plays it.
 7. For a ticket comment: `viz_export_svg(id)` gives an animated SVG file.

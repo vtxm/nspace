@@ -120,6 +120,10 @@ export function activate(ide) {
     .ag-act .bar::after { content: ''; position: absolute; top: 0; bottom: 0; width: 30%; background: var(--acc); animation: ag-bar 1.4s ease-in-out infinite; }
     @keyframes ag-bar { from { left: -30%; } to { left: 100%; } }
     .ag-act:empty { display: none; }
+    .ag-mw { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+    .ag-down { position: absolute; right: 14px; bottom: 10px; width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--border);
+      background: var(--bg2); color: var(--fg); cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.35); font-size: 15px; z-index: 4; }
+    .ag-down:hover { border-color: var(--acc); color: var(--acc); }
     .ag-act .it { display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; line-height: 1.6; }
     .ag-act .nm { color: var(--fg); } .ag-act .dt { overflow: hidden; text-overflow: ellipsis; color: var(--mut); }
     .ag-act .it.failed .ic { color: #e06c75; } .ag-act .it.done .ic { color: #98c379; }
@@ -306,7 +310,7 @@ export function activate(ide) {
   function drawActivity(c) {
     const el = st.chat?.querySelector('.ag-act'); if (!el) return;
     const now = Date.now() / 1000;
-    const rows = (c?.activity || []).filter((x) => x.state === 'running' || x.play || now - (x.ended || now) < 20);
+    const rows = (c?.activity || []).filter((x) => x.state === 'running' || now - (x.ended || now) < 20);
     const pr = c?.progress || {};
     const inNspace = new Set(rows.filter((x) => x.state === 'running' && x.kind === 'tool').map((x) => x.name));
     let head = '';
@@ -328,13 +332,8 @@ export function activate(ide) {
       const detail = x.state === 'failed' ? x.error || 'failed' : x.stage || x.args || '';
       return `<div class="it ${x.state}" title="${esc([what, x.args, x.stage, x.error].filter(Boolean).join('\n'))}"><span class="ic">${ic}</span>`
         + `<span class="nm">${esc(what)}</span><span class="dt">${esc(detail)}</span><span class="dt">${esc(took)}</span>`
-        + (x.play ? `<button class="play" data-i="${i}" title="Open it in the editor's bottom panel">▶ Play</button>` : '') + '</div>';
+        + '</div>';
     }).join('');
-    el.onclick = (e) => {
-      const b = e.target.closest('.play'); if (!b) return;
-      const x = rows[+b.dataset.i];
-      if (x?.play) ide.commands.run(x.play.command, x.play.args);
-    };
   }
   // the head of a session nspace runs: its permission mode (from its next turn) and, while a turn runs, Stop
   function drawHead(s) {
@@ -432,6 +431,7 @@ export function activate(ide) {
       + (c.missing ? '<div class="ag-empty">The transcript is not on this machine</div>' : '')
       + (c.error ? `<div class="ag-empty">${esc(c.error)}</div>` : '');
     if (stick) box.scrollTop = box.scrollHeight;
+    st.downShown?.();
     // the copy button of a message: its text as written (markdown, not the shown HTML)
     box.onclick = (e) => {
       const v = e.target.closest('.ag-vbtn');
@@ -547,7 +547,7 @@ export function activate(ide) {
     create(el) {
       el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
         <button class="tb stop" data-a="hush" title="Stop the agent speaking (Ctrl+Shift+.)" hidden>■</button><button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
-        <div class="ag-msgs"></div><div class="ag-act"></div><div class="ag-input"><div class="ag-sk" hidden></div><textarea rows="3"></textarea><button class="ag-skb" title="Run a skill (or type / at the start)">⚡</button><button class="ag-send" title="Send (Enter)">`
+        <div class="ag-mw"><div class="ag-msgs"></div><button class="ag-down" title="To the newest message" hidden>↓</button></div><div class="ag-act"></div><div class="ag-input"><div class="ag-sk" hidden></div><textarea rows="3"></textarea><button class="ag-skb" title="Run a skill (or type / at the start)">⚡</button><button class="ag-send" title="Send (Enter)">`
         + '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 8h10M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
         + '</button></div></div>';
       st.chat = el;
@@ -598,6 +598,17 @@ export function activate(ide) {
       el.querySelector('[data-a=voice]').onclick = () => ide.commands.run('voice');
       el.querySelector('[data-a=hush]').onclick = (e) => { e.currentTarget.hidden = true; ide.commands.run('voice.stop'); };
       drawChat(true);
+      // Files: a tab beside Chat (once there it stays wherever the user puts it, or closed)
+      if (!ide.storage.get('files-placed', false)) {
+        ide.storage.set('files-placed', true);
+        setTimeout(() => { try { if (!ide.views.isOpen('agents.files')) ide.views.show('agents.files', { focus: false, background: true, keepCollapsed: true }); } catch { /* */ } }, 0);
+      }
+      // ↓: back to the newest message, shown while the chat is scrolled up
+      const box = el.querySelector('.ag-msgs'), down = el.querySelector('.ag-down');
+      const downShown = () => { down.hidden = box.scrollTop + box.clientHeight >= box.scrollHeight - 40; };
+      box.addEventListener('scroll', downShown);
+      st.downShown = downShown;
+      down.onclick = () => { box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }); };
       clearInterval(st.timer);
       st.timer = setInterval(() => { if (st.chat?.offsetParent) pull(); }, 1500);
       return { focus: () => input.focus(), shown: () => { drawChat(true); pull(); },

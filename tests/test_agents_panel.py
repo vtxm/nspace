@@ -330,10 +330,9 @@ class ChatCopyButtonTest(unittest.IsolatedAsyncioTestCase):
             await pg.click(".ag-w:has(.ag-m.queued) .ag-cp")
             self.assertEqual(await pg.evaluate("window.__copied"), ["вот:\n```\nls -la\n```", "в очереди"])
             self.assertEqual(await pg.get_attribute(".ag-w.assistant .ag-cp", "title"), "Copied")
-            # what the agent runs now, under the input; a ready visualization plays
+            # what the agent runs now, over the input; no Play there ("ничего не делает": the chat has its card)
             self.assertIn("voice 3/9", await pg.text_content(".ag-act .it.running"))
-            await pg.click(".ag-act .play")
-            self.assertEqual(await pg.evaluate("window.__ran"), ["viz", {"id": "raft"}])
+            self.assertEqual(await pg.query_selector(".ag-act .play"), None)
             self.assertEqual(errors, [])
             await b.close()
 

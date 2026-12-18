@@ -634,6 +634,41 @@
   listen(global, 'mouseup', () => { drag = null; });
   v2.addEventListener('dblclick', () => resetView());
   $('.ev-view3d').addEventListener('dblclick', () => resetView());
+  // a click on the scene (not a drag that turns it): what it hit, for the host ("pick": a block, a link, a message,
+  // with its name and where the run is) - the IDE gives it to the agent with what the user says at that moment
+  let downAt = null;
+  for (const el of [$('.ev-view3d'), $('.ev-view2d')]) {
+    el.addEventListener('pointerdown', (e) => { downAt = { x: e.clientX, y: e.clientY }; });
+    el.addEventListener('pointerup', (e) => {
+      if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5 || !st.model || !st.lastFr) return;
+      let hit = null;
+      if (st.mode === '3d' && st.view3d) hit = st.view3d.pick(e.clientX, e.clientY);
+      else if (st.mode === '2d') {
+        const g = e.target.closest && e.target.closest('[data-msg],[data-link],[data-id]');
+        if (g) hit = g.dataset.msg ? { kind: 'message', id: g.dataset.msg } : g.dataset.link ? { kind: 'link', id: g.dataset.link } : { kind: 'entity', id: g.dataset.id };
+      }
+      if (hit) emit('pick', pickInfo(hit, st.lastFr));
+    });
+  }
+  function pickInfo(hit, fr) {
+    const ent = (id) => fr.ents.find((x) => x.id === id);
+    const nm = (id) => (ent(id) && ent(id).name) || id;
+    const out = { kind: hit.kind, id: hit.id, scenario: st.model.meta.id || null, title: st.model.meta.title || null,
+      step: fr.introText != null ? 0 : fr.caption, version: st.alt ? st.branch : null, view: st.mode };
+    if (hit.kind === 'message') {
+      const m = fr.msgs.find((x) => x.id === hit.id) || {};
+      Object.assign(out, { label: m.label, from: m.from, to: m.to, fromName: nm(m.from), toName: nm(m.to), status: m.status, response: m.rr === 'response' });
+    } else if (hit.kind === 'link') {
+      const l = fr.links.find((x) => x.id === hit.id) || {};
+      Object.assign(out, { linkType: l.type, label: l.label || null, from: l.from, to: l.to, fromName: nm(l.from), toName: nm(l.to) });
+    } else {
+      const e = ent(hit.id) || {};
+      Object.assign(out, { kind: e.kind === 'actor' ? 'actor' : 'object', name: e.name, entityType: e.type, state: e.state || null });
+    }
+    const step = fr.step || null;
+    if (step && step.text) out.stepText = step.text;
+    return out;
+  }
 
   function changeSpeed(d) {
     const i = Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(st.speed) + d));

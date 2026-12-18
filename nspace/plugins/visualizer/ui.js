@@ -37,11 +37,21 @@ export function activate(ide) {
     },
   });
 
+  // a pick of the scene in words: "message LeaseGrantedMessage from placement driver to replica (step 2)"
+  const describePick = (m) => {
+    const at = m.step ? ` (step ${m.step}${m.stepText ? `: ${m.stepText}` : ''})` : '';
+    if (m.kind === 'message') return `${m.response ? 'response' : 'message'} ${m.label || m.id} from ${m.fromName} to ${m.toName}${at}`;
+    if (m.kind === 'link') return `link ${m.linkType}${m.label ? ` ${m.label}` : ''} from ${m.fromName} to ${m.toName}${at}`;
+    return `${m.kind} ${m.name || m.id}${m.entityType ? ` (${m.entityType})` : ''}${m.state ? `, state ${m.state}` : ''}${at}`;
+  };
   const onMessage = async (e) => {
     const m = e.data;
     if (!frame || e.source !== frame.contentWindow || !m || typeof m.type !== 'string' || !m.type.startsWith('execviz.')) return;
     if (m.type === 'execviz.ready') { ready = true; for (const x of pending) frame.contentWindow.postMessage(x, '*'); }
     // one after another: a tab's blink must not let the next step's code overtake it
+    // a click on the scene while the user speaks: what it hit goes to the agent with their words
+    if (m.type === 'execviz.pick') ide.agent.point?.({ clicked: describePick(m), extra: { 'visualizer scene': `scenario ${m.scenario}, ${m.view} view, ${m.kind} id ${m.id}${m.version ? `, run ${m.version}` : ''}` } });
+    if (m.type === 'execviz.load' && playWhenLoaded && m.scenario === playWhenLoaded) { playWhenLoaded = null; send({ type: 'execviz.play' }); }
     if (m.type === 'execviz.code' && m.focus) chain = chain.then(() => showCode(m)).catch((err) => console.warn('visualizer: code', err));
     // a scenario from static analysis: each step's places in the project's files (anchors/<ID>.json)
     if (m.type === 'execviz.step' && m.scenario && !m.intro && m.step) {
@@ -76,9 +86,15 @@ export function activate(ide) {
     if (key === lastAnchor) return;
     lastAnchor = key;
     ide.editor.clear('viz-static');
+    ide.editor.clear('viz-static-m');
     const first = at[0];
-    const path = a.root && !/^[A-Za-z]:|^\//.test(first.file) ? `${a.root.replace(/[\\/]$/, '')}/${first.file}` : first.file;
-    await ide.editor.open(path, { line: first.line, highlight: 'viz-static', message: `${first.method}${first.context ? ` (${first.context})` : ''}` });
+    const full = (f) => (a.root && !/^[A-Za-z]:|^\//.test(f) ? `${a.root.replace(/[\\/]$/, '')}/${f}` : f);
+    const path = full(first.file);
+    // as the player's own code panel does: within the open file the view slides to the step (350 ms), the method
+    // around it is lit, the step's line stands out with its method's name
+    await ide.editor.open(path, { line: first.line, highlight: 'viz-static', smooth: 350, method: 'viz-static-m',
+      message: `${first.method}${first.context ? ` (${first.context})` : ''}` });
+    for (const x of at.slice(1)) if (full(x.file) === path) ide.editor.highlight('viz-static', { path, line: x.line }, x.method, 'focus');
   }
   let shown = null;                   // the diff tab key the code is in now
   const label = (src) => {
@@ -114,7 +130,9 @@ export function activate(ide) {
   window.addEventListener('message', onMessage);
   ide.onDispose(() => window.removeEventListener('message', onMessage));
 
-  const open = (id, { step = null, alternative = null } = {}) => {
+  let playWhenLoaded = null;          // the scenario to play as soon as the player has it (viz_add / viz_open play)
+  const open = (id, { step = null, alternative = null, play = false } = {}) => {
+    playWhenLoaded = play ? id : null;
     sources.delete(id);             // a scenario written again: its code too
     anchorsOf.delete(id);
     lastAnchor = null;

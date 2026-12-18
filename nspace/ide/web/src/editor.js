@@ -11,7 +11,7 @@ import {
   toggleComment, selectParentSyntax, undo, redo,
 } from '@codemirror/commands';
 import {
-  syntaxHighlighting, indentOnInput, bracketMatching, foldGutter, foldKeymap, StreamLanguage, indentUnit,
+  syntaxHighlighting, indentOnInput, bracketMatching, foldGutter, foldKeymap, StreamLanguage, indentUnit, syntaxTree,
 } from '@codemirror/language';
 import { searchKeymap, highlightSelectionMatches, search, openSearchPanel } from '@codemirror/search';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, completeAnyWord, startCompletion } from '@codemirror/autocomplete';
@@ -526,6 +526,39 @@ export class Editor {
       selection: select ? EditorSelection.single(from, to) : EditorSelection.cursor(from),
       effects: EditorView.scrollIntoView(EditorSelection.range(from, to), { y: center ? 'center' : 'nearest' }),
     });
+  }
+
+  /** Scroll smoothly (ms, ease in-out) so that a line comes to the middle: a step of code within the same file. */
+  smoothReveal(line, ms = 350) {
+    const v = this.view, sc = v.scrollDOM;
+    const pos = this.pos(line, 1);
+    const block = v.lineBlockAt(pos);
+    const to = Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, block.top + block.height / 2 - sc.clientHeight / 2));
+    const from = sc.scrollTop, t0 = performance.now();
+    cancelAnimationFrame(this._smooth || 0);
+    v.dispatch({ selection: EditorSelection.cursor(pos) });
+    if (Math.abs(to - from) < 2) return;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / ms), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      sc.scrollTop = from + (to - from) * e;
+      if (k < 1) this._smooth = requestAnimationFrame(step);
+    };
+    this._smooth = requestAnimationFrame(step);
+  }
+
+  /** The lines of the method (function, constructor) that contains a line, by the syntax tree; null when the language
+   * has no tree or the line is outside any. */
+  methodAt(line) {
+    const st = this.view.state, tree = syntaxTree(st);
+    if (!tree || !tree.length) return null;
+    const ln = st.doc.line(Math.max(1, Math.min(st.doc.lines, line)));
+    const at = ln.from + Math.max(0, ln.text.length - ln.text.trimStart().length);
+    for (let n = tree.resolveInner(at, 1); n; n = n.parent) {
+      if (/^(Method|Constructor|Function)(Declaration|Definition|Expression)?$|^FunctionDecl|^ArrowFunction$/.test(n.name)) {
+        return { line: st.doc.lineAt(n.from).number, end_line: st.doc.lineAt(n.to).number };
+      }
+    }
+    return null;
   }
 
   /** Highlight lines (whole: true) or a range, with an optional note after the first line. */

@@ -239,7 +239,7 @@ def setup_static(ctx, an, root_of, ROOT):
 
     @ctx.tool("static_show", "Show a static scenario: converts it into a visualization (the steps and their order exactly as "
                              "the analysis found them, the words from static_annotate), voices it and opens it in the IDE; "
-                             "the code of each step opens in the editor as the player goes",
+                             "the code of each step opens in the editor as the player goes. After it is shown, do not explain the scenario in the chat (its steps, what it shows): the player tells it with its voice-over. Answer in one short line that it is playing.",
               {"id": {"type": "string"}, "voice": {"type": "boolean", "default": True}, "open": {"type": "boolean", "default": True},
                "lang": {"type": "string", "enum": ["ru", "en"], "default": "ru"}, "wait_seconds": {"type": "number", "default": 120},
                **ROOT}, required=["id"], local=True)

@@ -737,8 +737,62 @@
       }
     }
 
+    let lastFr = null;
+    // what is under a point of the screen (client coordinates), as the camera sees the scene now (its zoom, turn,
+    // position): a message (its sphere), a link (its curve), a block (its box; the innermost one); null: nothing
+    function pick(cx, cy) {
+      const fr = lastFr;
+      if (!fr) return null;
+      const r = renderer.domElement.getBoundingClientRect();
+      const x = cx - r.left, y = cy - r.top;
+      const scr = (v) => { const p = v.clone().project(camera); return p.z > 1 ? null : { x: ((p.x + 1) / 2) * r.width, y: ((1 - p.y) / 2) * r.height }; };
+      const dist = (a) => (a ? Math.hypot(a.x - x, a.y - y) : Infinity);
+      let best = null;
+      for (const m of fr.msgs) {
+        const rt = routes['M:' + m.id];
+        if (m.alpha < 0.05 || !rt) continue;
+        const d = dist(scr(rt.curve.getPoint(Math.max(0, Math.min(1, m.t)))));
+        if (d < 18 && (!best || d < best.d)) best = { kind: 'message', id: m.id, d };
+      }
+      if (best) return { kind: best.kind, id: best.id };
+      for (const l of fr.links) {
+        const rt = routes['L:' + l.id];
+        if (l.alpha < 0.05 || !rt) continue;
+        let prev = null;
+        for (let i = 0; i <= 24; i++) {
+          const p = scr(rt.curve.getPoint(i / 24));
+          if (p && prev) {              // the distance to the segment prev-p
+            const vx = p.x - prev.x, vy = p.y - prev.y, len = vx * vx + vy * vy || 1;
+            const t = Math.max(0, Math.min(1, ((x - prev.x) * vx + (y - prev.y) * vy) / len));
+            const d = Math.hypot(prev.x + vx * t - x, prev.y + vy * t - y);
+            if (d < 7 && (!best || d < best.d)) best = { kind: 'link', id: l.id, d };
+          }
+          prev = p;
+        }
+      }
+      if (best) return { kind: best.kind, id: best.id };
+      const box = new T.Box3();
+      for (const e of fr.ents) {
+        const g = objs[e.id];
+        if (!g || !g.visible || e.alpha < 0.05) continue;
+        box.setFromObject(g);
+        if (box.isEmpty()) continue;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, ok = false;
+        for (const cx3 of [box.min.x, box.max.x]) for (const cy3 of [box.min.y, box.max.y]) for (const cz3 of [box.min.z, box.max.z]) {
+          const p = scr(new T.Vector3(cx3, cy3, cz3));
+          if (!p) continue;
+          ok = true; x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
+        }
+        if (!ok || x < x0 || x > x1 || y < y0 || y > y1) continue;
+        const area = (x1 - x0) * (y1 - y0);
+        if (!best || area < best.area) best = { kind: e.kind === 'actor' ? 'actor' : 'object', id: e.id, area };
+      }
+      return best ? { kind: best.kind, id: best.id } : null;
+    }
+
     function render(fr, dt = 0.016) {
       if (!model) return;
+      lastFr = fr;
       time += dt;
       const seen = new Set();
       const pos = {};
@@ -987,7 +1041,7 @@
 
     function setVisible(v) { renderer.domElement.style.display = v ? '' : 'none'; overlay.style.display = v ? '' : 'none'; }
 
-    return { setModel, setHB, setBackground, render, resize, onChange: (f) => { onChange = f; }, busy: () => !!camAnim, isMoved: () => userMoved && !camAnim, lodOf: () => Object.fromEntries(Object.entries(objs).map(([k, g]) => [k, g.userData.lod || 'top'])), setVisible, setLabelScale, resetView, getLabelScale: () => labelMul, renderer, camera, controls };
+    return { setModel, setHB, setBackground, render, resize, pick, onChange: (f) => { onChange = f; }, busy: () => !!camAnim, isMoved: () => userMoved && !camAnim, lodOf: () => Object.fromEntries(Object.entries(objs).map(([k, g]) => [k, g.userData.lod || 'top'])), setVisible, setLabelScale, resetView, getLabelScale: () => labelMul, renderer, camera, controls };
   }
 
   (root.ExecViz = root.ExecViz || {}).render3d = { create, available: () => !!(T && (() => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { return false; } })()) };
