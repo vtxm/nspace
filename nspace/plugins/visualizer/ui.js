@@ -6,7 +6,9 @@ export function activate(ide) {
   let frame = null, ready = false, pending = [], handle = null, chain = Promise.resolve();
 
   // what the player is to show: kept until it is ready (a load starts the list again), sent again when it reloads
-  const send = (m) => { pending = m.type === 'execviz.load' ? [m] : [...pending, m]; if (ready && frame) frame.contentWindow.postMessage(m, '*'); };
+  // (a hidden view is out of the page: its iframe has no window until it is shown again, then it reloads and says
+  // ready, and gets the list; a send to it then only keeps the message - it threw, and the view was never shown)
+  const send = (m) => { pending = m.type === 'execviz.load' ? [m] : [...pending, m]; if (ready && frame?.contentWindow) frame.contentWindow.postMessage(m, '*'); };
 
   ide.views.register('visualizer.player', {
     title: 'Visualization', area: 'editor', description: 'exec-visualizer scenario player',
@@ -33,7 +35,8 @@ export function activate(ide) {
       const last = ide.storage.get('last', null);     // after a restart: the visualization that was open
       if (!pending.length && last) pending = [{ type: 'execviz.load', url: `scenarios/${encodeURIComponent(last)}.json` }];
       if (pending.length && last) view.setTitle(`Visualization: ${last}`);
-      return { dispose() { frame = null; ready = false; handle = null; }, focus() { frame?.focus(); } };
+      return { dispose() { frame = null; ready = false; handle = null; }, focus() { frame?.focus(); },
+        hidden() { ready = false; } };
     },
   });
 
@@ -47,7 +50,7 @@ export function activate(ide) {
   const onMessage = async (e) => {
     const m = e.data;
     if (!frame || e.source !== frame.contentWindow || !m || typeof m.type !== 'string' || !m.type.startsWith('execviz.')) return;
-    if (m.type === 'execviz.ready') { ready = true; for (const x of pending) frame.contentWindow.postMessage(x, '*'); }
+    if (m.type === 'execviz.ready') { ready = true; for (const x of pending) frame.contentWindow?.postMessage(x, '*'); }
     // one after another: a tab's blink must not let the next step's code overtake it
     // a click on the scene while the user speaks: what it hit goes to the agent with their words
     if (m.type === 'execviz.pick') ide.agent.point?.({ clicked: describePick(m), extra: { 'visualizer scene': `scenario ${m.scenario}, ${m.view} view, ${m.kind} id ${m.id}${m.version ? `, run ${m.version}` : ''}` } });
