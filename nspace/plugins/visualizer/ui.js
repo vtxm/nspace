@@ -28,7 +28,7 @@ export function activate(ide) {
         } catch (err) { /* another origin: its keys stay its own */ }
       });
       // the player's files from /viz/, the scenarios and their voice-over from the user's data (/viz/data/: base)
-      frame.src = '/viz/index.html?messages=1&keyboard=focus&hash=0&code-panel=external&bundle=0&base=/viz/data/';
+      frame.src = '/viz/index.html?messages=1&keyboard=focus&hash=0&code-panel=external&base=/viz/data/';
       handle = view;
       const last = ide.storage.get('last', null);     // after a restart: the visualization that was open
       if (!pending.length && last) pending = [{ type: 'execviz.load', url: `scenarios/${encodeURIComponent(last)}.json` }];

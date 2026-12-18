@@ -46,7 +46,8 @@ other sets of the project:
   the class's own state); they appear in the preconditions.
 * `protocols`: which steps a scenario shows (globs over key point names, message and command types).
 
-Write the set with `static_set_put` (validated; `where: "repo"` shares it in `<project>/.nspace/semantics`).
+Write the set with `static_set_put` (validated). It is kept in nspace's own data of the project, not in the repository;
+`where: "repo"` (`<project>/.nspace/semantics`, to commit) only when the user asks for it.
 Find the calls to describe in the code (the messaging service, the replicated log, the key point API); describe the
 general mechanism, never a single flow.
 

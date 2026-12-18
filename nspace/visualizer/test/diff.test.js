@@ -143,6 +143,24 @@ test('diffcore: syntax classes for keywords, strings, comments, numbers, annotat
   assert.match(html, /&lt;b&gt;/); assert.match(html, /class="wd"/);
 });
 
+// ---- the code of one scenario: srcfile.js writes scenarios/<ID>.src.js next to it, nothing for the others
+test('srcfile.js: the code of the diff given, next to it', { skip: !hasGit && 'git not found' }, () => {
+  const fx = fixture();
+  const data = path.join(fx.dir, 'data');
+  fs.mkdirSync(path.join(data, 'scenarios'), { recursive: true });
+  const sc = { ...scenario({ mode: 'files', root: fx.base, patch: fx.patch }), steps: [{ now: { text: 'x', ops: [] } }] };
+  fs.writeFileSync(path.join(data, 'scenarios', 'DIFF-T.json'), JSON.stringify(sc));
+  fs.writeFileSync(path.join(data, 'scenarios', 'OTHER.json'), JSON.stringify({ ...sc, id: 'OTHER' }));
+  const { spawnSync } = require('child_process');
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'tools', 'srcfile.js'), 'DIFF-T'], { encoding: 'utf8', env: { ...process.env, EXECVIZ_DATA: data } });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.equal(JSON.parse(r.stdout).file, 'scenarios/DIFF-T.src.js');
+  const win = {}; new Function('window', fs.readFileSync(path.join(data, 'scenarios', 'DIFF-T.src.js'), 'utf8'))(win);
+  assert.equal(win.EXECVIZ_SRC['DIFF-T'].files[0].after, AFTER);
+  assert.ok(!fs.existsSync(path.join(data, 'scenarios', 'OTHER.src.js')), 'only the scenario given');
+  assert.ok(!fs.existsSync(path.join(data, 'scenarios.bundle.js')));
+});
+
 // ---- the source: files + patch, uncommitted changes, commits
 test('diffsrc: "files", "worktree" and "commits" give the same files; tests are left out unless named', { skip: !hasGit && 'git not found' }, () => {
   const fx = fixture();

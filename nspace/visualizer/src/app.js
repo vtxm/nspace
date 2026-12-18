@@ -119,7 +119,7 @@
   const INTRO_SECONDS = engine.TIMING.intro;     // one actor of the intro without voice-over, at 1×
   const VOICE_PAUSE = engine.TIMING.voicePause;  // silence after the voice-over before the next step
   const SPEEDS = [0.25, 0.5, 1, 1.25, 1.5, 2, 4];
-  const scenarios = (O.bundle ? (global.EXECVIZ_SCENARIOS || []) : []).slice().concat(Array.isArray(O.scenarios) ? O.scenarios : []);
+  const scenarios = Array.isArray(O.scenarios) ? O.scenarios.slice() : [];
 
   const SAY_SECONDS = 3;   // a phrase of the narration without voice-over, at 1×
   const st = { idx: 0, model: null, L: null, pos: 0, sp: 0, story: [], say: null, alt: null, single: null, narr: 'inline', playing: false, speed: 1, mode: '3d', view3d: null, last: 0, errors: [], stepMode: false, voiceOn: true, voice: null, audioK: null, ip: 0, autoZoom: true, view2d: null, hb: 'auto', hb3d: false };
@@ -849,12 +849,12 @@
     if (have) { dv.setSource(have); return; }
     dv.setSource(null);
     dv.message(`loading the code of ${id}…`);
-    if (srcTried[id]) { dv.message(`no code for ${id}: run node tools/bundle.js (it writes scenarios/${id}.src.js from the scenario's "source")`); return; }
+    if (srcTried[id]) { dv.message(`no code for ${id}: run node tools/srcfile.js ${id} (it writes scenarios/${id}.src.js from the scenario's "source")`); return; }
     srcTried[id] = true;
     const s = document.createElement('script');
     s.src = fresh(url(`scenarios/${encodeURIComponent(id)}.src.js`), Date.now().toString(36));
     s.onload = () => { if (st.model && st.model.meta.id === id) { dv.setSource((global.EXECVIZ_SRC || {})[id]); st.dvKey = null; draw(0); } };
-    s.onerror = () => { s.remove(); dv.message(`no code for ${id}: run node tools/bundle.js (it writes scenarios/${id}.src.js from the scenario's "source")`); };
+    s.onerror = () => { s.remove(); dv.message(`no code for ${id}: run node tools/srcfile.js ${id} (it writes scenarios/${id}.src.js from the scenario's "source")`); };
     document.head.appendChild(s);
   }
   function drawCode(fr) {
@@ -1100,6 +1100,8 @@
         .then((sc) => loadAny(sc))
         .catch((err) => { showErrors([String(err.message || err)]); emit('error', { message: String(err.message || err) }); return false; });
     }
+    // an id: its file in the data folder (scenarios/<ID>.json)
+    if (/^[A-Za-z0-9_.-]+$/.test(at[0]) && at[1] == null) return loadAny(`scenarios/${encodeURIComponent(at[0])}.json`);
     showErrors([`no scenario "${s}"`]); emit('error', { message: `no scenario "${s}"` });
     return Promise.resolve(false);
   }

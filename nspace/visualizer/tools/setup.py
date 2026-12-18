@@ -61,7 +61,7 @@ def main():
     if node:
         run([node, '--version'])
     else:
-        print('\nNode.js was not found: install Node 18+ (https://nodejs.org) for tools/add.py, bundle.js and the tests.')
+        print('\nNode.js was not found: install Node 18+ (https://nodejs.org) for tools/add.py and the tests.')
     print('\nDone. Make a voice-over:  ' + ('.venv\\Scripts\\python' if args.venv and os.name == 'nt' else '.venv/bin/python' if args.venv else 'python')
           + ' tools/voice.py <SCENARIO-ID>   (or tools/add.py with a scenario JSON)')
 

@@ -16,7 +16,8 @@ words of the steps. The visualization shows exactly the steps the analysis found
    registered, what a key point call looks like, what proposes and applies a command. Describe the mechanism, not
    one flow: arguments by type (`{"type": "pkg/NetworkMessage"}`) cover every overload; `match: "package"` for
    handlers registered per message group.
-4. `static_set_put {set, where: "repo"}` - a shared set lives in `<project>/.nspace/semantics/<name>.json`.
+4. `static_set_put {set}` - kept in nspace's data of the project (not in the repository); `where: "repo"`
+   (`<project>/.nspace/semantics`, to commit) only when the user asks for it.
 5. `static_analyze {id, title, set, modules, entries?, files?, protocol?}`: modules are analyzed, the rest of the
    project gives the hierarchy only. Start narrow (entries: the methods that start the flow - a periodic task, a
    component's start). Read `incomplete`: an opaque future that never completes, a reply that never happens, a

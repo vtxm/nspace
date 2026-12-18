@@ -337,7 +337,7 @@ its line numbers on both sides.
   step's code is in another file, its tab lights up and ~200 ms later the view switches to it at the next step's lines;
   in the same file the view scrolls there over 350 ms. Seeking backwards or scrubbing jumps without it.
 
-**Source** (`"source"`): where the code comes from. `tools/diffsrc.js` resolves it (`tools/bundle.js` writes it next to
+**Source** (`"source"`): where the code comes from. `tools/diffsrc.js` resolves it (`tools/srcfile.js` writes it next to
 the scenario as `scenarios/<ID>.src.js`, which the player loads on demand).
 
 | mode | fields | the change |
@@ -393,7 +393,7 @@ Options: `--tests` keeps test files (left out by default), and `--context N` set
 ## Adding a scenario with one command
 
 `tools/add.py` is the one entry point for an agent: send a JSON, get a JSON back. It validates the scenario with the
-viewer's own compiler, writes `scenarios/<id>.json`, rebuilds `scenarios.bundle.js` and makes the voice-over
+viewer's own compiler, writes `scenarios/<id>.json` (with the code of a diff) and makes the voice-over
 (on by default; speaker, effect and model come from `voice.ini`). Everything runs locally.
 
 ```

@@ -154,7 +154,7 @@
 | `commits` | `base..head` в репозитории |
 | `pr` | PR из локального клона (`repo`, `pr`) или скачанный с GitHub (`github`, `pr`, `dir`) |
 
-`node tools/bundle.js` пишет код рядом со сценарием в `scenarios/<ID>.src.js`, и плеер подгружает его, когда
+`node tools/srcfile.js ID` (его вызывает `tools/add.py`) пишет код рядом со сценарием в `scenarios/<ID>.src.js`, и плеер подгружает его, когда
 открывают сценарий. `node tools/diffsrc.js scenario.json --blocks` показывает изменённые блоки каждого файла, их
 метод и номера строк с обеих сторон: из этого списка удобно писать ссылки `code`. Проверку ссылок делают
 `tools/check.js` и `tools/add.py`: файл должен быть среди изменённых, сторона должна существовать, строки не должны
@@ -252,7 +252,7 @@ RUAccent, английские слова по умолчанию так же п
 ## Добавить сценарий одной командой (для агента или руками)
 
 `tools/add.py` принимает JSON сценария, проверяет его тем же компилятором, что и страница, сохраняет в
-`scenarios/<id>.json`, пересобирает `scenarios.bundle.js` и по умолчанию сразу делает озвучку голосом из `voice.ini`.
+`scenarios/<id>.json` (у diff — и его код) и по умолчанию сразу делает озвучку голосом из `voice.ini`.
 В stdout всегда ровно один JSON с результатом, прогресс идёт в stderr.
 
 ```
@@ -313,7 +313,7 @@ node tools/term.js GG-53641 --frame 3 --cell 10x20 > a.six   # одна карт
 Плеер можно встроить куда угодно: в свою страницу, в iframe, в webview VS Code. Всё, что он рисует, лежит внутри
 одного корневого элемента `.execviz`. Стили заданы только под этим классом, id не используются, SVG-id начинаются с
 `xv-`. Из глобальных имён плеер добавляет только `window.ExecViz`; данные приходят из `EXECVIZ_*` — их пишут
-`tools/bundle.js` и `tools/voice.py`. Раскладка подстраивается под размер контейнера, а не окна (ResizeObserver):
+`tools/srcfile.js` и `tools/voice.py`. Раскладка подстраивается под размер контейнера, а не окна (ResizeObserver):
 - `narrow` (уже 900 px) — список шагов уходит под сцену;
 - `small` (уже 700 px или ниже 480) — компактные панели, список шагов скрыт, подписи 3D мельче;
 - `tiny` — остаются только кнопки воспроизведения.
@@ -357,7 +357,7 @@ postMessage от родителя и отправляет ему события.
 | `base`, `audioBase` | откуда брать `scenarios/` и `audio/` | папка плеера |
 | `messages` | `1` — слушать postMessage и отправлять события родителю | `1` во фрейме |
 | `hash` | `1` — писать id сценария в `#` адреса | `1` только в `index.html` |
-| `bundle`, `storage` | `0` — не брать сценарии из бандла / не запоминать настройки в localStorage | `1` |
+| `storage` | `0` — не запоминать настройки в localStorage | `1` |
 
 ### API (`ExecViz.mount` возвращает)
 
@@ -415,7 +415,7 @@ postMessage от родителя и отправляет ему события.
 ## Что лежит в git
 
 Только сам инструмент: `src/`, `tools/`, `schema/`, `test/`, `vendor/`, `index.html`, документация и `voice.ini`.
-Сценарии (`scenarios/`), собранный `scenarios.bundle.js`, озвучка (`audio/`), исходные задачи, картинки и скриншоты
+Сценарии (`scenarios/`), озвучка (`audio/`), исходные задачи, картинки и скриншоты
 и экспорт (`export/`) остаются локальными (см. `.gitignore` в корне). Тесты проверяют синтетические сценарии `test/fixtures/*.json`
 и, если папка `scenarios/` есть, ещё все сценарии из неё. Без сценариев страница предложит открыть JSON.
 
@@ -434,14 +434,13 @@ src/boot.js, page.css   страница-плеер (index.html, iframe, webview
 embed/                  примеры встраивания: page.html, iframe.html, vscode/
 schema/execviz.schema.json  строгая JSON Schema DSL (генерируется из src/dsl.js)
 scenarios/*.json        сценарии (локальные, в git не попадают)
-scenarios.bundle.js     те же сценарии одним скриптом, чтобы работать с file://
 DSL.md                  описание DSL для агента
 src/hb.js               граф happens-before: столбцы событий и 2D-панель (SVG)
 src/svgexport.js        анимированный SVG-экспорт
 src/diffcore.js         дифф: разбор и применение патча, выравнивание строк, пословный дифф, подсветка синтаксиса
 src/diffview.js         панель диффа (бок о бок, F6/F7, подсветка строк шага)
 examples/               исходники и патчи для диффов (локальные, в git не попадают)
-tools/                  add.py, voice.py, translit.py, setup.py, check.js, bundle.js, validate.js, gen-schema.js,
+tools/                  add.py, voice.py, translit.py, setup.py, check.js, srcfile.js, stamp.js, validate.js, gen-schema.js,
                         diff2json.js, diffsrc.js, export-svg.js, term.js
 test/                   тесты (node --test)
 ```
@@ -451,7 +450,7 @@ test/                   тесты (node --test)
 ```
 node --test test/*.test.js     # тесты
 node tools/check.js [file]     # проверить сценарий(и)
-node tools/bundle.js           # пересобрать scenarios.bundle.js после правки scenarios/*.json
+node tools/stamp.js            # версии кода в index.html после правки src/
 node tools/gen-schema.js       # пересобрать схему после правки словаря в src/dsl.js
 node tools/export-svg.js ID    # анимированный SVG сценария в export/ID.svg (с альтернативами — по файлу на прогон: ID.baseline.svg, ID.<id>.svg)
 node tools/term.js ID          # сценарий в терминале: 3D пикселями (sixel / kitty) или Брайлем (--glyphs braille, --frame N)

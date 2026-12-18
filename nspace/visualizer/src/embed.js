@@ -9,7 +9,7 @@
   'use strict';
 
   const PREFIX = 'execviz.';
-  const BOOL = ['autoplay', 'voice', 'step', 'header', 'controls', 'steps', 'code', 'hb', 'hash', 'messages', 'bundle', 'storage'];
+  const BOOL = ['autoplay', 'voice', 'step', 'header', 'controls', 'steps', 'code', 'hb', 'hash', 'messages', 'storage'];
   const ENUM = {
     mode: ['2d', '3d', 'term'], narration: ['inline', 'sequential'], theme: ['dark', 'light'], lang: ['en', 'ru'],
     keyboard: ['global', 'focus', 'off'], codePanel: ['internal', 'external', 'both']
@@ -20,7 +20,7 @@
   const DEFAULTS = {
     scenario: null, mode: '3d', version: null, narration: null, autoplay: false, voice: null, step: null, speed: 1,
     header: true, controls: true, steps: null, code: true, hb: null, theme: 'dark', lang: 'en',
-    keyboard: 'focus', hash: false, messages: false, bundle: true, storage: true, codePanel: 'internal',
+    keyboard: 'focus', hash: false, messages: false, storage: true, codePanel: 'internal',
     base: null, audioBase: null, voiceVariant: '', targetOrigin: '*'
   };
 
@@ -184,7 +184,7 @@
       stepT: 'Step mode: play stops at the end of every step, before its details fade (S)', speed: 'speed', speedT: 'Speed (+/−)',
       legendOk: 'ok', legendGood: 'done / success', legendProgress: 'in progress', legendWarn: 'waiting / suspect', legendBad: 'failure / violation',
       initialState: 'initial state', what: 'What happens in this step', nowAfter: (a, b) => `${a} → ${b}`,
-      invalid: 'Scenario is not valid', none: 'No scenarios: run node tools/bundle.js or drop a JSON file here.',
+      invalid: 'Scenario is not valid', none: 'No scenario: open one (?scenario=ID) or drop a JSON file here.',
       notIn: (k, a, b, n) => `step ${k} of ${a} is not in ${b}: ${b} stands at its step ${n}, the nearest one`,
       missing: (a, b) => `not in ${a} · only in ${b}`, missingT: (b) => `not in this run: only in ${b} (click to open it there)`,
       dvsplitT: 'Drag to resize the code panel', hbsplitT: 'Drag to resize the happens-before panel'
@@ -202,7 +202,7 @@
       stepT: 'Пошаговый режим: воспроизведение останавливается в конце каждого шага (S)', speed: 'скорость', speedT: 'Скорость (+/−)',
       legendOk: 'норма', legendGood: 'готово / успех', legendProgress: 'в процессе', legendWarn: 'ожидание / подозрение', legendBad: 'сбой / нарушение',
       initialState: 'начальное состояние', what: 'Что происходит на этом шаге', nowAfter: (a, b) => `${a} → ${b}`,
-      invalid: 'Сценарий с ошибками', none: 'Нет сценариев: запустите node tools/bundle.js или перетащите сюда JSON.',
+      invalid: 'Сценарий с ошибками', none: 'Нет сценария: откройте его (?scenario=ID) или перетащите сюда JSON.',
       notIn: (k, a, b, n) => `шага ${k} прогона «${a}» нет в «${b}»: показан его шаг ${n}, ближайший`,
       missing: (a, b) => `нет в «${a}» · только в «${b}»`, missingT: (b) => `нет в этом прогоне: только в «${b}» (щелчок откроет его там)`,
       dvsplitT: 'Потяните, чтобы изменить высоту панели кода', hbsplitT: 'Потяните, чтобы изменить высоту панели happens-before'

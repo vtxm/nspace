@@ -84,7 +84,7 @@ def setup_static(ctx, an, root_of, ROOT):
         return ss.resolve(root, args["name"]) if args.get("resolved") else ss.get(root, args["name"])
 
     @ctx.tool("static_set_put", "Write a semantics set (nspace.semantics/1; validated, nothing is written on an error). "
-                                "where: user (the user's own, default) or repo (<project>/.nspace/semantics, shared)",
+                                "where: user (nspace's data of the project, default) or repo (<project>/.nspace/semantics, only when the user wants it committed)",
               {"set": {"type": "object"}, "where": {"type": "string", "enum": ["user", "repo"]}, **ROOT},
               required=["set"], local=True)
     async def static_set_put(args, call):
