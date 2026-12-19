@@ -321,6 +321,19 @@ class Board(Screen):
     def _side(self) -> list:
         return [w for w in self.query("#nav Item, #sidelist Card, #sidelist Item, #add") if w.display]
 
+    def on_key(self, e):
+        """W: the main menu, Q: the queue - right on the board too, as after Ctrl+Q; in any layout (Ц, Й), not while
+        typing in a field."""
+        from textual.widgets import Input, TextArea
+        from nspace.ide.tui_keys import latin
+        if isinstance(self.focused, (Input, TextArea)) or e.key.startswith(("ctrl+", "alt+", "shift+")):
+            return
+        k = latin(e.character or "").lower()
+        if k in ("w", "q"):
+            e.stop()
+            e.prevent_default()
+            self.action_side_nav() if k == "w" else self.action_side_queue()
+
     def action_side_nav(self):
         on = self.query("#nav Item.on")
         (on.first() if on else self.query_one("#nav Item")).focus()

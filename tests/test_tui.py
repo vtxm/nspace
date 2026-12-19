@@ -474,6 +474,14 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.4)
             self.assertEqual(scr.filter, "rev")
             self.assertEqual([i.what for i in scr.query("#nav Item")], ["all", "filters", "filter:", "cands"])
+            # right on the board, without Ctrl+Q: W the main menu, Q (Й in the Russian layout) the queue
+            scr.query_one("#nav Item").focus()
+            await pilot.press("й")
+            await pilot.pause(0.2)
+            self.assertIn(app.focused, list(scr.query("#sidelist Card")) + [scr.query_one("#add")])
+            await pilot.press("w")
+            await pilot.pause(0.2)
+            self.assertIn(app.focused, list(scr.query("#nav Item")))
             scr.choose("cands")                                               # the candidates in place of the board
             await pilot.pause(0.4)
             self.assertIn("No ticket candidates", str(scr.query_one("#empty").render()))

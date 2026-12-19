@@ -327,7 +327,13 @@ export function activate(ide) {
     items[st.kbd.i].scrollIntoView({ block: 'nearest' });
   }
   function kbdKey(e) {
-    if (!st.kbd || st.modal || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (st.modal || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey && !st.kbd) return;
+    // W: the main menu, Q: the queue - right on the board too (as after Ctrl+Q), by the key's place: any layout
+    if ((e.code === 'KeyW' || e.code === 'KeyQ') && !e.target.closest('input, textarea, select, [contenteditable]')) {
+      e.preventDefault(); e.stopPropagation();
+      return kbd(e.code === 'KeyW' ? 'nav' : 'queue');
+    }
+    if (!st.kbd) return;
     const items = kbdItems(st.kbd.where);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') st.kbd.i += e.key === 'ArrowDown' ? 1 : -1;
     else if (e.key === 'Home' || e.key === 'End') st.kbd.i = e.key === 'Home' ? 0 : items.length - 1;
