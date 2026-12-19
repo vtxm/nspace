@@ -490,6 +490,14 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.2)
             self.assertEqual(app.focused.what, "all")                         # Tickets, Quick filters ›, candidates
             self.assertEqual([i.what for i in scr.query("#nav Item")], ["all", "filters", "cands"])
+            # the section shown and the place of the keys: two marks, not alike ("выделение на tickets остаётся")
+            await pilot.press("down")
+            await pilot.pause(0.1)
+            on, foc = scr.query_one("#nav Item.on"), app.focused
+            self.assertIsNot(on, foc)
+            self.assertNotEqual(on.styles.background, foc.styles.background)
+            await pilot.press("up")
+            await pilot.pause(0.1)
             await pilot.press("down", "enter")                                # Quick filters: a list of them
             await pilot.pause(0.3)
             await pilot.press("enter")

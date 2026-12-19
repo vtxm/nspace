@@ -106,7 +106,9 @@ class Board(Screen):
     Board #side { width: 36; border: round $primary; border-title-color: $text; border-title-style: bold; padding: 0 0; }
     Board #side Item { padding: 0 1; height: 1; }
     Board #side Item:hover { background: $boost; }
-    Board #side Item:focus, Board #side Item.on { background: $accent 30%; text-style: bold; }
+    /* two marks, never alike: .on is the section shown (a bar on the left), :focus where the keys are (the cursor) */
+    Board #side Item.on { border-left: outer $primary; padding-left: 0; text-style: bold; }
+    Board #side Item:focus { background: $primary; color: auto 100%; text-style: bold; }
     Board .sec { padding: 0 1; margin-top: 1; color: auto 75%; text-style: bold; border-top: solid $panel-lighten-2; height: 2; }
     Board #side VerticalScroll { height: 1fr; }
     Board #side .card { margin: 0 1; }
@@ -115,7 +117,8 @@ class Board(Screen):
     Board #people { height: 1; padding: 0 1; }
     Board #people Item { width: auto; height: 1; margin-right: 1; padding: 0 1; background: $panel; }
     Board #people Item:hover { background: $boost; }
-    Board #people Item.on { background: $accent; color: $text; text-style: bold; }
+    Board #people Item.on { background: $primary 35%; color: auto 100%; text-style: bold; }
+    Board #people Item:focus { background: $primary; color: auto 100%; }
     Board #cols { height: 3; }
     Board #cols Static { width: 1fr; height: 3; border: double $primary; content-align: center middle; text-style: bold; margin: 0 1 0 0; }
     Board #lanes { height: 1fr; }
@@ -126,12 +129,12 @@ class Board(Screen):
     Board .col { width: 1fr; height: auto; margin: 0 1 0 0; }
     Board .card { height: auto; border: round $panel-lighten-3; padding: 0 1; margin: 0 0 0 0; }
     Board .card.queued { border: round $warning; }
-    Board .card:hover { border: round $accent; }
-    Board .card:focus { border: heavy $accent; background: $boost; }
+    Board .card:hover { border: round $primary-lighten-1; }
+    Board .card:focus { border: heavy $primary; background: $primary 15%; }
     Board #empty { padding: 1 2; color: auto 75%; }
     Board #lanes .cand { height: 1; padding: 0 1; }
     Board #lanes .cand:hover { background: $boost; }
-    Board #lanes .cand:focus { background: $accent 30%; }
+    Board #lanes .cand:focus { background: $primary; color: auto 100%; }
     Board #side .none { padding: 0 2; height: 1; }
     Board #keys { dock: bottom; height: 1; background: $panel; color: auto 75%; padding: 0 1; }
     """
