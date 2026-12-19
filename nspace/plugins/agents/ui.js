@@ -452,7 +452,13 @@ export function activate(ide) {
         const k = `t${i}`;
         parts.push(`<details class="ag-tools" data-k="${k}"${c.openTools?.has(k) ? ' open' : ''}><summary>text reply</summary><div class="ag-m after-speak">${md(m.text)}</div></details>`);
         i++;
-      } else { parts.push(wrap(m.role, `${m.role}${m.kind === 'speak' ? ' speak' : ''}${m.via ? ' ide' : ''}`, md(m.text), `m${i}`)); i++; }
+      } else {
+        parts.push(wrap(m.role, `${m.role}${m.kind === 'speak' ? ' speak' : ''}${m.via ? ' ide' : ''}`, md(m.text), `m${i}`));
+        if (m.role === 'assistant' && /^\s*Not logged in\b/i.test(m.text || '') && i === c.msgs.length - 1) {
+          parts.push('<div class="ag-note">Claude Code that nspace runs is not signed in (the Claude app signs in only its own sessions). <button class="btn" data-login="1">Sign in…</button> — it runs <code>claude auth login</code> in the Terminal panel: a browser page; paste the code there if it asks.</div>');
+        }
+        i++;
+      }
     }
     // sent from the IDE and taken by the agent, not in its transcript yet: shown until it is
     const inTranscript = new Set(c.msgs.filter((m) => m.inbox_id).map((m) => m.inbox_id));
@@ -485,6 +491,7 @@ export function activate(ide) {
       }
       const v = e.target.closest('.ag-vbtn');
       if (v && !v.disabled) { ide.commands.run('viz', { id: v.dataset.viz }); return; }
+      if (e.target.closest('[data-login]')) { ide.commands.run('agents.login').catch((err) => ide.ui.toast(String(err.message || err))); return; }
       const b = e.target.closest('.ag-cp');
       if (!b) return;
       const k = b.dataset.k, m = ({ q: c.queued, s: c.sent || [], m: c.msgs })[k[0]][+k.slice(1)];
@@ -685,6 +692,16 @@ export function activate(ide) {
     run: (args = {}) => { if (args.session) choose({ s: { id: args.session, title: args.title || args.session, sub: false } }); },
   });
   ide.commands.register({ id: 'agents.files.show', title: 'Agents: Files (visualizations)', run: () => ide.views.show('agents.files') });
+  // the sessions nspace starts run Claude Code by itself: it is signed in once, in the Terminal panel
+  ide.commands.register({
+    id: 'agents.login', title: 'Agents: Sign In to Claude Code',
+    run: async () => {
+      const r = await ide.backend.call('claude_auth', {});
+      if (!r.login) return ide.ui.toast('Claude Code is not found: install it or set [agent] claude_bin');
+      if (r.status?.loggedIn) ide.ui.toast(`Claude Code is signed in already (${r.status.authMethod}): signing in again`);
+      return ide.commands.run('terminal.run', { cmd: r.login });
+    },
+  });
   ide.commands.register({
     id: 'agents.chat.send', title: 'Agents: Send to the Chat', description: 'args {text, session?}: a message into the chosen session',
     run: async (args = {}) => {

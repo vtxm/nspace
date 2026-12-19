@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -454,6 +455,27 @@ def setup(ctx):
             raise KeyError("not a session nspace runs")
         await s.sessions.register(sess["id"], status=sess.get("status") or "idle", data={"mode": args["mode"]})
         return {"mode": args["mode"]}
+
+    @ctx.rpc("claude_auth")
+    async def claude_auth(args, call):
+        """The Claude Code nspace runs sessions with: whether it is signed in, and the command line (PowerShell on
+        Windows) that signs it in - `claude auth login`: a browser page, a code pasted back if it asks. Sessions
+        nspace starts say "Not logged in" until then: the Claude app signs in its own sessions, not this program."""
+        exe = claude_exe()
+        if not exe or isinstance(exe, list):
+            return {"exe": exe, "status": None, "login": None}
+        status = None
+        try:
+            kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+            p = await asyncio.create_subprocess_exec(exe, "auth", "status", stdout=asyncio.subprocess.PIPE,
+                                                     stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.DEVNULL, **kw)
+            out, _ = await asyncio.wait_for(p.communicate(), 20)
+            status = json.loads(out.decode("utf-8", "replace") or "null")
+        except Exception as e:  # noqa: BLE001
+            status = {"error": str(e)}
+        q = exe.replace("'", "''")
+        login = f"& '{q}' auth login" if os.name == "nt" else f"'{exe}' auth login"
+        return {"exe": exe, "status": status, "login": login}
 
     @ctx.rpc("skills")
     async def skills(args, call):

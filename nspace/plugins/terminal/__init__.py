@@ -3,7 +3,8 @@ bash elsewhere) in the panel's folder; its output is streamed to the window that
 over to the next command (each command reports the folder it ended in). No TTY: interactive programs that need one
 (editors, pagers) are not for it - ordinary builds, git, tests, scripts are.
 
-rpc: run {term, cmd, cwd} -> {id}; kill {id}; the window gets `out` {id, text, err} and `exit` {id, code, cwd}.
+rpc: run {term, cmd, cwd} -> {id}; input {id, text} (a line typed while it runs, to its stdin); kill {id};
+the window gets `out` {id, text, err} and `exit` {id, code, cwd}.
 The agent can use it too: plugin_call('terminal', 'run', {...}).
 """
 from __future__ import annotations
@@ -61,7 +62,7 @@ def setup(ctx):
             raise ValueError(f"no folder {cwd}")
         pid = uuid.uuid4().hex[:10]
         kw = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-        p = await asyncio.create_subprocess_exec(*shell_args(cmd, cwd), cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
+        p = await asyncio.create_subprocess_exec(*shell_args(cmd, cwd), cwd=cwd, stdin=asyncio.subprocess.PIPE,
                                                  stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                  env={**os.environ, "TERM": "dumb", "NO_COLOR": "1"}, **kw)
         procs[pid] = p
@@ -77,6 +78,16 @@ def setup(ctx):
             await ctx.ui.emit("exit", {"id": pid, "code": code, "cwd": state["cwd"]}, frontend=frontend)
         asyncio.get_running_loop().create_task(wait())
         return {"id": pid, "cwd": cwd}
+
+    @ctx.rpc("input")
+    async def input_(args, call):
+        """A line the user typed while the command runs (a code it asks for, an answer): to its stdin."""
+        p = procs.get(args.get("id") or "")
+        if not p or p.stdin is None or p.stdin.is_closing():
+            return {"sent": False}
+        p.stdin.write(((args.get("text") or "") + "\n").encode("utf-8"))
+        await p.stdin.drain()
+        return {"sent": True}
 
     @ctx.rpc("kill")
     async def kill(args, call):

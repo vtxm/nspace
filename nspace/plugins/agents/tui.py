@@ -174,6 +174,12 @@ class ChatView(Vertical):
                 act.append(f"\n  ├ {t.get('name', t) if isinstance(t, dict) else t}", style="dim")
         elif msgs:
             act.append("○ The agent waits for you", style="dim")
+        last = next((m for m in reversed(r.get("messages") or []) if m.get("role") == "assistant"), None)
+        if last and (last.get("text") or "").strip().lower().startswith("not logged in"):
+            act.append("\n  Claude Code that nspace runs is not signed in (the Claude app signs in only its own sessions). ",
+                       style="yellow")
+            act.append("[ Sign in… ]", style=Style.parse("bold reverse") + Style(meta={"@click": "app.plugin('command:agents.login')"}))
+            act.append("  claude auth login in the Terminal panel: a browser page; paste the code there if it asks.", style="dim")
         d = r.get("delivery")
         if d in ("restart", "none"):
             act.append("\n  delivery: restart — the session gets messages after a restart" if d == "restart"
@@ -442,6 +448,15 @@ def activate(tui):
                     lambda v, q: Text.assemble(("▶ " + (v.get("title") or v["id"]), "bold" if v.get("exists") else "dim"),
                                                (f"  {v['id']}{'' if v.get('exists') else ' · not saved'}", "dim")), take)
     tui.commands.register("agents.files.pick", title="Agents: Visualizations of the Session", description="args {session}", run=files_pick)
+
+    async def login(**a):
+        r = await tui.backend.call("claude_auth", {})
+        if not r.get("login"):
+            return tui.ui.notify("Claude Code is not found: install it or set [agent] claude_bin", severity="error")
+        if (r.get("status") or {}).get("loggedIn"):
+            tui.ui.notify(f"Claude Code is signed in already ({r['status'].get('authMethod')}): signing in again")
+        await tui.commands.run("terminal.run", cmd=r["login"])
+    tui.commands.register("agents.login", title="Agents: Sign In to Claude Code", run=login)
 
     async def send(text=None, session=None, **a):
         text = text or await tui.ui.prompt("Message to the session", "")

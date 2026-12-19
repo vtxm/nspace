@@ -318,6 +318,36 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(marks)
             self.assertTrue(any((m["context"].get("focus") or {}).get("panel") == "Project" for m in marks), marks)
 
+    async def test_not_logged_in_offers_the_sign_in_in_the_terminal_panel(self):
+        calls = []
+
+        async def rpc(plugin, method, args=None):
+            calls.append((plugin, method, args))
+            if method == "sessions":
+                return {"sessions": [{"id": "s1", "title": "new", "active": False, "last_seen": 0}]}
+            if method == "chat":
+                return {"messages": [{"role": "user", "text": "hi", "ts": 0}, {"role": "assistant", "text": "Not logged in · Please run /login", "ts": 0}],
+                        "queued": [], "progress": {}, "delivery": "listen"}
+            if method == "claude_auth":
+                return {"exe": "C:/c/claude.exe", "status": {"loggedIn": False}, "login": "& 'C:/c/claude.exe' auth login"}
+            if method == "run":
+                return {"id": "t1"}
+            return {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("ctrl+e", "4")
+            await pilot.pause(0.5)
+            self.assertIn("Sign in", str(app.query_one("#cv-act").render()))
+            await app.run_action("plugin('command:agents.login')")
+            await pilot.pause(0.5)
+            self.assertIn(("terminal", "run", {"cmd": "& 'C:/c/claude.exe' auth login", "cwd": str(self.repo)}),
+                          [(p, m, {k: a[k] for k in ("cmd", "cwd")}) for p, m, a in calls if m == "run"])
+            self.assertFalse(app.query_one("#bottom").has_class("hidden"))
+            await pilot.press(*"CODE123", "enter")                  # a line typed while it runs: to its stdin
+            await pilot.pause(0.2)
+            self.assertIn(("terminal", "input", {"id": "t1", "text": "CODE123"}), calls)
+
     async def test_the_terminal_is_a_bottom_panel(self):
         calls = []
 

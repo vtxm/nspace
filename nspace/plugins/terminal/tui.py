@@ -1,12 +1,14 @@
 """The terminal in the terminal IDE, as in the window: a panel of the bottom area (a tab beside Usages) with the
 output and a command line under it. A command runs in a shell of its own in the panel's folder (the backend's
 `run`, PowerShell on Windows), its output streams in, `cd` carries over. No TTY, as in the window: builds, git, tests
-and scripts, not editors or pagers. Enter runs, Up/Down the history, Ctrl+C stops the command (with nothing running:
+and scripts, not editors or pagers; a line typed while a command runs goes to it (a code it asks for). Enter runs,
+Up/Down the history, Ctrl+C stops the command (with nothing running:
 copies), Ctrl+L or cls clears, Esc back to the editor. Ctrl+Q, T shows it (again: hides it). The IDE never leaves
 for a shell: that took the keyboard from it.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 
 from rich.text import Text
@@ -40,7 +42,7 @@ class TermView(Vertical):
         yield RichLog(id="tv-log", max_lines=5000, wrap=True, markup=False, highlight=False, auto_scroll=True)
         with Horizontal(id="tv-line"):
             yield Static("", id="tv-prompt")
-            yield Input(placeholder="a command (Enter)", id="tv-input")
+            yield Input(placeholder="a command (Enter); while one runs: a line for it", id="tv-input")
 
     def on_mount(self):
         self.tui.backend.on("out", self._out)
@@ -104,10 +106,18 @@ class TermView(Vertical):
     async def submitted(self, ev):
         cmd = ev.value.strip()
         ev.input.value = ""
-        if not cmd:
+        if cmd:
+            await self.run(cmd)
+
+    async def run(self, cmd: str):
+        if self.running:                       # the command asks for something (a code, an answer): its stdin
+            self._flush()
+            self.log_.write(Text(cmd, style="italic #6c9ef8"))
+            try:
+                await self.tui.backend.call("input", {"id": self.running, "text": cmd})
+            except Exception as e:  # noqa: BLE001
+                self.tui.ui.notify(str(e), severity="error")
             return
-        if self.running:
-            return self.tui.ui.notify("A command is running: Ctrl+C stops it")
         hist = [cmd] + [h for h in self.tui.storage.get("history", []) if h != cmd]
         self.tui.storage["history"] = hist[:200]
         self.tui.save()
@@ -157,4 +167,15 @@ class TermView(Vertical):
 def activate(tui):
     tui.panels.register("terminal", title="Terminal", area="bottom", create=lambda api, **a: TermView(api))
     tui.commands.register("terminal.show", title="Terminal", keys="Ctrl+Q, T", run=lambda **a: tui.panels.toggle("terminal"))
+
+    async def run(cmd=None, **a):
+        tui.panels.show("terminal")
+        for _ in range(50):                                # made on first use: after its mount
+            views = list(tui.app.query(TermView))
+            if views and views[0].is_mounted:
+                break
+            await asyncio.sleep(0.02)
+        if cmd and views:
+            await views[0].run(cmd)
+    tui.commands.register("terminal.run", title="Terminal: Run a Command", description="args {cmd}", run=run)
 

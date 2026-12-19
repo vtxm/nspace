@@ -62,7 +62,10 @@ export function activate(ide) {
 
   async function run(cmd) {
     const x = cur();
-    if (x.running) return ide.ui.toast('A command is running: Ctrl+C stops it');
+    if (x.running) {                      // the command asks for something (a code, an answer): a line to its stdin
+      write(x, `<div class="cmd"><i>${esc(cmd)}</i></div>`);
+      return ide.backend.call('input', { id: x.running, text: cmd }).catch((e) => write(x, `<div class="err">${esc(String(e.message || e))}</div>`));
+    }
     if (cmd === 'clear' || cmd === 'cls') { x.out.innerHTML = ''; return; }
     st.history = [cmd, ...st.history.filter((y) => y !== cmd)].slice(0, 200);
     ide.storage.set('history', st.history);
@@ -109,6 +112,8 @@ export function activate(ide) {
     },
   });
   ide.commands.register({ id: 'terminal.show', title: 'Terminal', run: () => ide.views.show('terminal') });
+  ide.commands.register({ id: 'terminal.run', title: 'Terminal: Run a Command', description: 'args {cmd}: shown and run in the Terminal panel',
+    run: async (args = {}) => { ide.views.show('terminal'); if (args.cmd) await run(args.cmd); } });
   ide.menus.add('View', 'terminal.show');
   ide.events.on('project', () => attach());
 }
