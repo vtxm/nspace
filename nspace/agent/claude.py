@@ -337,7 +337,12 @@ def chat_of(e: dict) -> list[dict]:
     if t == "attachment":                         # a message the user sent while the agent was working
         a = e.get("attachment") or {}
         if a.get("type") == "queued_command" and isinstance(a.get("prompt"), str) and a["prompt"].strip():
-            return [{"role": "user", "text": a["prompt"].strip(), "ts": _ts(e.get("timestamp"))}]
+            txt = a["prompt"].strip()
+            # a background task's notification queued while the agent worked (its `nspace listen` ended): not the
+            # user's words; a message from nspace in it is
+            if txt.startswith("<"):
+                return nspace_messages(txt, _ts(e.get("timestamp")))
+            return [{"role": "user", "text": txt, "ts": _ts(e.get("timestamp"))}]
         return []
     if e.get("isCompactSummary"):                 # the summary the agent wrote for itself: not the user's words
         return [{"role": "note", "text": "context compacted", "ts": _ts(e.get("timestamp"))}]
@@ -436,7 +441,8 @@ def _is_prompt(e: dict) -> bool:
     """A user's message that starts a turn (not a tool result, not a system or nspace wrapper)."""
     if e.get("type") == "attachment":
         a = e.get("attachment") or {}
-        return a.get("type") == "queued_command"
+        p = a.get("prompt") if isinstance(a.get("prompt"), str) else ""
+        return a.get("type") == "queued_command" and (not p.lstrip().startswith("<") or "[nspace message" in p)
     if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary"):
         return False
     c = (e.get("message") or {}).get("content")
@@ -453,6 +459,8 @@ def _is_prompt(e: dict) -> bool:
 def _wakes(e: dict) -> bool:
     """An entry that gives the agent something to do: a user-role entry that is not a tool's result (a task
     notification, a channel event), not Claude Code's own meta lines."""
+    if e.get("type") == "attachment":
+        return (e.get("attachment") or {}).get("type") == "queued_command"
     if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary"):
         return False
     c = (e.get("message") or {}).get("content")

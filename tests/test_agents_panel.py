@@ -161,6 +161,13 @@ class ChatEntriesTest(unittest.TestCase):
                          [("user", "видишь мое\nсообщение", 8, "nspace")])
         self.assertEqual(chat_of({"type": "user", "message": {"content": "<system-reminder>x</system-reminder>"}}), [])
 
+    # "а это что": the notification of the agent's `nspace listen`, queued while it worked, showed as the user's message
+    def test_a_queued_task_notification_is_not_the_users_message(self):
+        n = ("<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "
+             "\"Wait for next workspace message\" completed (exit code 0)</summary>\n</task-notification>")
+        self.assertEqual(chat_of({"type": "attachment", "attachment": {"type": "queued_command", "prompt": n}}), [])
+        self.assertEqual([x["text"] for x in chat_of({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "ещё"}})], ["ещё"])
+
     def test_what_the_agent_said_aloud_is_its_message(self):
         m = chat_of({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "mcp__nspace__speak", "input": {"text": "Вижу, у тебя открыт метод name."}},
