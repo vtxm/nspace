@@ -3196,3 +3196,12 @@ async function start() {
   updateBranch();
 }
 start().catch(fail);
+
+// the pane the keys go to now (the focus: the editor, a panel, a float window, the visualization's frame) has a thin
+// frame, so the user sees where typing lands
+const PANES = '#left, #editors, #ebottom, #right, #bottom, .float-win';
+document.addEventListener('focusin', (e) => {
+  const pane = e.target?.closest?.(PANES);
+  document.querySelectorAll('.pane-focus').forEach((x) => { if (x !== pane) x.classList.remove('pane-focus'); });
+  pane?.classList.add('pane-focus');
+});

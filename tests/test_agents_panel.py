@@ -59,6 +59,15 @@ class ChatTest(unittest.TestCase):
                     + line(type="assistant", message={"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}, timestamp=ts(31)))
         p = turn_progress(self.t)
         self.assertEqual((p["running"], p["done"], p["ended"]), ([], 3, True))
+        # "каких 27 минут? я только ему запрос отправил": the agent woke on its listener's notification (a message
+        # from the IDE): a new turn from then, not from the last prompt typed in Claude
+        with open(self.t, "a", encoding="utf-8") as f:
+            f.write(line(type="user", message={"content": "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>"
+                                                          "\n</task-notification>"}, timestamp="2026-01-01T00:27:00Z"))
+        p = turn_progress(self.t)
+        self.assertEqual((p["ended"], p["done"]), (False, 0))
+        self.assertEqual(p["started"], turn_progress(self.t)["started"])
+        self.assertGreater(p["started"], 1767225600 + 26 * 60)
 
     def test_goes_on_from_the_offset_and_leaves_a_line_being_written(self):
         self.t.write_text(line(type="user", message={"content": "one"}))
@@ -151,6 +160,13 @@ class ChatEntriesTest(unittest.TestCase):
         self.assertEqual([(x["role"], x["text"], x["inbox_id"], x["via"]) for x in m],
                          [("user", "видишь мое\nсообщение", 8, "nspace")])
         self.assertEqual(chat_of({"type": "user", "message": {"content": "<system-reminder>x</system-reminder>"}}), [])
+
+    # "а это что": the notification of the agent's `nspace listen`, queued while it worked, showed as the user's message
+    def test_a_queued_task_notification_is_not_the_users_message(self):
+        n = ("<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "
+             "\"Wait for next workspace message\" completed (exit code 0)</summary>\n</task-notification>")
+        self.assertEqual(chat_of({"type": "attachment", "attachment": {"type": "queued_command", "prompt": n}}), [])
+        self.assertEqual([x["text"] for x in chat_of({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "ещё"}})], ["ещё"])
 
     def test_what_the_agent_said_aloud_is_its_message(self):
         m = chat_of({"type": "assistant", "message": {"content": [

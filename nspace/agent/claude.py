@@ -337,7 +337,12 @@ def chat_of(e: dict) -> list[dict]:
     if t == "attachment":                         # a message the user sent while the agent was working
         a = e.get("attachment") or {}
         if a.get("type") == "queued_command" and isinstance(a.get("prompt"), str) and a["prompt"].strip():
-            return [{"role": "user", "text": a["prompt"].strip(), "ts": _ts(e.get("timestamp"))}]
+            txt = a["prompt"].strip()
+            # a background task's notification queued while the agent worked (its `nspace listen` ended): not the
+            # user's words; a message from nspace in it is
+            if txt.startswith("<"):
+                return nspace_messages(txt, _ts(e.get("timestamp")))
+            return [{"role": "user", "text": txt, "ts": _ts(e.get("timestamp"))}]
         return []
     if e.get("isCompactSummary"):                 # the summary the agent wrote for itself: not the user's words
         return [{"role": "note", "text": "context compacted", "ts": _ts(e.get("timestamp"))}]
@@ -436,7 +441,8 @@ def _is_prompt(e: dict) -> bool:
     """A user's message that starts a turn (not a tool result, not a system or nspace wrapper)."""
     if e.get("type") == "attachment":
         a = e.get("attachment") or {}
-        return a.get("type") == "queued_command"
+        p = a.get("prompt") if isinstance(a.get("prompt"), str) else ""
+        return a.get("type") == "queued_command" and (not p.lstrip().startswith("<") or "[nspace message" in p)
     if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary"):
         return False
     c = (e.get("message") or {}).get("content")
@@ -448,6 +454,21 @@ def _is_prompt(e: dict) -> bool:
     if any(x.get("type") == "tool_result" for x in parts):
         return False
     return any(x.get("type") == "image" or (x.get("type") == "text" and said(x.get("text") or "")) for x in parts)
+
+
+def _wakes(e: dict) -> bool:
+    """An entry that gives the agent something to do: a user-role entry that is not a tool's result (a task
+    notification, a channel event), not Claude Code's own meta lines."""
+    if e.get("type") == "attachment":
+        return (e.get("attachment") or {}).get("type") == "queued_command"
+    if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary"):
+        return False
+    c = (e.get("message") or {}).get("content")
+    if isinstance(c, str):
+        return bool(c.strip()) and not c.lstrip().startswith("<system-reminder>")
+    parts = [x for x in c or [] if isinstance(x, dict)]
+    return bool(parts) and not any(x.get("type") == "tool_result" for x in parts) \
+        and not all(x.get("type") == "text" and (x.get("text") or "").lstrip().startswith("<system-reminder>") for x in parts)
 
 
 def tool_label(name: str, inp) -> tuple[str, str]:
@@ -492,7 +513,9 @@ def turn_progress(path: str | Path, tail_bytes: int = 2 << 20) -> dict:
         except ValueError:
             continue
         ts = _ts(e.get("timestamp"))
-        if _is_prompt(e):
+        # a turn starts with the user's prompt, or, after the last turn ended, with whatever woke the agent (the
+        # notification of its `nspace listen` that a message from the IDE came, a background task's end)
+        if _is_prompt(e) or (ended and _wakes(e)):
             started, skills, calls, ended = ts, [], {}, False
         if started is None:
             continue

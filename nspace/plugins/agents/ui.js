@@ -118,7 +118,10 @@ export function activate(ide) {
     .ag-input { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--bg2); align-items: flex-end; }
     .ag-input textarea { flex: 1; resize: none; min-height: 4.6em; max-height: 16em; background: var(--edit); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; outline: none; }
     .ag-input textarea:focus { border-color: var(--acc); }
-    .ag-act { padding: 3px 8px 4px; background: var(--bg2); border-top: 1px solid var(--border); font-size: .9em; color: var(--fg2); position: relative; }
+    /* one height always (5 lines): the chat above it does not jump as rows come and go */
+    .ag-act { padding: 3px 8px 4px; background: var(--bg2); border-top: 1px solid var(--border); font-size: .9em; color: var(--fg2); position: relative;
+      height: calc(5 * 1.7em + 7px); box-sizing: border-box; overflow: hidden; flex: none; }
+    .ag-act .ic.idle { color: var(--mut); }
     /* the agent's turn: working for how long, the skills it used, what runs now; a thin running bar while it works */
     .ag-act .turn { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; line-height: 1.7; }
     .ag-act .turn b { color: var(--fg); font-weight: 600; }
@@ -126,7 +129,6 @@ export function activate(ide) {
     .ag-act .bar { position: absolute; left: 0; right: 0; top: -1px; height: 2px; overflow: hidden; }
     .ag-act .bar::after { content: ''; position: absolute; top: 0; bottom: 0; width: 30%; background: var(--acc); animation: ag-bar 1.4s ease-in-out infinite; }
     @keyframes ag-bar { from { left: -30%; } to { left: 100%; } }
-    .ag-act:empty { display: none; }
     .ag-mw { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
     .ag-down { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; height: 30px; padding: 0 14px 0 12px;
       border-radius: 15px; border: none; background: var(--acc); color: var(--bg); cursor: pointer; font: inherit; font-weight: 600;
@@ -318,31 +320,46 @@ export function activate(ide) {
   const clock = (sec) => { sec = Math.max(0, Math.round(sec)); return sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
   function drawActivity(c) {
     const el = st.chat?.querySelector('.ag-act'); if (!el) return;
+    st.actOf = c;
     const now = Date.now() / 1000;
-    const rows = (c?.activity || []).filter((x) => x.state === 'running' || now - (x.ended || now) < 20);
     const pr = c?.progress || {};
-    const inNspace = new Set(rows.filter((x) => x.state === 'running' && x.kind === 'tool').map((x) => x.name));
-    let head = '';
+    const lines = [];
+    // what the user waits for: is the agent at work, is it speaking, what the visualization does, the long jobs -
+    // not the tools it calls
     if (pr.working) {
-      const n = pr.done || 0;
-      head = '<div class="bar"></div><div class="turn"><span class="it running"><span class="ic">◌</span></span>'
-        + `<b>working ${clock(now - (pr.started || now))}</b><span class="dt">${n} action${n === 1 ? '' : 's'}${pr.failed ? `, ${pr.failed} failed` : ''}</span>`
-        + (pr.skills || []).map((k) => `<span class="skill" title="a skill the agent uses in this turn">⚡ ${esc(k)}</span>`).join('') + '</div>'
-        + (pr.running || []).filter((x) => !inNspace.has(x.name)).map((x) => `<div class="it running" title="${esc(`${x.name}\n${x.detail || ''}`)}">`
-          + `<span class="ic">◌</span><span class="nm">${esc(x.name)}</span><span class="dt">${esc(x.detail || '')}</span>`
-          + `<span class="dt">${esc(clock(now - (x.ts || now)))}</span></div>`).join('');
-    } else if ((pr.skills || []).length) {
-      head = `<div class="turn"><span class="dt">skills of the last turn:</span>${pr.skills.map((k) => `<span class="skill">⚡ ${esc(k)}</span>`).join('')}</div>`;
+      lines.push('<div class="bar"></div><div class="it running"><span class="ic">◌</span>'
+        + `<b>The agent is working</b><span class="dt">${clock(now - (pr.started || now))}</span></div>`);
+    } else {
+      lines.push('<div class="it"><span class="ic idle">○</span><span class="dt">The agent waits for you</span></div>');
     }
-    el.innerHTML = head + rows.map((x, i) => {
+    const sp = st.speak;
+    if (sp) {
+      const left = Math.max(0, sp.until - Date.now()) / 1000;
+      lines.push(`<div class="it running"><span class="ic">🔊</span><span class="nm">The agent speaks</span>`
+        + `<span class="dt">${sp.until ? `${clock(left)} left` : ''}</span></div>`);
+    }
+    const v = st.viz;
+    if (v) {
+      const step = v.step ? `step ${v.step} / ${v.steps || '?'}` : 'the intro';
+      const left = Math.max(0, (v.total || 0) - (v.t || 0) - (v.playing ? (Date.now() - v.at) / 1000 : 0));
+      const name = esc(v.title || v.scenario || 'visualization');
+      lines.push(v.ended ? `<div class="it done"><span class="ic">✓</span><span class="nm">${name}</span><span class="dt">played to the end</span></div>`
+        : `<div class="it ${v.playing ? 'running' : ''}"><span class="ic">${v.playing ? '▶' : '❚❚'}</span><span class="nm">${name}</span>`
+          + `<span class="dt">${v.playing ? '' : 'paused · '}${step}${v.total ? ` · ${clock(left)} left of ${clock(v.total)}` : ''}</span></div>`);
+    }
+    // nspace's long work for the session (an analysis, a visualization and its voice-over): running, or just done
+    // (no Play here: the chat has the visualization's card)
+    const jobs = (c?.activity || []).filter((x) => x.kind === 'job' && x.job_kind !== 'speech.say' && x.job_kind !== 'speech.transcribe'
+      && (x.state === 'running' || now - (x.ended || now) < 20));
+    jobs.sort((a, b) => (b.state === 'running') - (a.state === 'running') || (b.ts || 0) - (a.ts || 0));
+    for (const x of jobs) {
       const ic = x.state === 'running' ? '◌' : x.state === 'failed' ? '✕' : '✓';
-      const took = x.state === 'running' ? clock(now - x.ts) : x.ms != null ? `${x.ms < 1000 ? `${x.ms} ms` : `${(x.ms / 1000).toFixed(1)} s`}` : '';
       const what = x.title || x.name;
-      const detail = x.state === 'failed' ? x.error || 'failed' : x.stage || x.args || '';
-      return `<div class="it ${x.state}" title="${esc([what, x.args, x.stage, x.error].filter(Boolean).join('\n'))}"><span class="ic">${ic}</span>`
-        + `<span class="nm">${esc(what)}</span><span class="dt">${esc(detail)}</span><span class="dt">${esc(took)}</span>`
-        + '</div>';
-    }).join('');
+      const detail = x.state === 'failed' ? x.error || 'failed' : x.state === 'running' ? `${x.stage || 'running'} · ${clock(now - x.ts)}` : '';
+      lines.push(`<div class="it ${x.state}" title="${esc([what, x.stage, x.error].filter(Boolean).join('\n'))}"><span class="ic">${ic}</span>`
+        + `<span class="nm">${esc(what)}</span><span class="dt">${esc(detail)}</span></div>`);
+    }
+    el.innerHTML = lines.join('');
   }
   // the head of a session nspace runs: its permission mode (from its next turn) and, while a turn runs, Stop
   function drawHead(s) {
@@ -405,7 +422,9 @@ export function activate(ide) {
     }
     const c = p.chats.get(keyOf(s));
     if (!c) { box.innerHTML = '<div class="ag-empty">…</div>'; pull(); return; }
-    const stick = reset || box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+    // while the agent works the chat follows its newest message, unless the user scrolled up to read (15 s)
+    const working = !!c.progress?.working && Date.now() - (st.readUp || 0) > 15000;
+    const stick = reset || working || box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
     // the agent's tool calls between two messages: one folded line ("▸ 12 actions"), as a chat reads
     const parts = [];
     const results = new Map(c.msgs.filter((x) => x.role === 'result').map((x) => [x.call, x]));
@@ -445,7 +464,10 @@ export function activate(ide) {
       + (c.queued.length ? `<div class="ag-note">${esc(DELIVERY[c.delivery] || DELIVERY.none)}</div>` : '')
       + (c.missing ? '<div class="ag-empty">The transcript is not on this machine</div>' : '')
       + (c.error ? `<div class="ag-empty">${esc(c.error)}</div>` : '');
-    if (stick) box.scrollTop = box.scrollHeight;
+    if (stick) {
+      box.scrollTop = box.scrollHeight;
+      requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; st.downShown?.(); });   // after pictures, code took their height
+    }
     st.downShown?.();
     // the copy button of a message: its text as written (markdown, not the shown HTML)
     box.onclick = (e) => {
@@ -579,6 +601,12 @@ export function activate(ide) {
         + '</button></div></div>';
       st.chat = el;
       const input = el.querySelector('textarea');
+      // a click in the chat (not on a button, a link, a selection of text): the caret goes to the message box
+      el.addEventListener('pointerup', (e) => {
+        if (input.disabled || e.button !== 0) return;
+        if (e.target.closest('button, a, input, textarea, select, summary, label, [contenteditable]')) return;
+        setTimeout(() => { if (!String(window.getSelection?.() || '').trim()) input.focus({ preventScroll: true }); }, 0);
+      });
       const btn = el.querySelector('.ag-send');
       const fit = () => {
         input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 260)}px`;
@@ -632,12 +660,20 @@ export function activate(ide) {
       const box = el.querySelector('.ag-msgs'), down = el.querySelector('.ag-down');
       const downShown = () => { down.hidden = box.scrollTop + box.clientHeight >= box.scrollHeight - 40; };
       box.addEventListener('scroll', downShown);
+      // the user scrolls up by hand: the chat stops following the agent for a while
+      const up = () => { requestAnimationFrame(() => { if (box.scrollTop + box.clientHeight < box.scrollHeight - 40) st.readUp = Date.now(); }); };
+      box.addEventListener('wheel', up, { passive: true });
+      box.addEventListener('keydown', up);
+      box.addEventListener('pointerdown', up);
+      down.addEventListener('click', () => { st.readUp = 0; });
       st.downShown = downShown;
       down.onclick = () => { box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }); };
       clearInterval(st.timer);
       st.timer = setInterval(() => { if (st.chat?.offsetParent) pull(); }, 1500);
+      clearInterval(st.actTimer);                      // the clocks of the progress line, every second
+      st.actTimer = setInterval(() => { if (st.chat?.offsetParent && st.actOf) drawActivity(st.actOf); }, 1000);
       return { focus: () => input.focus(), shown: () => { drawChat(true); pull(); },
-               dispose: () => { clearInterval(st.timer); st.chat = null; } };
+               dispose: () => { clearInterval(st.timer); clearInterval(st.actTimer); st.chat = null; } };
     },
   });
   ide.onDispose(() => clearInterval(st.timer));
@@ -659,7 +695,14 @@ export function activate(ide) {
   ide.menus.add('View', 'agents.show');
   ide.backend.on('changed', (d) => { if (d.root === root()) loadList(); });
   ide.events.on('project', () => { loadList(); drawChat(true); });
-  ide.events.on('speech', (sp) => { const b = st.chat?.querySelector('[data-a=hush]'); if (b) b.hidden = sp?.state !== 'speaking'; });
+  ide.events.on('speech', (sp) => {
+    const b = st.chat?.querySelector('[data-a=hush]'); if (b) b.hidden = sp?.state !== 'speaking';
+    // the progress line: the agent speaks, and how long is left
+    st.speak = sp?.state === 'speaking' ? { until: sp.seconds ? Date.now() + sp.seconds * 1000 : 0 } : null;
+    drawActivity(st.actOf);
+  });
+  // the progress line: what the visualization does (playing, the step, the time left)
+  ide.events.on('visualizer.state', (v) => { st.viz = v || null; drawActivity(st.actOf); });
   ide.events.on('voice', (v) => {
     const was = st.voice; st.voice = v;
     if (was?.state !== v?.state) drawChat(false);

@@ -1265,7 +1265,8 @@ class IdeCore:
             self.voice = {"state": "idle", "heard": d.get("text", ""), **({"skipped": d["skipped"]} if d.get("skipped") else {})}
             self.emit("voice", self.voice_status())
         elif t in ("speech.speaking", "speech.done"):
-            self.emit("speech", {"state": "speaking" if t == "speech.speaking" else "done", "text": d.get("text", "")})
+            self.emit("speech", {"state": "speaking" if t == "speech.speaking" else "done", "text": d.get("text", ""),
+                                 **({"seconds": d["seconds"]} if d.get("seconds") else {})})
         elif t == "speech.cancelled" and self.voice.get("state") == "recording":
             self.voice = {"state": "idle"}
             self.emit("voice", self.voice_status())

@@ -345,6 +345,9 @@ body.alt-down #menubar .menu-title u { text-decoration: underline; }
 .dialog.about .btns { width: 100%; }
 
 /* ------------------------------------------------------------------ dock: views of plugins and built-in panels */
+/* the pane the keys go to (the one with the focus): a thin frame */
+#left, #right, #bottom, #ebottom { position: relative; }
+.pane-focus::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--acc); opacity: .55; pointer-events: none; z-index: 30; }
 #left-views { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .dock-head { padding-left: 2px; gap: 2px; }
 .dock-tabs { display: flex; gap: 1px; overflow: hidden; min-width: 0; height: 100%; }
@@ -490,7 +493,7 @@ body.dragging iframe { pointer-events: none; }
 
 /* right of the line numbers: the strip of the change bars is where the gutter menu is (blame, bookmarks) - a shade
    of its own, a little stronger under the mouse */
-#app .cm-gutter.cm-vcs-gutter { background: color-mix(in srgb, var(--fg) 4%, transparent); cursor: context-menu; min-width: 7px; }
+#app .cm-gutter.cm-vcs-gutter { background: color-mix(in srgb, var(--fg) 6%, transparent); cursor: context-menu; min-width: 14px; }
 #app .cm-gutter.cm-vcs-gutter:hover { background: color-mix(in srgb, var(--fg) 9%, transparent); }
 /* blame annotations: newer is brighter */
 #app .cm-blame-gutter .cm-gutterElement { padding: 0 8px 0 4px; }
