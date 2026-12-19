@@ -240,7 +240,30 @@ class Picker(ModalScreen):
     def accept(self):
         ol = self.query_one(OptionList)
         if self.rows and ol.highlighted is not None:
-            self.dismiss(self.rows[ol.highlighted])
+            r = self.rows[ol.highlighted]
+            if isinstance(r, dict) and r.get("stay"):        # "… N more": acts in place, the picker stays (the window's)
+                if callable(r.get("act")):
+                    r["act"]()
+                self.initial = ol.highlighted
+                self.query_one(Input).focus()
+                return self.reload()
+            self.dismiss(r)
+
+
+SHOWN_BRANCHES = 50
+
+
+def shown_branches(rows: list, state: dict) -> list:
+    """Thousands of branches: the newest SHOWN_BRANCHES of them, then "… N more" (Enter shows them all, the picker
+    stays); the filter looks through all of them - the usual way to a branch is its name (the window's shownBranches)."""
+    if state.get("all") or len(rows) <= SHOWN_BRANCHES:
+        return rows
+    return rows[:SHOWN_BRANCHES] + [{"kind": "more", "stay": True, "more": len(rows) - SHOWN_BRANCHES,
+                                     "act": lambda: state.__setitem__("all", True)}]
+
+
+def more_row(r: dict) -> Text:
+    return Text.assemble((f"… {r['more']} more branches", "italic"), ("   Enter: show them all · or type a name", "dim"))
 
 
 class Switcher(Picker):

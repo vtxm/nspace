@@ -462,12 +462,21 @@ async function checkoutBranch(name, opts = {}) {
   checkDisk().catch(() => {});
   if (S.leftMode === 'commit') renderCommit();
 }
+// thousands of branches: the newest SHOWN_BRANCHES of them, then "… N more" (a click shows them all); the filter
+// always looks through all of them - the usual way to a branch is its name
+const SHOWN_BRANCHES = 50;
+function shownBranches(rows, all) {
+  if (all || rows.length <= SHOWN_BRANCHES) return rows;
+  return [...rows.slice(0, SHOWN_BRANCHES), { kind: 'more', stay: true, more: rows.length - SHOWN_BRANCHES }];
+}
+const moreRow = (r) => `<span class="nm mut">… ${r.more} more branches</span><span class="ex">Enter or a click: show them all · or type a name</span>`;
 async function branchSwitcher() {
   if (!S.project) return toast('No project');
   let data;
   try { data = await call('git_branches', { pid: S.project }); } catch (e) { return toast(String(e.message || e)); }
   const ago = (t) => { const d = Date.now() / 1000 - t; return d < 3600 ? `${Math.max(1, Math.floor(d / 60))}m` : d < 86400 ? `${Math.floor(d / 3600)}h` : `${Math.floor(d / 86400)}d`; };
   const others = data.worktrees.filter((w) => !w.here);
+  let all = false;
   picker({
     title: `Branches · ${data.current || ''}`, placeholder: 'filter, or a name for a new branch', allowEmpty: true, delay: 0,
     footer: 'Enter: check out (a branch of another worktree opens it) · Esc close',
@@ -475,14 +484,14 @@ async function branchSwitcher() {
       const has = (n) => !q || !!camelMatch(q, n) || n.toLowerCase().includes(q.toLowerCase());
       const rows = [];
       const exact = [...data.local, ...data.remote].some((b) => b.name === q);
-      rows.push({ kind: 'new', name: q && !exact ? q : '' });
       const locals = [...data.local].sort((a, b) => (b.name === data.current) - (a.name === data.current));   // the current first
       for (const b of locals) if (has(b.name)) rows.push({ kind: 'local', ...b, current: b.name === data.current });
       for (const w of others) if (!w.branch && has(w.path)) rows.push({ kind: 'wt', name: base(w.path), worktree: w.path });
       for (const b of data.remote) if (has(b.name)) rows.push({ kind: 'remote', ...b });
-      return rows;
+      return [{ kind: 'new', name: q && !exact ? q : '' }, ...shownBranches(rows, all)];
     },
     render: (r, q) => {
+      if (r.kind === 'more') return moreRow(r);
       if (r.kind === 'new') return `<span class="nm">+ ${r.name ? `New branch <b>${esc(r.name)}</b>` : 'New branch'}</span><span class="ex">from ${esc(data.current || 'HEAD')}</span>`;
       const mark = r.current ? '✓ ' : r.kind === 'remote' ? '☁ ' : '';
       const wt = r.worktree ? `<span class="br-wt" title="${esc(r.worktree)}">⧉ worktree ${esc(base(r.worktree))}</span>` : '';
@@ -490,6 +499,7 @@ async function branchSwitcher() {
       return `<span class="nm br-${r.kind}${r.current ? ' br-cur' : ''}">${mark}${hl(r.name, q)}</span>${wt}<span class="ex">${esc(where)}${r.time ? ` · ${ago(r.time)}` : ''}${r.subject ? ` · ${esc(r.subject)}` : ''}</span>`;
     },
     accept: async (r) => {
+      if (r.kind === 'more') { all = true; return; }
       try {
         if (r.kind === 'new') {
           const name = r.name || await prompt_('New branch', '', `from ${data.current || 'HEAD'}`);
@@ -1499,6 +1509,13 @@ function picker(opts) {
     } catch (e) { info.textContent = e.message; }
     if (my === gen) { stale = false; const q = queued.splice(0); for (const k of q) input.onkeydown({ key: k, preventDefault() {}, stopPropagation() {} }); }
   }, opts.delay ?? 90);
+  // a row with stay (… N more: show all) acts in place - the list loads again, the picker stays; any other closes it
+  const take = (r, e) => {
+    if (!r) return;
+    if (r.stay) { opts.accept(r, e); stale = true; load(); input.focus(); return; }
+    closePopup();
+    opts.accept(r, e);
+  };
   // keys typed before the list caught up with the filter act on the new list, not on the old one
   let stale = false;
   const queued = [];
@@ -1509,7 +1526,7 @@ function picker(opts) {
     else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); draw(); }
     else if (e.key === 'PageDown') { sel = Math.min(rows.length - 1, sel + 15); draw(); }
     else if (e.key === 'PageUp') { sel = Math.max(0, sel - 15); draw(); }
-    else if (e.key === 'Enter') { if (rows[sel]) { const r = rows[sel]; closePopup(); opts.accept(r, e); } }
+    else if (e.key === 'Enter') { if (rows[sel]) take(rows[sel], e); }
     else if (e.key === 'Escape') closePopup();
     else return;
     e.preventDefault();
@@ -1521,7 +1538,7 @@ function picker(opts) {
     const r = e.target.closest('.row');
     if (!r) return;
     sel = +r.dataset.i;
-    if (e.detail >= 2) { const row = rows[sel]; closePopup(); opts.accept(row, e); return; }
+    if (rows[sel]?.stay || e.detail >= 2) { take(rows[sel], e); return; }
     draw();
   };
   // a second input next to the query (Find in Files' file mask): typing in it reloads, the list keys work from it too
@@ -2158,12 +2175,15 @@ async function gitHistory(path, opts = {}) {
     pinned = { head: c.hash, base, label: sinceFork ? `${c.short}: changes since ${other} (from ${base.slice(0, 8)}, as a pull request)` : `${other} ↔ ${c.short}` };
     loadFiles();
   };
-  const pickBranch = (title, then) => call('git_branches', { pid }).then((data) => picker({
-    title, placeholder: 'branch', allowEmpty: true, delay: 0,
-    source: (q) => camelFilter(q, [...data.local, ...data.remote], (b) => b.name, false),
-    render: (b, q) => `<span class="nm">${hl(b.name, q)}</span><span class="ex">${b.subject ? esc(b.subject) : ''}</span>`,
-    accept: (b) => then(b.name),
-  }));
+  const pickBranch = (title, then) => call('git_branches', { pid }).then((data) => {
+    let all = false;
+    picker({
+      title, placeholder: 'branch', allowEmpty: true, delay: 0,
+      source: (q) => shownBranches(camelFilter(q, [...data.local, ...data.remote], (b) => b.name, false), all),
+      render: (b, q) => (b.kind === 'more' ? moreRow(b) : `<span class="nm">${hl(b.name, q)}</span><span class="ex">${b.subject ? esc(b.subject) : ''}</span>`),
+      accept: (b) => { if (b.kind === 'more') all = true; else then(b.name); },
+    });
+  });
   list.oncontextmenu = async (e) => {
     const r = e.target.closest('.crow');
     if (!r) return;

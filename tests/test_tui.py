@@ -68,6 +68,31 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(ids), len(set(ids)))
             self.assertTrue(app.active.endswith("D.java"))
 
+    async def test_thousands_of_branches_show_the_newest_fifty_then_more(self):
+        """"их там тысячи. Зачем юзеру они все?": the newest 50, then "… N more" (Enter: all, the picker stays); the
+        filter looks through all of them."""
+        refs = "".join(f"create refs/heads/b{i:03d} HEAD\n" for i in range(60))
+        subprocess.run(["git", "update-ref", "--stdin"], cwd=self.repo, input=refs.encode(), check=True)
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.3)
+            await app.action_branches()
+            await pilot.pause(0.5)
+            pk = app.screen
+            self.assertEqual(type(pk).__name__, "Picker")
+            self.assertEqual(len(pk.rows), 1 + 50 + 1)                       # new, 50, … more
+            self.assertEqual((pk.rows[-1]["kind"], pk.rows[-1]["more"]), ("more", 11))   # 61 branches: main and 60
+            from textual.widgets import OptionList
+            pk.query_one(OptionList).highlighted = len(pk.rows) - 1
+            await pilot.press("enter")
+            await pilot.pause(0.5)
+            self.assertIs(app.screen, pk)                                    # still open
+            self.assertEqual(len(pk.rows), 1 + 61)
+            self.assertFalse(any(r.get("kind") == "more" for r in pk.rows))
+            await pilot.press(*"b059")
+            await pilot.pause(0.5)
+            self.assertEqual([r["name"] for r in pk.rows[1:]], ["b059"])
+
     async def test_find_replace_comment_bookmarks(self):
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:

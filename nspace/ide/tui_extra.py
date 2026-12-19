@@ -683,10 +683,17 @@ class Extra:
         rows += [{"kind": "remote", **x} for x in b["remote"]]
         cur = b.get("current")
 
+        shown = {"all": False}
+
         async def src(q):
-            return [r for r in rows if not q or q.lower() in (r.get("name") or r.get("title") or "").lower()]
+            from nspace.ide.tui import shown_branches
+            hit = [r for r in rows[1:] if not q or q.lower() in (r.get("name") or "").lower()]
+            return rows[:1] + shown_branches(hit, shown)
 
         def render(r, q):
+            from nspace.ide.tui import more_row
+            if r["kind"] == "more":
+                return more_row(r)
             if r["kind"] == "new":
                 return Text(r["title"], style="bold")
             tag = {"local": "", "remote": "remote  ", "worktree": "worktree  "}[r["kind"]]

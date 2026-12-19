@@ -304,12 +304,18 @@ class HistoryView(Vertical):
             if d[0] == "cmp":
                 return await self.compare(c, d[1], d[2])
 
+            from nspace.ide.tui import more_row, shown_branches
+            shown = {"all": False}
+
             async def branches(q):
-                data = await core.git_branches(pid)
-                bs = (data.get("local") or []) + (data.get("remote") or [])
-                return [b for b in bs if not q or q.lower() in b["name"].lower()]
+                if "bs" not in shown:                    # once per picker, not once per key typed
+                    data = await core.git_branches(pid)
+                    shown["bs"] = (data.get("local") or []) + (data.get("remote") or [])
+                bs = shown["bs"]
+                return shown_branches([b for b in bs if not q or q.lower() in b["name"].lower()], shown)
             self.app_._pick(f"{'Changes of' if d[1] else 'Compare'} {c['short']} {'since' if d[1] else 'with'}", branches,
-                            lambda b, q: Text.assemble((b["name"], "bold"), (f"  {b.get('subject') or ''}", "italic")),
+                            lambda b, q: more_row(b) if b.get("kind") == "more"
+                            else Text.assemble((b["name"], "bold"), (f"  {b.get('subject') or ''}", "italic")),
                             lambda b: self.call_later(self.compare, c, b["name"], d[1]), allow_empty=True)
         self.app_._pick(f"{c['short']} {c['subject']}", items, lambda x, q: Text(x["t"]),
                         lambda x: self.call_later(take, x), allow_empty=True)
