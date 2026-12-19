@@ -181,6 +181,24 @@ class CoreTest(unittest.IsolatedAsyncioTestCase):
         c.set_view_state({"file": c.active_tab, "line": 1, "col": 2})
         self.assertEqual((await c.view_command("editor.state", {}))["col"], 2)
 
+    # "опять переключаешь на nspace и вижу в свитчере вкладки Ignite": a closed project's files are still its own,
+    # not loose files every project offers
+    async def test_a_closed_projects_files_stay_out_of_another_projects_recent(self):
+        other = self.tmp / "other2"
+        other.mkdir()
+        (other / "Other.txt").write_text("o\n")
+        loose = self.tmp / "loose.txt"
+        loose.write_text("l\n")
+        await self.core.open_paths([str(self.repo), str(other)])
+        await self.core.open_tab(str(other / "Other.txt"))
+        await self.core.open_tab(str(loose))
+        oid = self.core.project_for(str(other)).id
+        rid = self.core.project_for(str(self.repo)).id
+        self.core.close_project(oid)
+        names = [r["name"] for r in self.core.recent(rid)]
+        self.assertNotIn("Other.txt", names)
+        self.assertIn("loose.txt", names)                    # a file of no project is offered everywhere
+
     async def test_recent_projects_and_browse(self):
         c = self.core
         await c.open_paths([str(self.repo)])

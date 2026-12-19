@@ -646,10 +646,16 @@ class IdeCore:
         """Recent files, newest first. `pid`: those of that project only, and loose files (of no open project) - each
         project has its own list; another project's files are not offered (opening one switched the project)."""
         out = []
+        cur = self.projects.get(pid or "")
+        # the roots of every project known here: the open ones and the recent ones (a closed project, or one open in
+        # another window, still owns its files: they are not "loose" here)
+        roots = [p.root for p in self.projects.values()] + [norm(r) for r in self.state.get("recent_projects", [])]
         for path in self.state["recent"]:
             p = self.project_for(path)
-            if pid and p and p.id != pid:
-                continue
+            if pid:
+                own = max((r for r in roots if inside(norm(path), r)), key=len, default=None)
+                if own and not (cur and same(own, cur.root)):
+                    continue
             if len(out) >= limit:
                 break
             out.append({"path": path, "name": os.path.basename(path), "rel": p.rel(path) if p else path,

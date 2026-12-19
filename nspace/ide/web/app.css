@@ -132,7 +132,7 @@ body.dragging iframe { pointer-events: none; }
 .row .ic.dir svg { display: block; }
 /* file type badges (IDEA-like colors) */
 .ic.ft { height: 14px; min-width: 14px; border-radius: 3px; font: 700 calc(var(--ui-size) - 4px)/14px var(--ui-font); letter-spacing: -.3px; color: #fff; background: #6e7581; }
-.ic.ft-java { background: #c77d2e; } .ic.ft-kt { background: #8a63d2; } .ic.ft-py { background: #3b7bbf; }
+.ic.ft-java { background: #2a9fc9; } .ic.ft-kt { background: #8a63d2; } .ic.ft-py { background: #3b7bbf; }
 .ic.ft-js { background: #b8a434; color: #1e1f22; } .ic.ft-ts { background: #3f7fd0; } .ic.ft-md { background: #4f8fb8; }
 .ic.ft-json { background: #b07a2a; } .ic.ft-xml { background: #c25a4a; } .ic.ft-gradle { background: #3f9e6e; }
 .ic.ft-conf { background: #7a8a5a; } .ic.ft-sh { background: #4c5a6a; } .ic.ft-css { background: #3c7ac2; }
