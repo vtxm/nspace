@@ -705,7 +705,7 @@ class IdeTui(CommitMixin, Extra, App):
         else:
             out.append(" 🎤 ", style=click("voice"))
             out.append("  ")
-        out.append(f"{'●' if svc == 'connected' else '○'} nspace   ")
+        out.append("editor only   " if not self.connect else f"{'●' if svc == 'connected' else '○'} nspace   ")
         out.append(t.language if t else "", style=click("languages"))
         out.append(f"   {pos}", style=click("goto_line") if pos else "")
         self.query_one("#status", Static).update(out)
@@ -1461,9 +1461,9 @@ def render_diff(left: str, right: str, lt: str, rt: str) -> tuple[Text, list[int
     return out, hunks
 
 
-def run(paths: list[str]) -> int:
+def run(paths: list[str], service: bool = True) -> int:
     core = IdeCore()
-    app = IdeTui(core, paths)
+    app = IdeTui(core, paths, connect=service)
     try:
         app.run()
     finally:

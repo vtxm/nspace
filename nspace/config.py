@@ -59,6 +59,11 @@ DEFAULTS: dict[str, Any] = {
         "lsp_timeout": 20,
         "gc_grace_hours": 6,
     },
+    "ide": {
+        # false: an editor only (a VPS) - the IDE neither starts nor connects to the nspace service: no agents,
+        # tickets, voice; the editor, git, search, the terminal panel work as they are
+        "service": True,
+    },
     "speech": {
         "enabled": "auto",          # auto: on when its packages are installed (the IDE offers to install them)
         "stt": "faster-whisper",

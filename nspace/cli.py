@@ -454,11 +454,24 @@ def cmd_ide(a) -> int:
         if os.name == "nt":
             print('Pin it: Start → "nspace IDE" → right click → Pin to taskbar (Windows does not let programs pin themselves).')
         return 0
+    service = ide_uses_service(a)
     if a.tui:
         from nspace.ide.tui import run
-        return run(a.paths)
+        return run(a.paths, service=service)
     from nspace.ide.launch import main as ide_main
-    return ide_main(a.paths, serve_only=a.serve, port=a.port, timing=a.timing, window=a.window, service=not a.no_service)
+    return ide_main(a.paths, serve_only=a.serve, port=a.port, timing=a.timing, window=a.window, service=service)
+
+
+def ide_uses_service(a) -> bool:
+    """--no-service, or [ide] service = false in the config: an editor only, no nspace service started or joined."""
+    if getattr(a, "no_service", False) or os.environ.get("NSPACE_IDE_NO_SERVICE"):
+        return False
+    try:
+        from nspace.config import Config
+        v = Config.load(getattr(a, "config", None)).get("ide.service", True)
+    except Exception:  # noqa: BLE001 - a broken config: the IDE still opens, as before
+        return True
+    return v not in (False, "false", "no", "off", 0)
 
 
 def cmd_stop(a) -> int:

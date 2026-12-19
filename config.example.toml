@@ -32,6 +32,9 @@ disabled = []
 [plugins.visualizer]
 viewer = "E:/projects/exec-visualizer/viewer"
 
+[ide]
+service = true           # false: an editor only (a VPS) - the IDE does not start the nspace service nor connect to it
+
 [speech]
 enabled = false          # true on the machine with the microphone (after scripts/setup_speech.py)
 stt = "faster-whisper"   # or "vosk", or "package.module:Class"
