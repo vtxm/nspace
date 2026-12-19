@@ -165,14 +165,129 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.plugin_rpc = rpc
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
-            app.action_chat()
-            await pilot.pause(0.3)
+            await pilot.press("ctrl+e", "4")                       # the agents plugin's tui.py: its Chat screen
+            await pilot.pause(0.4)
             log = str(app.screen.query_one("#ag-log").render())
             self.assertIn("because", log)
             await pilot.press(*"go on", "enter")
             await pilot.pause(0.2)
             self.assertIn(("agents", "send", {"id": "s1", "text": "go on"}), calls)
             await pilot.press("escape")
+            await pilot.pause(0.1)
+            self.assertIsNone(getattr(app.screen, "plugin_screen", None))
+
+    async def test_the_tickets_board_by_keys_and_mouse(self):
+        calls = []
+        card = lambda k, col, title, **kw: {"key": k, "title": title, "status": col, "column": col,   # noqa: E731
+                                           "fields": [{"id": "p", "title": "Priority", "value": "High", "color": "orange"}], **kw}
+        board = {"columns": [{"id": "todo", "title": "To do"}, {"id": "doing", "title": "Doing"}],
+                 "lanes": [{"id": "me", "name": "Me", "me": True, "tickets": [card("A-1", "todo", "first"), card("A-2", "doing", "second", queued=True)]},
+                           {"id": "ann", "name": "Ann", "me": False, "tickets": [card("A-3", "doing", "third")]}],
+                 "people": [{"id": "me", "name": "Me", "me": True, "count": 2}, {"id": "ann", "name": "Ann", "count": 1}],
+                 "filters": [{"id": "rev", "title": "Reviews"}], "substatuses": [], "view": "board", "configured": True,
+                 "queue": [{"id": 1, "ticket_key": "A-2", "reason": "CI failed", "title": "second"}], "candidates": []}
+
+        async def rpc(plugin, method, args=None):
+            calls.append((plugin, method, args))
+            if method == "board":
+                return board
+            if method == "ticket":
+                return {**card(args["key"], "todo", "the ticket"), "assignee_name": "Me", "prs": [], "sessions": [], "queue": [],
+                        "actions": [], "substatuses": [], "history": [], "description": "the **text**"}
+            return {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("ctrl+e", "5")
+            await pilot.pause(0.5)
+            scr = app.screen
+            self.assertEqual(scr.plugin_screen, "tickets")
+            self.assertEqual(app.focused.t["key"], "A-1")
+            await pilot.press("right")
+            self.assertEqual(app.focused.t["key"], "A-2")
+            await pilot.press("down")                                         # the next lane, the same column
+            self.assertEqual(app.focused.t["key"], "A-3")
+            await pilot.press("enter")
+            await pilot.pause(0.3)
+            self.assertEqual(type(app.screen).__name__, "TicketWindow")
+            self.assertIn("the ticket", str(app.screen.query_one("#head").render()))
+            await pilot.click("#b-close")                                     # the mouse: a button
+            await pilot.pause(0.2)
+            self.assertIs(app.screen, scr)
+            cards = [c for c in scr.query("Card") if c.t.get("key") == "A-1" and c.pos]
+            await pilot.click(cards[0])                                       # the mouse: a card opens its ticket
+            await pilot.pause(0.3)
+            self.assertEqual(app.screen.key, "A-1")
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            await pilot.click(scr.query_one("#people").children[2])           # a person filters the board
+            await pilot.pause(0.3)
+            self.assertEqual(calls[-1], ("tickets", "board", {"person": "ann"}))
+
+    async def test_the_mouse_on_tabs_projects_and_panels(self):
+        (self.repo / "B.txt").write_text("b\n")
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.open(app, pilot)
+            await self.core.open_tab(str(self.repo / "B.txt"))
+            await pilot.pause(0.2)
+            self.assertTrue(app.active.endswith("B.txt"))
+            await pilot.click("#tabs", offset=(2, 0))                          # the first tab's name
+            await pilot.pause(0.1)
+            self.assertTrue(app.active.endswith("A.java"))
+            x = len(" A.java")                                                 # its ×
+            await pilot.click("#tabs", offset=(x + 1, 0))
+            await pilot.pause(0.2)
+            self.assertNotIn(str(self.repo / "src/A.java"), app.tabs)
+            await app.ide_command("ide.command", {"id": "exec.graph.show", "args": {"graph": {
+                "root": "a", "nodes": [{"id": "a", "label": "A.run", "path": "B.txt", "line": 1}], "edges": []}}})
+            await pilot.pause(0.1)
+            await pilot.click("#bottom-close")
+            await pilot.pause(0.1)
+            self.assertTrue(app.query_one("#bottom").has_class("hidden"))
+
+    async def test_a_plugins_tui_py(self):
+        d = self.tmp / "plug"
+        d.mkdir()
+        (d / "tui.py").write_text(
+            "from textual.screen import Screen\n"
+            "from textual.widgets import Static\n"
+            "class S(Screen):\n"
+            "    def compose(self):\n"
+            "        yield Static('mine', id='mine')\n"
+            "def activate(tui):\n"
+            "    tui.screens.register('mine', title='Mine', key='6', create=lambda api, **a: S())\n"
+            "    tui.commands.register('mine.hello', title='Mine: Hello', run=lambda who='you', **a: {'hello': who})\n")
+        (d / "bad.py").write_text("def activate(tui):\n    raise ValueError('broken')\n")
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            app.plugins.load("mine", str(d / "tui.py"), "1")
+            app.plugins.load("bad", str(d / "bad.py"), "1")                  # its error is its own
+            self.assertIn("broken", app.plugins.loaded["bad"].error)
+            self.assertEqual(await app.ide_command("ide.command", {"id": "mine.hello", "args": {"who": "agent"}}), {"hello": "agent"})
+            self.assertNotIn(("6", "Mine", "plugin('screen:mine')"), app.panels())   # 6 is the visualizer's: Mine is in F1
+            self.assertIn(("Mine", "", "screen:mine"), app.plugins.actions())
+            await app.plugins.do("screen:mine")
+            await pilot.pause(0.2)
+            self.assertEqual(str(app.screen.query_one("#mine").render()), "mine")
+            app.plugins.hide_screen()
+            app.plugins.unload("mine")                                         # what it registered goes with it
+            self.assertNotIn("mine", app.plugins.screens)
+            self.assertNotIn("mine.hello", app.plugins.commands)
+
+
+@unittest.skipUnless(HAVE_TEXTUAL, "needs textual")
+class TuiPluginListTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_service_lists_the_plugins_tui_parts(self):
+        from tests.helpers import make_service
+        s, tmp = make_service()
+        await s.start()
+        try:
+            names = {p["name"]: p["tui"] for p in s.plugins.tui_list()}
+            for n in ("agents", "analysis", "terminal", "tickets", "visualizer"):
+                self.assertTrue(names[n].endswith("tui.py"), n)
+        finally:
+            await s.stop()
 
 
 if __name__ == "__main__":

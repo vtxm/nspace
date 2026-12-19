@@ -136,6 +136,12 @@ class LoadedPlugin:
     def ui(self) -> bool:
         return bool(self.dir and (self.dir / "ui.js").is_file())
 
+    @property
+    def tui(self) -> str | None:
+        """The terminal IDE's part (tui.py: activate(tui)), its path."""
+        p = self.dir / "tui.py" if self.dir else None
+        return str(p) if p and p.is_file() else None
+
 
 def plugin_dir(module: ModuleType) -> Path | None:
     f = getattr(module, "__file__", None)
@@ -570,13 +576,13 @@ class PluginManager:
             self.service.on_plugin_routes_changed()
         await self._announce(name)
         return {"name": name, "loaded": bool(new), "error": self.failed.get(name),
-                "ui": bool(new and new.ui), "version": new.version if new else None}
+                "ui": bool(new and new.ui), "tui": new.tui if new else None, "version": new.version if new else None}
 
     async def _announce(self, name: str) -> None:
         """Every IDE window reloads the plugin's window part."""
         lp = self.loaded.get(name)
         try:
-            await self.service.bus.emit("plugin.reloaded", {"name": name, "loaded": bool(lp), "ui": bool(lp and lp.ui),
+            await self.service.bus.emit("plugin.reloaded", {"name": name, "loaded": bool(lp), "ui": bool(lp and lp.ui), "tui": lp.tui if lp else None,
                                                             "version": lp.version if lp else None},
                                         source="plugins", persist=False)
         except Exception:  # noqa: BLE001 - the bus is stopping
@@ -598,6 +604,9 @@ class PluginManager:
                             "description": m.get("description") or getattr(lp.module, "DESCRIPTION", ""),
                             "rpc": sorted(lp.ctx.rpcs), "builtin": lp.origin.startswith("nspace.")})
         return out
+
+    def tui_list(self) -> list[dict]:
+        return [{"name": name, "version": lp.version, "tui": lp.tui} for name, lp in sorted(self.loaded.items()) if lp.tui]
 
     # -------------------------------------------------------------- live reload of user plugins
     def start_watch(self) -> None:

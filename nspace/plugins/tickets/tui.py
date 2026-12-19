@@ -1,0 +1,501 @@
+"""Tickets in the terminal IDE: the board as a screen of its own (Ctrl+E, 5), drawn with box characters like the
+window's: on the left Tickets and the quick filters, Needs attention (the queue, a card per item), Ticket candidates;
+on the right the people on top (a click or P filters by person), the columns (statuses), a lane per person, a card
+per ticket. The arrows move between the cards, Enter or a click opens the ticket's window: its fields, PRs, agent
+sessions, description and buttons (message its agent, queue it, sub-status, the configured actions). The mouse works
+everywhere: cards, filters, people, buttons; the wheel scrolls.
+"""
+from __future__ import annotations
+
+import webbrowser
+
+from rich.markdown import Markdown
+from rich.text import Text
+from textual import on
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.color import Color
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Button, Static
+
+PRIO = {"critical": "bold red", "blocker": "bold red", "highest": "bold red", "high": "dark_orange", "medium": "yellow",
+        "low": "green", "lowest": "green"}
+
+
+def _style(color: str | None) -> str:
+    """A configured color (a CSS name or #hex, as the window takes it) as a rich style."""
+    if not color:
+        return ""
+    try:
+        return Color.parse(color).hex
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+class Item(Static):
+    """A line of the sidebar or a person on top: clickable, focusable."""
+    can_focus = True
+
+    def __init__(self, text, what, **kw):
+        super().__init__(text, **kw)
+        self.what = what
+
+    def on_click(self):
+        self.screen.choose(self.what)
+
+    def key_enter(self):
+        self.screen.choose(self.what)
+
+
+class Card(Static):
+    """A ticket on the board (or an item of the queue): a box with the key in its frame."""
+    can_focus = True
+
+    def __init__(self, t: dict, subs: dict, pos=None, queue: dict | None = None):
+        self.t, self.pos, self.queue = t, pos, queue
+        body = Text()
+        if queue:
+            body.append((queue.get("reason") or "") + "\n", style="bold")
+            body.append(t.get("title") or queue.get("title") or "", style="dim")
+        else:
+            body.append(t.get("title") or t.get("summary") or "")
+            line = Text()
+            for f in t.get("fields") or []:
+                v = str(f.get("value"))
+                line.append(f" {v} ", style=f"reverse {_style(f.get('color')) or PRIO.get(v.lower(), '')}".strip())
+                line.append(" ")
+            s = subs.get(t.get("substatus") or "")
+            if s:
+                line.append(f"● {s.get('title') or s['id']}", style=_style(s.get("color")) or "magenta")
+            if line.plain:
+                body.append("\n")
+                body.append_text(line)
+        super().__init__(body, classes="card queued" if (t.get("queued") and not queue) else "card")
+        self.border_title = Text(t.get("key") or "", style="bold")
+        if t.get("queued") and not queue:
+            self.border_subtitle = "⚑ attention"
+        elif queue and queue.get("substatus_title"):
+            self.border_subtitle = queue["substatus_title"]
+
+    def on_click(self):
+        self.focus()
+        self.screen.open_ticket(self.t.get("key") or (self.queue or {}).get("ticket_key"))
+
+    def key_enter(self):
+        self.screen.open_ticket(self.t.get("key") or (self.queue or {}).get("ticket_key"))
+
+
+class Board(Screen):
+    BINDINGS = [Binding("escape", "back", "Back", show=False), Binding("f5,ctrl+r", "reload", "Reload", show=False),
+                Binding("p", "person", "Person", show=False), Binding("ctrl+u", "queue", "Queue", show=False),
+                Binding("m", "message", "Message", show=False), Binding("tab", "side", show=False, priority=True),
+                Binding("left", "move(0,-1)", show=False), Binding("right", "move(0,1)", show=False),
+                Binding("up", "move(-1,0)", show=False), Binding("down", "move(1,0)", show=False)]
+    DEFAULT_CSS = """
+    Board { background: $background; }
+    Board #split { height: 1fr; }
+    Board #nav { height: auto; }
+    Board #side { width: 36; border: round $primary; border-title-color: $text; border-title-style: bold; padding: 0 0; }
+    Board #side Item { padding: 0 1; height: 1; }
+    Board #side Item:hover { background: $boost; }
+    Board #side Item:focus, Board #side Item.on { background: $accent 30%; text-style: bold; }
+    Board .sec { padding: 0 1; margin-top: 1; color: $text-muted; text-style: bold; border-top: solid $panel-lighten-2; height: 2; }
+    Board #side VerticalScroll { height: 1fr; }
+    Board #side .card { margin: 0 1; }
+    Board #add { dock: bottom; height: 1; padding: 0 1; color: $accent; }
+    Board #right { width: 1fr; }
+    Board #people { height: 1; padding: 0 1; }
+    Board #people Item { width: auto; height: 1; margin-right: 1; padding: 0 1; background: $panel; }
+    Board #people Item:hover { background: $boost; }
+    Board #people Item.on { background: $accent; color: $text; text-style: bold; }
+    Board #cols { height: 3; }
+    Board #cols Static { width: 1fr; height: 3; border: double $primary; content-align: center middle; text-style: bold; margin: 0 1 0 0; }
+    Board #lanes { height: 1fr; }
+    Board .lane { height: auto; border-top: heavy $primary-darken-1; border-title-align: left; border-title-style: bold;
+                  border-title-color: $text; padding: 0 0 1 0; }
+    Board .lane.me { border-top: heavy $accent; }
+    Board .row { height: auto; }
+    Board .col { width: 1fr; height: auto; margin: 0 1 0 0; }
+    Board .card { height: auto; border: round $panel-lighten-3; padding: 0 1; margin: 0 0 0 0; }
+    Board .card.queued { border: round $warning; }
+    Board .card:hover { border: round $accent; }
+    Board .card:focus { border: heavy $accent; background: $boost; }
+    Board #empty { padding: 1 2; color: $text-muted; }
+    Board #keys { dock: bottom; height: 1; background: $panel; color: $text-muted; padding: 0 1; }
+    """
+
+    def __init__(self, tui, key: str | None = None):
+        super().__init__()
+        self.tui, self.open_key = tui, key
+        st = tui.storage
+        self.filter, self.person = st.get("filter"), st.get("person")
+        self.b: dict = {}
+        self.grid: list[list[list[Card]]] = []
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="split"):
+            with Vertical(id="side") as side:
+                side.border_title = "Tickets"
+                yield Vertical(id="nav")
+                yield VerticalScroll(id="sidelist")
+                yield Item("＋ Queue a ticket…", "queue_new", id="add")
+            with Vertical(id="right"):
+                yield Horizontal(id="people")
+                yield Horizontal(id="cols")
+                yield VerticalScroll(id="lanes")
+        yield Static("↑↓←→ cards · Enter/click open · P person · M message its agent · Ctrl+U queue · Tab filters · F5 reload · Esc back",
+                         id="keys")
+
+    async def on_mount(self):
+        self.tui.backend.on("*", self._changed)
+        await self.action_reload()
+        if self.open_key:
+            self.open_ticket(self.open_key)
+
+    def update_args(self, key: str | None = None, **_):
+        if key:
+            self.open_ticket(key)
+
+    def _changed(self, data, topic=None):
+        if self.is_attached and self.app.screen is self:
+            self.app.call_later(self.action_reload)
+
+    # ---------------------------------------------------------------- drawing
+    async def action_reload(self):
+        args = {k: v for k, v in (("filter", self.filter), ("person", self.person)) if v}
+        try:
+            self.b = b = await self.tui.backend.call("board", args)
+        except Exception as e:  # noqa: BLE001
+            await self.query_one("#lanes").remove_children()
+            await self.query_one("#lanes").mount(Static(f"Tickets: {e}", id="empty"))
+            return
+        subs = {s["id"]: s for s in b.get("substatuses") or []}
+        focused = getattr(self.focused, "t", {}).get("key") if isinstance(self.focused, Card) else None
+
+        nav = self.query_one("#nav")
+        await nav.remove_children()
+        items = [Item("▦ Board" + ("" if b.get("configured") else "  (columns: statuses)"), "filter:", classes="on" if not self.filter else "")]
+        for f in b.get("filters") or []:
+            ic = "☰" if f.get("view") == "list" else "⌕"
+            items.append(Item(f"{ic} {f.get('title') or f['id']}", f"filter:{f['id']}", classes="on" if self.filter == f["id"] else ""))
+        await nav.mount_all(items)
+
+        side = self.query_one("#sidelist")
+        await side.remove_children()
+        q = b.get("queue") or []
+        sec = [Static(Text.assemble("NEEDS ATTENTION  ", (f" {len(q)} ", "reverse bold" if q else "dim")), classes="sec")]
+        sec += [Card({"key": x.get("ticket_key"), "title": x.get("title")}, subs, queue=x) for x in q]
+        cands = b.get("candidates") or []
+        sec.append(Static(Text.assemble("TICKET CANDIDATES  ", (f" {len(cands)} ", "reverse" if cands else "dim")), classes="sec"))
+        sec += [Item(Text.assemble("◇ ", (c.get("title") or "", ""), (f"  {c.get('source') or ''}", "dim")), f"cand:{c['id']}")
+                for c in cands]
+        await side.mount_all(sec)
+
+        people = self.query_one("#people")
+        await people.remove_children()
+        ps = [Item(Text.assemble(("Everyone", "bold")), "person:", classes="on" if not self.person else "")]
+        ps += [Item(Text.assemble((p["name"] + (" (me)" if p.get("me") else ""), ""), (f" {p['count']}", "dim")), f"person:{p['id']}",
+                    classes="on" if self.person == p["id"] else "") for p in b.get("people") or []]
+        await people.mount_all(ps)
+
+        cols = b.get("columns") or []
+        listed = b.get("view") == "list"
+        head = self.query_one("#cols")
+        await head.remove_children()
+        head.display = not listed
+        await head.mount_all([Static(c["title"]) for c in cols])
+
+        lanes = self.query_one("#lanes")
+        await lanes.remove_children()
+        self.grid = []
+        if listed:
+            lanes_data = [{"name": next((f.get("title") for f in b.get("filters") or [] if f["id"] == self.filter), "List"),
+                           "me": True, "tickets": b.get("list") or []}]
+            cols = [{"id": None}]
+        else:
+            lanes_data = b.get("lanes") or []
+        if not lanes_data or not any(ln["tickets"] for ln in lanes_data):
+            await lanes.mount(Static("No tickets here. The agent fills the board (tickets_* tools); a filter or a person "
+                                     "may hide them.", id="empty"))
+            return
+        for li, ln in enumerate(lanes_data):
+            lane = Vertical(classes="lane me" if ln.get("me") else "lane")
+            lane.border_title = f" {ln['name']} · {len(ln['tickets'])} "
+            row = Horizontal(classes="row")
+            g = []
+            columns = []
+            for ci, c in enumerate(cols):
+                ts = [t for t in ln["tickets"] if listed or t.get("column") == c["id"]]
+                cards = [Card(t, subs, (li, ci, i)) for i, t in enumerate(ts)]
+                g.append(cards)
+                columns.append(Vertical(*cards, classes="col"))
+            self.grid.append(g)
+            await lanes.mount(lane)
+            await lane.mount(row)
+            await row.mount_all(columns)
+        again = next((c for lane in self.grid for col in lane for c in col if c.t.get("key") == focused), None)
+        first = again or next((c for lane in self.grid for col in lane for c in col), None)
+        if first and (again or not isinstance(self.focused, Item)):
+            first.focus()
+
+    # ---------------------------------------------------------------- choosing
+    def choose(self, what: str):
+        kind, _, v = what.partition(":")
+        if kind == "filter":
+            self.filter = v or None
+            self.tui.storage["filter"] = self.filter
+        elif kind == "person":
+            self.person = v or None
+            self.tui.storage["person"] = self.person
+        elif kind == "cand":
+            return self.app.call_later(self.open_candidate, int(v))
+        elif kind == "queue_new":
+            return self.app.call_later(self.queue_new)
+        self.tui.save()
+        self.app.call_later(self.action_reload)
+
+    def action_move(self, dl: int, dc: int):
+        f = self.focused
+        if not isinstance(f, Card) or f.pos is None:
+            first = next((c for lane in self.grid for col in lane for c in col), None)
+            return first and first.focus()
+        li, ci, i = f.pos
+        g = self.grid
+        if dc:
+            c = ci + dc
+            while 0 <= c < len(g[li]):
+                if g[li][c]:
+                    g[li][c][min(i, len(g[li][c]) - 1)].focus()
+                    break
+                c += dc
+        else:
+            if 0 <= i + dl < len(g[li][ci]):
+                g[li][ci][i + dl].focus()
+            else:
+                lj = li + dl
+                while 0 <= lj < len(g):
+                    order = sorted(range(len(g[lj])), key=lambda c: abs(c - ci))
+                    c = next((c for c in order if g[lj][c]), None)
+                    if c is not None:
+                        g[lj][c][0 if dl > 0 else -1].focus()
+                        break
+                    lj += dl
+        if isinstance(self.focused, Card):
+            self.focused.scroll_visible()
+
+    def action_side(self):
+        if isinstance(self.focused, Item) or (isinstance(self.focused, Card) and self.focused.pos is None):
+            self.action_move(0, 0)
+        else:
+            on = self.query("#nav Item.on")
+            (on.first() if on else self.query_one("#nav Item")).focus()
+
+    def action_person(self):
+        ids = [None] + [p["id"] for p in self.b.get("people") or []]
+        k = ids.index(self.person) if self.person in ids else 0
+        self.choose(f"person:{ids[(k + 1) % len(ids)] or ''}")
+
+    def action_back(self):
+        self.tui.screens.hide()
+
+    def _key(self) -> str | None:
+        f = self.focused
+        return (f.t.get("key") or (f.queue or {}).get("ticket_key")) if isinstance(f, Card) else None
+
+    async def action_queue(self):
+        key = self._key()
+        if key:
+            reason = await self.tui.ui.prompt(f"Queue {key} for attention: why?", "")
+            if reason is not None:
+                await self.tui.backend.call("queue_add", {"key": key, "reason": reason or "queued by you"})
+                await self.action_reload()
+
+    async def queue_new(self):
+        key = await self.tui.ui.prompt("Queue a ticket: its key", "")
+        if key:
+            await self.tui.backend.call("queue_add", {"key": key.strip(), "reason": "queued by you"})
+            await self.action_reload()
+
+    async def action_message(self):
+        key = self._key()
+        if key:
+            await message(self.tui, key)
+
+    def open_ticket(self, key: str | None):
+        if key:
+            self.app.push_screen(TicketWindow(self.tui, key), lambda changed: changed and self.app.call_later(self.action_reload))
+
+    async def open_candidate(self, cid: int):
+        c = await self.tui.backend.call("candidate", {"id": cid})
+        md = [f"**{c.get('title')}**", f"_{c.get('source') or ''}_", "", c.get("body") or ""]
+        self.tui.ui.doc(f"Candidate: {c.get('title')}", "\n".join(md))
+
+
+async def message(tui, key: str):
+    text = await tui.ui.prompt(f"Message to the agent of {key}", "")
+    if not text:
+        return
+    r = await tui.backend.call("send", {"key": key, "text": text})
+    if r.get("sent") or r.get("id"):
+        tui.ui.notify(f"sent to the agent of {key}")
+    else:
+        tui.ui.notify(f"{key} has no agent session: {r.get('error') or 'link one first'}", severity="warning")
+
+
+class TicketWindow(ModalScreen):
+    """A ticket: double frame, the fields, sub-status, PRs, sessions, history, description, the buttons."""
+    BINDINGS = [Binding("escape", "close", show=False), Binding("m", "message", show=False), Binding("s", "substatus", show=False)]
+    DEFAULT_CSS = """
+    TicketWindow { align: center middle; background: $background 50%; }
+    TicketWindow > Vertical { width: 92%; max-width: 130; height: auto; max-height: 90%; border: double $accent; background: $panel;
+                              border-title-style: bold; border-title-color: $text; border-subtitle-color: $text-muted; }
+    TicketWindow #head { padding: 0 1; height: auto; }
+    TicketWindow #body { height: auto; max-height: 60vh; padding: 0 1; border-top: solid $panel-lighten-2; }
+    TicketWindow #btns { height: auto; padding: 0 1; border-top: solid $panel-lighten-2; }
+    TicketWindow Button { margin: 0 1 0 0; min-width: 6; }
+    """
+
+    def __init__(self, tui, key: str):
+        super().__init__()
+        self.tui, self.key = tui, key
+        self.t: dict = {}
+        self.changed = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical() as v:
+            v.border_title = f" {self.key} "
+            v.border_subtitle = " Esc close · M message · S sub-status "
+            yield Static("…", id="head")
+            yield VerticalScroll(Static("", id="desc"), id="body")
+            yield Horizontal(id="btns")
+
+    async def on_mount(self):
+        await self.load()
+
+    async def load(self):
+        try:
+            t = self.t = await self.tui.backend.call("ticket", {"key": self.key})
+        except Exception as e:  # noqa: BLE001
+            self.query_one("#head", Static).update(str(e))
+            return
+        subs = {s["id"]: s for s in t.get("substatuses") or []}
+        h = Text()
+        h.append((t.get("title") or t.get("summary") or "") + "\n", style="bold")
+        h.append(f"{t.get('status') or '—'}", style="reverse")
+        h.append(f"  {t.get('assignee_name') or 'unassigned'}", style="")
+        s = subs.get(t.get("substatus") or "")
+        if s:
+            h.append(f"   ● {s.get('title') or s['id']}", style=_style(s.get("color")) or "magenta")
+        for f in t.get("fields") or []:
+            h.append(f"   {f['title']}: ", style="dim")
+            h.append(str(f.get("value")), style=_style(f.get("color")) or PRIO.get(str(f.get("value")).lower(), ""))
+        for q in t.get("queue") or []:
+            h.append(f"\n⚑ {q.get('reason') or ''}", style="bold yellow")
+        self.query_one("#head", Static).update(h)
+
+        md = []
+        if t.get("prs"):
+            md += ["**PULL REQUESTS**", ""]
+            md += [f"- **{p.get('id')}** {p.get('title') or ''} — {p.get('state') or ''}, CI {p.get('ci_state') or '—'}"
+                   f", review {p.get('review_state') or '—'}" for p in t["prs"]]
+        if t.get("sessions"):
+            md += ["", "**AGENT SESSIONS**", ""]
+            md += [f"- {'● ' if x.get('active') else '○ '}**{x['name']}** {x.get('branch') or ''}" for x in t["sessions"]]
+        if t.get("description"):
+            md += ["", "**DESCRIPTION**", "", t["description"]]
+        if t.get("history"):
+            md += ["", "**SUB-STATUS HISTORY**", ""]
+            md += [f"- {h_.get('event')}: {h_.get('from_sub') or '—'} → {h_.get('to_sub') or '—'} {h_.get('note') or ''}"
+                   for h_ in t["history"][:10]]
+        self.query_one("#desc", Static).update(Markdown("\n".join(md) or "_No description._"))
+
+        btns = self.query_one("#btns")
+        await btns.remove_children()
+        bs = [Button("Message its agent", id="b-message", variant="primary", compact=True),
+              Button("Sub-status…", id="b-substatus", compact=True)]
+        if t.get("queue"):
+            bs.append(Button("Seen", id="b-seen", variant="success", compact=True))
+        else:
+            bs.append(Button("Queue", id="b-queue", compact=True))
+        for i, a in enumerate(t.get("actions") or []):
+            b = Button(a["title"], id=f"b-act-{i}", compact=True, variant="warning" if a.get("kind") == "agent" else "default")
+            bs.append(b)
+        for i, x in enumerate(t.get("sessions") or []):
+            bs.append(Button(f"Chat: {x['name'][:24]}", id=f"b-chat-{i}", compact=True))
+        bs.append(Button("Close", id="b-close", variant="error", compact=True))
+        await btns.mount_all(bs)
+
+    @on(Button.Pressed)
+    async def pressed(self, ev):
+        bid = ev.button.id or ""
+        if bid == "b-close":
+            return self.action_close()
+        if bid == "b-message":
+            return await self.action_message()
+        if bid == "b-substatus":
+            return await self.action_substatus()
+        if bid == "b-queue":
+            reason = await self.tui.ui.prompt(f"Queue {self.key}: why?", "")
+            if reason is not None:
+                await self.tui.backend.call("queue_add", {"key": self.key, "reason": reason or "queued by you"})
+        elif bid == "b-seen":
+            await self.tui.backend.call("queue_seen", {"key": self.key})
+        elif bid.startswith("b-chat-"):
+            x = self.t["sessions"][int(bid.rsplit("-", 1)[1])]
+            self.dismiss(self.changed)
+            try:
+                await self.tui.commands.run("agents.open", session=x["id"], title=x["name"])
+            except Exception as e:  # noqa: BLE001
+                self.tui.ui.notify(str(e), severity="warning")
+            return
+        elif bid.startswith("b-act-"):
+            a = self.t["actions"][int(bid.rsplit("-", 1)[1])]
+            r = await self.tui.backend.call("run_action", {"key": self.key, "id": a["id"]})
+            if r.get("kind") == "url" and r.get("url"):
+                webbrowser.open(r["url"])
+            elif r.get("kind") == "command" and r.get("command"):
+                try:
+                    await self.tui.commands.run(r["command"], **(r.get("args") or {}))
+                except Exception as e:  # noqa: BLE001
+                    self.tui.ui.notify(f"{r['command']}: {e}", severity="warning")
+            else:
+                self.tui.ui.notify(f"{a['title']}: done")
+        self.changed = True
+        await self.load()
+
+    async def action_message(self):
+        await message(self.tui, self.key)
+
+    async def action_substatus(self):
+        subs = self.t.get("substatuses") or []
+        rows = [{"id": None, "title": "— none —"}] + subs
+
+        async def src(q):
+            return [s for s in rows if not q or q.lower() in (s.get("title") or s["id"] or "").lower()]
+
+        async def take(s):
+            note = await self.tui.ui.prompt(f"{self.key}: {s.get('title')} — a note (optional)", "")
+            await self.tui.backend.call("set_state", {"key": self.key, "substatus": s["id"], "note": note or ""})
+            self.changed = True
+            await self.load()
+        self.tui.ui.pick(f"Sub-status of {self.key}", src,
+                         lambda s, q: Text("● " + (s.get("title") or s["id"] or ""), style=_style(s.get("color"))), take)
+
+    def action_close(self):
+        self.dismiss(self.changed)
+
+
+def activate(tui):
+    tui.screens.register("tickets", title="Tickets", key="5", create=lambda api, **a: Board(api, a.get("key")))
+    tui.commands.register("tickets.toggle", title="Tickets: Board", panel=None, keys="Ctrl+E, 5",
+                          run=lambda **a: tui.host.toggle_screen("tickets"))
+    tui.commands.register("tickets.open", title="Tickets: Open a Ticket", description="args {key}",
+                          run=lambda key=None, **a: tui.screens.show("tickets", key=key))
+
+    async def queue(key=None, reason=None, **a):
+        key = key or await tui.ui.prompt("Queue a ticket: its key", "")
+        if key:
+            await tui.backend.call("queue_add", {"key": key, "reason": reason or "queued by you"})
+            tui.ui.notify(f"{key}: in Needs attention")
+    tui.commands.register("tickets.queue", title="Tickets: Queue a Ticket", run=queue)

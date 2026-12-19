@@ -1319,6 +1319,12 @@ class IdeCore:
             return []
         return await self.service.get("/api/ui/plugins")
 
+    async def plugin_tui(self) -> list[dict]:
+        """Plugins with a terminal IDE part (tui.py): name, version, the file."""
+        if not self.service or not self.service.connected:
+            return []
+        return await self.service.get("/api/tui/plugins")
+
     async def plugin_rpc(self, plugin: str, method: str, args: dict | None = None) -> Any:
         r = await self._svc().post(f"/api/plugins/{plugin}/rpc/{method}",
                                    {"args": args or {}, "frontend": self.service.frontend_id})

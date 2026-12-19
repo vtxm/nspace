@@ -16,6 +16,7 @@ import difflib
 import os
 from dataclasses import dataclass, field
 
+from rich.style import Style
 from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
@@ -27,7 +28,14 @@ from textual.widgets.option_list import Option
 from textual.widgets.text_area import Selection
 
 from nspace.ide.core import IdeCore
+from nspace.ide.tui_host import TuiPlugins
 from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
+
+
+def click(action: str) -> Style:
+    """A clickable part of a line (tabs, projects, the status line): the mouse runs app.<action>."""
+    return Style(meta={"@click": f"app.{action}"})
+
 
 TS_LANG = {"java": "java", "python": "python", "javascript": "javascript", "typescript": "javascript", "json": "json",
            "markdown": "markdown", "toml": "toml", "yaml": "yaml", "xml": "xml", "html": "html", "css": "css",
@@ -254,7 +262,11 @@ class IdeTui(Extra, App):
     #tabs { height: 1; background: $panel; }
     #editors { height: 1fr; }
     #bottom { height: 14; border-top: solid $panel-lighten-2; }
-    #bottom-title { height: 1; background: $panel; padding: 0 1; text-style: bold; }
+    #bottom-bar { height: 1; }
+    #bottom-title { height: 1; width: 1fr; background: $panel; padding: 0 1; text-style: bold; }
+    #bottom-close { height: 1; width: 3; background: $panel; }
+    #top, #tabs, #status, #bottom-close { link-style: none; link-style-hover: bold; link-background-hover: $panel-lighten-2;
+                                          link-color: $text; link-color-hover: $text; link-background: transparent; }
     #bottom-tree { height: 1fr; }
     #status { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
     TextArea { border: none; padding: 0; }
@@ -316,6 +328,9 @@ class IdeTui(Extra, App):
         self._kotlin = None
         self.diags: dict[str, list] = {}
         self._voice_timer = None
+        self.plugins = TuiPlugins(self)
+        self._listed = False
+        self._tab_paths: list[str] = []
 
     # ------------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
@@ -330,7 +345,9 @@ class IdeTui(Extra, App):
                     yield Static("nspace — F1 actions · Ctrl+N class · Alt+N file · F2 find · Ctrl+E recent and panels · Alt+H history", id="welcome")
                 yield FindBar(self)
         with Vertical(id="bottom", classes="hidden"):
-            yield Static("", id="bottom-title")
+            with Horizontal(id="bottom-bar"):
+                yield Static("", id="bottom-title")
+                yield Static(Text(" × ", style=click("hide_bottom")), id="bottom-close")
             yield Tree("", id="bottom-tree")
         yield Static("", id="status")
 
@@ -351,6 +368,7 @@ class IdeTui(Extra, App):
         self.render_tabs()
         await self.render_left()
         self.ready_at = asyncio.get_running_loop().time()
+        self.plugins.load_system()
         if self.connect:
             self.core.connect_service()
 
@@ -364,6 +382,9 @@ class IdeTui(Extra, App):
             self.call_later(self._agent, data)
         elif ev in ("service", "voice", "speech"):
             self.render_status()
+            if ev == "service" and (data or {}).get("state") == "connected" and not self._listed:
+                self._listed = True
+                self.call_later(self.plugins.load_listed)
         elif ev == "diagnostics":
             self.diags[data["path"]] = data["items"]
             if data["path"] == self.active:
@@ -442,15 +463,29 @@ class IdeTui(Extra, App):
 
     def render_tabs(self):
         out = Text()
+        self._tab_paths = []
         for p in self.order:
             t = self.tabs[p]
             proj = self.core.project_for(p)
             if proj and self.project and proj.id != self.project:
                 continue                    # each project shows its own tabs
+            i = len(self._tab_paths)
+            self._tab_paths.append(p)
             style = "reverse bold" if p == self.active else ""
-            out.append(f" {t.name}{' •' if t.dirty else ''}{' (diff)' if t.kind == 'diff' else ''} ", style=style)
+            out.append(f" {t.name}{' •' if t.dirty else ''}{' (diff)' if t.kind == 'diff' else ''}",
+                       style=Style.parse(style or "none") + click(f"tab_click({i})"))
+            out.append(" × ", style=Style.parse((style + " dim") if style else "dim") + click(f"tab_close({i})"))
             out.append("│", style="dim")
         self.query_one("#tabs", Static).update(out)
+
+    async def action_tab_click(self, i: int):
+        if 0 <= i < len(self._tab_paths):
+            await self.show_tab(self._tab_paths[i])
+
+    async def action_tab_close(self, i: int):
+        if 0 <= i < len(self._tab_paths):
+            await self.show_tab(self._tab_paths[i])
+            await self.action_close_tab()
 
     def drop_tab(self, path):
         t = self.tabs.pop(path, None)
@@ -495,8 +530,14 @@ class IdeTui(Extra, App):
         snap = self.core.snapshot()
         out = Text()
         for p in snap["projects"]:
-            out.append(f" {p['name']} ", style="reverse" if p["id"] == self.project else "")
+            out.append(f" {p['name']} ", style=Style.parse("reverse" if p["id"] == self.project else "none") + click(f"project_click({p['id']!r})"))
+            out.append(" ")
+        out.append(" ＋ ", style=Style.parse("bold") + click("open_path"))
         self.query_one("#top", Static).update(out)
+
+    async def action_project_click(self, pid: str):
+        if pid != self.project:
+            await self._switch_project(pid)
 
     def render_status(self, msg: str = ""):
         ta = self.active_editor()
@@ -519,8 +560,11 @@ class IdeTui(Extra, App):
         d = self.diags.get(self.active or "") or []
         e, w = sum(x["severity"] == "error" for x in d), sum(x["severity"] == "warning" for x in d)
         if e or w:
-            out.append(f"⛔{e} ⚠{w}  ", style="yellow")
-        out.append(f"{'●' if svc == 'connected' else '○'} nspace   {t.language if t else ''}   {pos}")
+            out.append(f"⛔{e} ⚠{w}", style=Style.parse("yellow") + click("next_error"))
+            out.append("  ")
+        out.append(f"{'●' if svc == 'connected' else '○'} nspace   ")
+        out.append(t.language if t else "", style=click("languages"))
+        out.append(f"   {pos}", style=click("goto_line") if pos else "")
         self.query_one("#status", Static).update(out)
 
     # ------------------------------------------------------------------ tree
@@ -750,7 +794,8 @@ class IdeTui(Extra, App):
         extra = {a for _, _, a in EXTRA_ACTIONS}
         acts = [(names.get(b.action, b.description or b.action), b.key.replace(",", " · "), b.action)
                 for b in self.BINDINGS if b.action not in ("quit",) and b.action not in extra]
-        acts += list(EXTRA_ACTIONS) + [("Exit", "Ctrl+Q", "quit")]
+        acts += list(EXTRA_ACTIONS) + [(t, k, f"plugin('{w}')") for t, k, w in self.plugins.actions()]
+        acts += [("Exit", "Ctrl+Q", "quit")]
         acts += [(f"Theme: {t}", "", f"theme('{t}')") for t in ("textual-dark", "nord", "gruvbox", "monokai", "dracula", "tokyo-night", "textual-light")]
 
         async def src(q):

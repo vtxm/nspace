@@ -84,8 +84,24 @@ my-plugin/
 
 ## Терминальная IDE
 
-Команды, клавиши и меню из `plugin.toml` и `@ctx.rpc` работают в обеих IDE без кода UI. Окна — если у плагина
-есть `tui.py`; окна только для браузера (WebGL и т.п.) в терминале скрыты.
+Плагин рисует свои окна в терминале сам: `tui.py` с `activate(tui)`, пара к `ui.js` и `activate(ide)`. Окна — виджеты
+Textual (рамки, мышь, клавиши); хост — `nspace/ide/tui_host.py`. Объект `tui`:
+
+| Область | Что даёт |
+|---|---|
+| `tui.screens` | `register(id, title=, create=, key=)` — свой экран вместо IDE (как `ide.screens` окна); `key` — цифра в Ctrl+E; `show(id, **args)`, `hide()` |
+| `tui.commands` | `register(id, title=, run=, panel=, keys=, description=)` — в F1, агенту (`ide_command`), с `panel` — цифра в Ctrl+E; `run(id, **args)` |
+| `tui.backend` | `call(method, args)` → `@ctx.rpc`; `on(topic, fn)` ← `ctx.ui.emit` |
+| `tui.ui` | `notify`, `pick` (быстрый picker), `prompt`, `doc` (markdown), `tree` (дерево в нижней панели, Enter/клик открывает код) |
+| `tui.editor`, `tui.agent`, `tui.rpc`, `tool` | открыть файл, место каретки; сообщение агенту; чужой rpc, MCP-инструмент |
+| `tui.run_external` | программа в этом же терминале (IDE приостанавливается): оболочка, плеер визуализатора |
+| `tui.storage`, `tui.project()` | настройки плагина (в состоянии IDE), корень проекта |
+
+Системные плагины грузятся сразу, пользовательские — по списку сервиса (`/api/tui/plugins`) и перезагружаются на
+лету вместе с бэкендом. Ошибка в `tui.py` — ошибка плагина: уведомление и `plugin_logs`, IDE работает дальше.
+Цифры Ctrl+E: свои у IDE (1, 3, 8, 9, 0), остальные — плагинам в порядке загрузки; кому цифры не хватило — в F1.
+Сейчас: tickets (5, доска), agents (2 сессии, 4 чат), visualizer (6), terminal (7), analysis (граф деревом).
+`plugin_scaffold(parts=[..., "tui"])` — шаблон экрана. Окна только для браузера (WebGL и т.п.) в терминале скрыты.
 
 ## Этапы
 

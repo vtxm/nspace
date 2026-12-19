@@ -307,6 +307,10 @@ def make_app(service) -> web.Application:
     async def ui_plugins(req):
         return _json(s.plugins.ui_list())
 
+    async def tui_plugins(req):
+        """Plugins with a part for the terminal IDE (tui.py): it imports them from their folder (the same machine)."""
+        return _json(s.plugins.tui_list())
+
     async def ui_file(req: web.Request):
         """A file of a plugin's folder: /api/ui/plugins/<name>[@version]/<path> (ui.js, its modules, assets)."""
         name = req.match_info["name"].split("@", 1)[0]
@@ -348,6 +352,7 @@ def make_app(service) -> web.Application:
         return _json(s.plugins.logs.get(req.match_info["name"], int(req.query.get("limit", 50)), req.query.get("level")))
 
     r.add_get("/api/ui/plugins", ui_plugins)
+    r.add_get("/api/tui/plugins", tui_plugins)
     r.add_get("/api/ui/plugins/{name}/{tail:.*}", ui_file)
     r.add_post("/api/plugins/{name}/rpc/{method}", plugin_rpc)
     r.add_post("/api/plugins/{name}/log", plugin_log)

@@ -117,6 +117,43 @@ def setup(ctx):
         return {{"secrets": {{n: ctx.secrets.has(n) for n in SECRETS}}}}
 '''
 
+PACKAGE_TUI = '''"""{title}: its part of the terminal IDE (nspace ide --tui). The API: nspace/ide/tui_host.py."""
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.screen import Screen
+from textual.widgets import Static
+
+
+class Main(Screen):
+    BINDINGS = [Binding("escape", "back", show=False)]
+    DEFAULT_CSS = """
+    Main #box { border: round $accent; border-title-style: bold; padding: 0 1; height: 1fr; }
+    """
+
+    def __init__(self, tui):
+        super().__init__()
+        self.tui = tui
+
+    def compose(self) -> ComposeResult:
+        yield Static("…", id="box")
+
+    async def on_mount(self):
+        box = self.query_one("#box")
+        box.border_title = "{title}"
+        try:
+            box.update(str(await self.tui.backend.call("hello", {})))
+        except Exception as e:  # noqa: BLE001
+            box.update(f"no backend rpc hello: {e}")
+
+    def action_back(self):
+        self.tui.screens.hide()
+
+
+def activate(tui):
+    tui.screens.register("{name}", title="{title}", create=lambda api, **a: Main(api))
+    tui.commands.register("{name}.show", title="{title}", run=lambda **a: tui.screens.show("{name}"))
+'''
+
 PACKAGE_UI = '''// {description}
 // The window part of the plugin {name}. Everything registered through `ide` is removed on reload.
 // API: the tool plugin_api (nspace/plugin_api.md).
@@ -211,13 +248,13 @@ def setup(ctx):
 
     @ctx.tool("plugin_scaffold", "Create a working plugin in the first user plugin directory and load it. "
                                  "parts: backend (Python: tools, rpc, events, jobs), ui (a window part for the IDE: "
-                                 "commands, views), collector (a skeleton of a data collector: schedule, declared secrets - write the collection "
+                                 "commands, views), tui (its part for the terminal IDE: Textual screens and commands), collector (a skeleton of a data collector: schedule, declared secrets - write the collection "
                                  "for the user's infrastructure), skill (an agent skill shipped with it). Without parts: a one-file "
                                  "backend plugin. Then edit the files: a saved change reloads the plugin; "
                                  "plugin_check and plugin_logs show what went wrong. API: plugin_api",
               {"name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "description": {"type": "string"},
                "title": {"type": "string"},
-               "parts": {"type": "array", "items": {"type": "string", "enum": ["backend", "collector", "ui", "skill"]}}},
+               "parts": {"type": "array", "items": {"type": "string", "enum": ["backend", "collector", "ui", "tui", "skill"]}}},
               required=["name"])
     async def plugin_scaffold(args, call):
         dirs = s.config.get("plugins.dirs", [])
@@ -250,6 +287,9 @@ def setup(ctx):
             if "ui" in parts:
                 (pd / "ui.js").write_text(PACKAGE_UI.format(**fmt), encoding="utf-8")
                 files.append(pd / "ui.js")
+            if "tui" in parts:
+                (pd / "tui.py").write_text(PACKAGE_TUI.replace("{name}", name).replace("{title}", title), encoding="utf-8")
+                files.append(pd / "tui.py")
             if "skill" in parts:
                 (pd / "skills" / name).mkdir(parents=True)
                 (pd / "skills" / name / "SKILL.md").write_text(PACKAGE_SKILL.format(**fmt), encoding="utf-8")

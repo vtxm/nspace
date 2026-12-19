@@ -1,7 +1,7 @@
 """What the window IDE has and the terminal one did not: find and replace in a file, comments, bookmarks, completion
 and quick documentation, git (compare with HEAD, history of a file, blame, branches and worktrees), projects (open,
-recent, close, next / previous), settings (languages and servers, secrets), and the plugins' parts the window has:
-agents (sessions, chat, their visualizations), tickets, the execution graph, the terminal, the visualizer.
+recent, close, next / previous), settings (languages and servers, secrets). The plugins' parts (agents, tickets, the
+execution graph, the terminal, the visualizer) are their own tui.py (tui_host.py).
 
 Keys: those of the window where a terminal delivers them (docs/tui-keys.md); everything is also in F1 (Actions) and
 in Ctrl+E (a digit with an empty filter opens a panel, as in the window's switcher).
@@ -12,9 +12,6 @@ import asyncio
 import datetime as dt
 import os
 import re
-import shutil
-import subprocess
-import time
 
 from rich.markdown import Markdown
 from rich.text import Text
@@ -22,9 +19,8 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen, Screen
-from textual.widgets import Input, OptionList, Static, TextArea, Tree
-from textual.widgets.option_list import Option
+from textual.screen import ModalScreen
+from textual.widgets import Input, Static, TextArea, Tree
 from textual.widgets.text_area import Selection
 
 # line comments by language (Ctrl+/)
@@ -53,11 +49,7 @@ EXTRA_ACTIONS = [
     ("Close Project", "", "close_project"), ("Next Project", "", "cycle_project(1)"), ("Previous Project", "", "cycle_project(-1)"),
     ("Exit and Stop Service", "", "exit_stop"),
     ("Settings: Languages and Language Servers", "", "languages"), ("Settings: Secrets", "", "secrets"),
-    ("Agents: Sessions", "Ctrl+E, 2", "agents"), ("Agents: Chat", "Ctrl+E, 4", "chat"),
-    ("Tickets: Board", "Ctrl+E, 5", "tickets"), ("Terminal", "Ctrl+E, 7", "terminal"),
-    ("Show Visualization", "Ctrl+E, 6", "visualizations"), ("Find Usages: Show", "Ctrl+E, 3", "show_bottom"),
-    ("Execution Graph from Here", "", "exec_graph"), ("Execution Graph: What Leads Here", "", "exec_callers"),
-    ("Execution Graph of Method…", "", "exec_find"),
+    ("Find Usages: Show", "Ctrl+E, 3", "show_bottom"),
 ]
 
 
@@ -219,292 +211,6 @@ class Doc(ModalScreen):
 class Shown(Static):
     """A read-only text in an editor tab (blame): it scrolls with the keys."""
     can_focus = True
-
-
-# ------------------------------------------------------------------------------------------- agents
-class AgentsScreen(Screen):
-    """Agents (2) and Chat (4): the project's agent sessions on the left, the chosen one's chat on the right, the
-    input under it. Enter sends; Tab moves between the list, the chat and the input; F the session's
-    visualizations; N a new session (nspace runs it); Esc back to the code."""
-    BINDINGS = [Binding("escape", "app.pop_screen", show=False), Binding("tab", "focus_next", show=False),
-                Binding("shift+tab", "focus_previous", show=False),
-                Binding("ctrl+o", "files", "Visualizations", priority=True),
-                Binding("ctrl+n", "new", "New session", priority=True),
-                Binding("ctrl+a", "archived", "Archived", priority=True)]
-    DEFAULT_CSS = """
-    AgentsScreen { layout: vertical; }
-    AgentsScreen #ag-top { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
-    AgentsScreen #ag-main { height: 1fr; }
-    AgentsScreen #ag-list { width: 38; border-right: solid $panel-lighten-2; }
-    AgentsScreen #ag-chat { width: 1fr; padding: 0 1; }
-    AgentsScreen #ag-act { height: auto; max-height: 5; color: $text-muted; padding: 0 1; background: $panel; }
-    AgentsScreen #ag-input { height: 3; }
-    """
-
-    def __init__(self, ide, chat: bool = False):
-        super().__init__()
-        self.ide, self.focus_chat = ide, chat
-        self.rows: list[dict] = []
-        self.sel: dict | None = None
-        self.archived = False
-        self.count = -1
-        self.timer = None
-
-    def compose(self) -> ComposeResult:
-        yield Static("Agents — Enter: choose · Tab: chat / input · Ctrl+O visualizations · Ctrl+N new · Esc back", id="ag-top")
-        with Horizontal(id="ag-main"):
-            yield OptionList(id="ag-list")
-            with Vertical():
-                yield VerticalScroll(Static("", id="ag-log"), id="ag-chat")
-                yield Static("", id="ag-act")
-                yield Input(placeholder="message to the agent (Enter: send; /skill args)", id="ag-input")
-
-    def root(self) -> str:
-        p = self.ide.core.projects.get(self.ide.project or "")
-        return p.root if p else os.getcwd()
-
-    async def on_mount(self):
-        await self.load()
-        sid = self.ide.core.state.get("settings", {}).get("agent_sel", {}).get(self.root())
-        self.sel = next((r for r in self.rows if r["id"] == sid), self.rows[0] if self.rows else None)
-        await self.pull()
-        (self.query_one("#ag-input") if self.focus_chat else self.query_one("#ag-list")).focus()
-        self.timer = self.set_interval(1.5, self.pull)     # the chat grows while it is shown (stopped with the screen)
-
-    async def load(self):
-        try:
-            r = await self.ide.core.plugin_rpc("agents", "sessions", {"root": self.root(), "archived": self.archived})
-        except Exception as e:  # noqa: BLE001
-            self.query_one("#ag-log", Static).update(f"Agents: {e}")
-            return
-        flat = []
-
-        def add(xs, depth):
-            for x in xs:
-                flat.append({**x, "depth": depth})
-                add(x.get("sessions") or [], depth + 1)
-        add(r.get("sessions") or [], 0)
-        self.rows = flat
-        ol = self.query_one("#ag-list", OptionList)
-        ol.clear_options()
-        ol.add_options([Option(Text.assemble(("  " * x["depth"] + ("● " if x.get("active") else "○ "), "green" if x.get("active") else "dim"),
-                                             (x["title"], "bold"), (f"  {_when(x.get('last_seen'))}", "dim"))) for x in flat])
-        if self.sel:
-            i = next((k for k, x in enumerate(flat) if x["id"] == self.sel["id"]), None)
-            if i is not None:
-                ol.highlighted = i
-
-    @on(OptionList.OptionSelected, "#ag-list")
-    async def chosen(self, ev):
-        self.sel = self.rows[ev.option_index]
-        self.ide.core.state.setdefault("settings", {}).setdefault("agent_sel", {})[self.root()] = self.sel["id"]
-        self.ide.core.save_soon()
-        self.ide.core.set_agent_session(self.sel["id"])
-        self.count = -1
-        await self.pull()
-        self.query_one("#ag-input").focus()
-
-    async def pull(self):
-        if not self.sel:
-            self.query_one("#ag-log", Static).update("No agent sessions in this project. Ctrl+N starts one.")
-            return
-        try:
-            r = await self.ide.core.plugin_rpc("agents", "chat", {"id": self.sel["id"]})
-        except Exception as e:  # noqa: BLE001
-            self.query_one("#ag-log", Static).update(str(e))
-            return
-        msgs = (r.get("messages") or []) + [{"role": "queued", "text": q["text"], "ts": q.get("ts")} for q in r.get("queued") or []]
-        if len(msgs) != self.count:
-            self.count = len(msgs)
-            self.query_one("#ag-log", Static).update(render_chat(msgs, self.sel["title"]))
-            self.query_one("#ag-chat", VerticalScroll).scroll_end(animate=False)
-        pr = r.get("progress") or {}
-        act = Text()
-        if pr.get("working"):
-            act.append("The agent is working", style="bold")
-            if pr.get("started"):
-                s = int(max(0, time.time() - pr["started"]))
-                act.append(f"  {s // 60}:{s % 60:02d}", style="dim")
-            for t in pr.get("running") or []:
-                act.append(f"\n  {t.get('name', t) if isinstance(t, dict) else t}", style="dim")
-        elif msgs:
-            act.append("The agent waits for you", style="dim")
-        d = r.get("delivery")
-        if d in ("restart", "none"):
-            act.append(f"\n  delivery: {d} — the session gets messages after a restart" if d == "restart"
-                       else "\n  nothing of nspace runs in this session: messages wait", style="yellow")
-        self.query_one("#ag-act", Static).update(act)
-
-    @on(Input.Submitted, "#ag-input")
-    async def send(self, ev):
-        text = ev.value.strip()
-        if not text:
-            return
-        try:
-            if self.sel:
-                await self.ide.core.plugin_rpc("agents", "send", {"id": self.sel["id"], "text": text})
-            else:
-                r = await self.ide.core.plugin_rpc("agents", "start", {"root": self.root(), "text": text})
-                self.sel = {"id": r["id"], "title": r.get("title") or r["id"][:8]}
-                await self.load()
-        except Exception as e:  # noqa: BLE001
-            self.ide.notify(str(e), severity="error")
-            return
-        ev.input.value = ""
-        self.count = -1
-        await self.pull()
-
-    async def action_new(self):
-        self.sel = None
-        self.query_one("#ag-log", Static).update("A new session: write the first message (nspace runs it).")
-        self.query_one("#ag-input").focus()
-
-    async def action_archived(self):
-        self.archived = not self.archived
-        await self.load()
-
-    async def action_files(self):
-        if not self.sel:
-            return
-        try:
-            r = await self.ide.core.plugin_rpc("agents", "files", {"id": self.sel["id"]})
-        except Exception as e:  # noqa: BLE001
-            return self.ide.notify(str(e), severity="error")
-        rows = r.get("visualizations") or []
-
-        async def src(q):
-            return [v for v in rows if not q or q.lower() in f"{v.get('title')} {v['id']}".lower()]
-        self.ide._pick("Visualizations of the session", src,
-                       lambda v, q: Text.assemble(("▶ " + (v.get("title") or v["id"]), "bold" if v.get("exists") else "dim"),
-                                                  (f"  {v['id']}{'' if v.get('exists') else ' · not saved'}", "dim")),
-                       lambda v: self.ide.call_later(self.ide.play_visualization, v["id"]), allow_empty=True)
-
-
-def render_chat(msgs: list[dict], title: str) -> Text:
-    out = Text()
-    out.append(f"{title}\n\n", style="bold")
-    for m in msgs:
-        role, txt = m.get("role"), (m.get("text") or "").strip()
-        if role == "user":
-            out.append("You  ", style="bold #6c9ef8")
-            out.append(_when(m.get("ts")) + "\n", style="dim")
-            out.append(txt + "\n\n")
-        elif role == "queued":
-            out.append("You (waiting)\n", style="italic #6c9ef8")
-            out.append(txt + "\n\n", style="dim")
-        elif role == "assistant":
-            out.append("Agent  ", style="bold green")
-            out.append(_when(m.get("ts")) + "\n", style="dim")
-            out.append(txt + "\n\n")
-        elif role == "tool":
-            out.append(f"  · {txt or m.get('name') or 'tool'}\n", style="dim")
-        elif role == "viz":
-            out.append(f"  ▶ visualization {m.get('title') or m.get('id')} (Ctrl+O to play)\n", style="#b46cff")
-        elif role == "walk":
-            out.append("  ▶ a walk through the code:\n", style="#b46cff")
-            for i, st in enumerate(m.get("steps") or []):
-                out.append(f"     {i + 1}. {os.path.basename(st.get('file') or '')}:{st.get('line') or ''}  {st.get('say') or ''}\n", style="dim")
-        elif role == "static":
-            out.append(f"  · static analysis: {m.get('tool')}\n", style="dim")
-        elif role == "note":
-            out.append(f"  — {txt} —\n", style="dim italic")
-    return out
-
-
-# ------------------------------------------------------------------------------------------- tickets
-class TicketsScreen(Screen):
-    """The tickets board as a list: lane (person) → column → tickets. Enter opens a ticket; Ctrl+S sends a message
-    to its agent session; Ctrl+U queues it for attention; R reloads; Esc back."""
-    BINDINGS = [Binding("escape", "app.pop_screen", show=False), Binding("ctrl+s", "send", "Send to its agent", priority=True),
-                Binding("ctrl+u", "queue", "Queue", priority=True), Binding("f5", "reload", "Reload", priority=True)]
-    DEFAULT_CSS = """
-    TicketsScreen #tk-top { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
-    TicketsScreen Tree { height: 1fr; }
-    """
-
-    def __init__(self, ide):
-        super().__init__()
-        self.ide = ide
-
-    def compose(self) -> ComposeResult:
-        yield Static("Tickets — Enter: open · Ctrl+S: message its agent · Ctrl+U: queue · F5: reload · Esc back", id="tk-top")
-        yield Tree("tickets", id="tk-tree")
-
-    async def on_mount(self):
-        self.query_one(Tree).show_root = False
-        await self.action_reload()
-        self.query_one(Tree).focus()
-
-    async def action_reload(self):
-        tree = self.query_one(Tree)
-        tree.clear()
-        try:
-            b = await self.ide.core.plugin_rpc("tickets", "board", {})
-        except Exception as e:  # noqa: BLE001
-            tree.root.add_leaf(str(e))
-            return
-        cols = {c["id"]: c["title"] for c in b.get("columns") or []}
-        if b.get("queue"):
-            q = tree.root.add(Text("Queue", style="bold yellow"), expand=True)
-            for x in b["queue"]:
-                q.add_leaf(Text.assemble((x.get("ticket_key") or "", "bold"), (f"  {x.get('reason') or x.get('title') or ''}", "")),
-                           data={"key": x.get("ticket_key")})
-        lanes = b.get("lanes") or ([{"name": "List", "tickets": b.get("list") or []}] if b.get("list") else [])
-        for ln in lanes:
-            n = tree.root.add(Text.assemble((ln["name"], "bold"), (f"  {len(ln['tickets'])}", "dim")), expand=bool(ln.get("me")))
-            by: dict = {}
-            for t in ln["tickets"]:
-                by.setdefault(t.get("column"), []).append(t)
-            for cid, ts in by.items():
-                cn = n.add(Text(cols.get(cid) or cid or "—", style="italic"), expand=True)
-                for t in ts:
-                    cn.add_leaf(Text.assemble((t["key"], "bold"), (f"  {t.get('summary') or t.get('title') or ''}", ""),
-                                              (f"  {t.get('status') or ''}", "dim")), data=t)
-        if b.get("candidates"):
-            c = tree.root.add(Text("Candidates", style="bold"), expand=False)
-            for x in b["candidates"]:
-                c.add_leaf(Text.assemble((x.get("key") or x.get("title") or "", "bold"), (f"  {x.get('summary') or x.get('reason') or ''}", "")),
-                           data={"key": x.get("key")} if x.get("key") else None)
-
-    def _key(self):
-        n = self.query_one(Tree).cursor_node
-        return (n.data or {}).get("key") if n and isinstance(n.data, dict) else None
-
-    @on(Tree.NodeSelected)
-    async def opened(self, ev):
-        key = (ev.node.data or {}).get("key") if isinstance(ev.node.data, dict) else None
-        if not key:
-            return
-        try:
-            t = await self.ide.core.plugin_rpc("tickets", "ticket", {"key": key})
-        except Exception as e:  # noqa: BLE001
-            return self.ide.notify(str(e), severity="error")
-        md = [f"**{t.get('status') or ''}** · {t.get('assignee_name') or 'unassigned'}", ""]
-        for p in t.get("prs") or []:
-            md.append(f"- PR {p.get('id')}: {p.get('title')} ({p.get('state')}, CI {p.get('ci_state') or '-'})")
-        for s in t.get("sessions") or []:
-            md.append(f"- session {s['name']} {'(active)' if s.get('active') else ''}")
-        md += ["", t.get("description") or ""]
-        self.app.push_screen(Doc(f"{key}: {t.get('summary') or t.get('title') or ''}", "\n".join(md)))
-
-    def action_send(self):
-        key = self._key()
-        if not key:
-            return
-
-        async def go(text):
-            if not text:
-                return
-            r = await self.ide.core.plugin_rpc("tickets", "send", {"key": key, "text": text})
-            self.ide.notify("sent" if r.get("sent") else "no agent session for this ticket", severity="information" if r.get("sent") else "warning")
-        from nspace.ide.tui import Prompt
-        self.app.push_screen(Prompt(f"Message to the agent of {key}"), lambda v: self.ide.call_later(go, v))
-
-    async def action_queue(self):
-        key = self._key()
-        if key:
-            await self.ide.core.plugin_rpc("tickets", "queue_add", {"key": key})
-            await self.action_reload()
 
 
 # ------------------------------------------------------------------------------------------- the mixin
@@ -899,10 +605,15 @@ class Extra:
     def panels(self) -> list[tuple[str, str, str]]:
         # digits only: a letter starts the filter (the window's letters - T Terminal - need Ctrl, which a terminal
         # does not deliver with a digit or a letter in the switcher)
-        return [("1", "Project", "toggle_tree('project')"), ("2", "Agents", "agents"), ("3", "Find Usages", "show_bottom"),
-                ("4", "Chat", "chat"), ("5", "Tickets", "tickets"), ("6", "Visualizations", "visualizations"),
-                ("7", "Terminal", "terminal"), ("8", "Bookmarks", "bookmarks"), ("9", "Git history", "git_history"),
-                ("0", "Commit", "toggle_tree('commit')")]
+        own = [("1", "Project", "toggle_tree('project')"), ("3", "Find Usages", "show_bottom"), ("8", "Bookmarks", "bookmarks"),
+               ("9", "Git history", "git_history"), ("0", "Commit", "toggle_tree('commit')")]
+        taken = {k for k, _, _ in own}
+        plug = []
+        for k, t, w in self.plugins.panels():      # the IDE's own digits win, then the plugin loaded first; the rest: F1
+            if k not in taken:
+                taken.add(k)
+                plug.append((k, t, f"plugin('{w}')"))
+        return sorted(own + plug, key=lambda x: (x[0] == "0", x[0]))
 
     def action_show_bottom(self):
         if not self.query_one("#bottom-tree", Tree).root.children:
@@ -910,167 +621,39 @@ class Extra:
         self.query_one("#bottom").remove_class("hidden")
         self.query_one("#bottom-tree", Tree).focus()
 
-    def action_agents(self):
-        self.push_screen(AgentsScreen(self))
+    # ---------------------------------------------------------------- the plugins (tui_host.py)
+    def action_plugin(self, what: str):
+        self.call_later(self.plugins.do, what)
 
-    def action_chat(self):
-        self.push_screen(AgentsScreen(self, chat=True))
-
-    def action_tickets(self):
-        self.push_screen(TicketsScreen(self))
-
-    # ---------------------------------------------------------------- terminal: the shell in this terminal
-    async def action_terminal(self):
-        p = self.core.projects.get(self.project or "")
-        cwd = p.root if p else os.getcwd()
-        if os.name == "nt":
-            shell = [shutil.which("pwsh") or shutil.which("powershell") or os.environ.get("COMSPEC", "cmd.exe"), "-NoLogo"] \
-                if (shutil.which("pwsh") or shutil.which("powershell")) else [os.environ.get("COMSPEC", "cmd.exe")]
-        else:
-            shell = [os.environ.get("SHELL") or "/bin/sh"]
-        with self.suspend():
-            print(f"\n  nspace: a shell in {cwd}. exit returns to the IDE.\n", flush=True)
-            env = {**os.environ, "NSPACE_IDE_SHELL": "1"}
-            await asyncio.to_thread(subprocess.call, shell, cwd=cwd, env=env)
-        self.refresh()
-
-    # ---------------------------------------------------------------- the visualizer: its terminal player
-    async def action_visualizations(self):
-        try:
-            r = await self.core.plugin_rpc("visualizer", "scenarios", {})
-        except Exception as e:  # noqa: BLE001
-            return self.notify(str(e), severity="warning")
-        if not r.get("configured"):
-            return self.notify("exec-visualizer is not configured", severity="warning")
-        self._viz = r
-        rows = r.get("scenarios") or []
-
-        async def src(q):
-            return [x for x in rows if not q or q.lower() in f"{x['id']} {x.get('title') or ''}".lower()]
-        self._pick("Show Visualization (plays in this terminal; Q returns)", src,
-                   lambda x, q: Text.assemble(("▶ " + (x.get("title") or x["id"]), "bold"), (f"  {x['id']} · {x.get('kind') or ''} · {x.get('steps') or 0} steps", "dim")),
-                   lambda x: self.call_later(self.play_visualization, x["id"]), allow_empty=True)
-
-    async def play_visualization(self, sid: str, step: int | None = None):
-        r = getattr(self, "_viz", None)
-        if not r:
-            try:
-                r = self._viz = await self.core.plugin_rpc("visualizer", "scenarios", {})
-            except Exception as e:  # noqa: BLE001
-                return self.notify(str(e), severity="warning")
-        node = shutil.which("node")
-        tool = os.path.join(r.get("viewer") or "", "tools", "term.js")
-        if not node or not os.path.isfile(tool):
-            return self.notify("the terminal player needs Node.js (node) and the visualizer's tools/term.js", severity="error")
-        self._last_viz = sid
-        with self.suspend():
-            env = {**os.environ, "EXECVIZ_DATA": r.get("data") or ""}
-            print(f"\n  {sid}: Space pause · ←/→ steps · Q back to the IDE\n", flush=True)
-            await asyncio.to_thread(subprocess.call, [node, tool, sid], cwd=r.get("viewer"), env=env)
-        self.refresh()
-
-    # ---------------------------------------------------------------- the execution graph (analysis plugin)
-    async def action_exec_graph(self, direction: str = "out"):
-        h = self._here()
-        p = self.core.projects.get(self.project or "")
-        if not h or not p:
-            return
-        try:
-            g = await self.core.plugin_rpc("analysis", "graph", {"root": p.root, "start": {"file": h["file"], "line": h["line"]},
-                                                                 "direction": direction})
-        except Exception as e:  # noqa: BLE001
-            return self.notify(str(e), severity="warning")
-        self.show_graph(g, "What leads to" if direction == "in" else "Execution graph from")
-
-    def action_exec_callers(self):
-        self.call_later(self.action_exec_graph, "in")
-
-    def action_exec_find(self):
-        p = self.core.projects.get(self.project or "")
-        if not p:
-            return
-
-        async def src(q):
-            if len(q) < 2:
-                return []
-            return await self.core.plugin_rpc("analysis", "find", {"root": p.root, "query": q})
-
-        async def take(m):
-            g = await self.core.plugin_rpc("analysis", "graph", {"root": p.root, "start": m["id"]})
-            self.show_graph(g, "Execution graph of")
-        self._pick("Execution Graph of Method (Class.method)", src, lambda m, q: Text.assemble((m.get("label") or m["id"], "bold"), (f"  {m.get('path') or ''}", "dim")),
-                   lambda m: self.call_later(take, m))
-
-    def show_graph(self, g: dict, title: str):
-        nodes = {n["id"]: n for n in g.get("nodes") or []}
-        out: dict = {}
-        for e in g.get("edges") or []:
-            a, b = (e["dst"], e["src"]) if g.get("direction") == "in" else (e["src"], e["dst"])
-            out.setdefault(a, []).append((e, b))
+    def show_tree(self, title: str, roots: list[dict]):
+        """A plugin's tree in the bottom panel: {label, path, line, children, expand}; Enter on a node with a path opens it."""
         bt = self.query_one("#bottom-tree", Tree)
         bt.clear()
-        root = nodes.get(g.get("root"))
-        base = g.get("project") or (self.core.projects[self.project].root if self.project in self.core.projects else "")
 
-        def where(n, line=None):
-            path = n.get("path") or ""
-            if path and not os.path.isabs(path) and base:
-                path = os.path.join(base, path)
-            return {"path": path, "abs_path": path, "line": line or n.get("line")}
-
-        def lab(n, e=None):
-            t = Text()
-            if e:
-                t.append(f"{e['kind']}{'(' + e['label'] + ')' if e.get('label') else ''} ", style="dim")
-            t.append(n["label"], style="bold")
-            t.append(f"  {os.path.basename(n.get('path') or '')}:{n.get('line') or ''}", style="dim")
-            return t
-        seen = set()
-
-        def add(tn, nid, depth):
-            if nid in seen or depth > 12:
-                return
-            seen.add(nid)
-            for e, b in out.get(nid, []):
-                n = nodes.get(b)
-                if not n:
-                    continue
-                data = where(n, e.get("line"))
-                kids = out.get(b)
-                c = tn.add(lab(n, e), data=data, expand=depth < 2) if kids and b not in seen else tn.add_leaf(lab(n, e), data=data)
-                if kids:
-                    add(c, b, depth + 1)
-        if root:
-            top = bt.root.add(lab(root), data=where(root), expand=True)
-            add(top, root["id"], 0)
-        self.query_one("#bottom-title", Static).update(f"{title} {root['label'] if root else ''} — {len(nodes)} nodes"
-                                                       f"{' (cut)' if g.get('truncated') else ''}")
+        def add(tn, n):
+            lab = n.get("label") or ""
+            data = {"path": n["path"], "abs_path": n["path"], "line": n.get("line")} if n.get("path") else None
+            kids = n.get("children") or []
+            c = tn.add(lab, data=data, expand=bool(n.get("expand"))) if kids else tn.add_leaf(lab, data=data)
+            for k in kids:
+                add(c, k)
+        for r in roots:
+            add(bt.root, r)
+        self.query_one("#bottom-title", Static).update(title)
         self.query_one("#bottom").remove_class("hidden")
         bt.focus()
 
     # ---------------------------------------------------------------- what plugins push to the window
     def on_plugin_event(self, ev: dict):
-        topic, d = ev.get("topic") or "", (ev.get("data") or {}).get("data") or {}
-        if topic == "ui.visualizer.open" and d.get("id"):
-            self._last_viz = d["id"]
-            self.notify(f"Visualization {d['id']} is ready: Ctrl+E, 6 plays it in this terminal", title="visualizer", timeout=12)
-        elif topic.startswith("ui.tickets.") and isinstance(self.screen, TicketsScreen):
-            self.call_later(self.screen.action_reload)
+        self.plugins.on_event(ev)
 
     async def ide_command(self, command: str, args: dict):
         """An agent's ide.* command: the ones the terminal can do; the others say it cannot."""
         if command == "ide.command":
             cid, a = args.get("id"), args.get("args") or {}
-            if cid in ("viz", "visualizer.open") and a.get("id"):
-                self._last_viz = a["id"]
-                self.notify(f"Visualization {a['id']}: Ctrl+E, 6 plays it", title="agent", timeout=12)
-                return {"shown": "notified (the terminal IDE plays it on Ctrl+E, 6)"}
-            if cid == "exec.graph.show" and a.get("graph"):
-                self.show_graph(a["graph"], a.get("title") or "Execution graph")
-                return {"shown": True}
-            if cid == "agents.chat.send" and a.get("text"):
-                await self.core.agent_send(a["text"], a.get("session"))
-                return {"sent": True}
+            if cid in self.plugins.commands:
+                r = await self.plugins.run_command(cid, a)
+                return r if r is not None else {"ran": cid}
             act = getattr(self, "action_" + str(cid).replace("-", "_").replace(".", "_"), None)
             if act:
                 r = act()
@@ -1108,4 +691,4 @@ class SecretPrompt(ModalScreen):
         self.dismiss(ev.value)
 
 
-__all__ = ["Extra", "EXTRA_BINDINGS", "EXTRA_ACTIONS", "FindBar", "AgentsScreen", "TicketsScreen", "render_chat"]
+__all__ = ["Extra", "EXTRA_BINDINGS", "EXTRA_ACTIONS", "FindBar", "Doc", "Shown", "SecretPrompt"]
