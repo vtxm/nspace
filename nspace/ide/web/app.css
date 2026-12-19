@@ -275,6 +275,15 @@ body.dragging iframe { pointer-events: none; }
 .btn.pri { background: var(--acc); border-color: var(--acc); color: #fff; }
 
 /* commit panel */
+/* the Commit view: the files scroll, the message, Commit and Rollback stay at the bottom of the panel */
+#left-body.commit { display: flex; flex-direction: column; overflow: hidden; }
+#left-body.commit > .tree { flex: 1; overflow: auto; min-height: 0; }
+.commit-bar { display: flex; align-items: center; gap: 8px; }
+.commit-bar .btn.none { opacity: .7; }
+.tree .row.cur { outline: 1px dotted var(--mut); outline-offset: -1px; }
+.dialog.rollback { min-width: min(560px, 90vw); }
+.dialog.rollback .rb-list { max-height: 40vh; overflow: auto; font-family: var(--mono, monospace); font-size: .92em; margin: 8px 0;
+  padding: 6px 8px; background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; }
 .commit-box { border-top: 1px solid var(--border); padding: 8px; display: flex; flex-direction: column; gap: 6px; flex: none; }
 .commit-box textarea { min-height: 70px; resize: vertical; }
 

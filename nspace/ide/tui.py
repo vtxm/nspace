@@ -26,15 +26,16 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import ContentSwitcher, Input, OptionList, Static, TextArea, Tree
+from textual.widgets import Button, ContentSwitcher, Input, OptionList, Static, TextArea, Tree
 from textual.widgets.option_list import Option
 from textual.widgets.text_area import Selection
 
 from nspace.ide.core import IdeCore
 from nspace.ide.tui_host import TuiPlugins
-from nspace.ide.tui_edit import CodeArea
+from nspace.ide.tui_edit import CodeArea, use_editor_theme
 from nspace.ide.tui_keys import remap
 from nspace.ide.tui_split import Splitter
+from nspace.ide.tui_commit import COMMIT_CSS, CommitMixin, commit_box
 from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
 
 
@@ -46,7 +47,23 @@ def click(action: str) -> Style:
 TS_LANG = {"java": "java", "python": "python", "javascript": "javascript", "typescript": "javascript", "json": "json",
            "markdown": "markdown", "toml": "toml", "yaml": "yaml", "xml": "xml", "html": "html", "css": "css",
            "sql": "sql", "shell": "bash", "rust": "rust", "go": "go", "kotlin": "kotlin"}
-STATUS_STYLE = {"untracked": "red", "added": "green", "modified": "#6c9ef8", "deleted": "grey50 strike", "conflict": "yellow"}
+def status_style(status) -> str:
+    """The style of a file by its git status, its color readable on the current theme."""
+    from textual.app import active_app
+
+    from nspace.ide.tui_theme import fit
+    st = STATUS_STYLE.get(status or "", "")
+    try:
+        app = active_app.get()
+    except LookupError:
+        return st
+    if not st:
+        return st
+    color, *rest = st.split(" ")
+    return " ".join([fit(color, app), *rest])
+
+
+STATUS_STYLE = {"untracked": "#e06c75", "added": "#73c991", "modified": "#8cb4ff", "deleted": "#9a9a9a strike", "conflict": "#e5c07b"}
 
 # Kotlin: tree-sitter-kotlin ships no highlight query; these patterns are tried one by one and the ones the
 # installed grammar does not know are dropped (node names differ between grammar versions).
@@ -115,7 +132,7 @@ class Picker(ModalScreen):
     Picker OptionList { height: auto; max-height: 20; border: none; }
     Picker.wide OptionList { height: 40%; max-height: 40%; }
     Picker #preview { height: 1fr; border-top: solid $panel-lighten-2; }
-    Picker #info { color: $text-muted; padding: 0 1; height: 1; }
+    Picker #info { color: auto 75%; padding: 0 1; height: 1; }
     """
 
     def __init__(self, title, source, render, value="", preview=None, initial=0, allow_empty=False):
@@ -136,6 +153,8 @@ class Picker(ModalScreen):
 
     def on_mount(self):
         self.query_one(Input).focus()
+        if self.preview:
+            use_editor_theme(self.query_one("#preview", TextArea))
         if self.value or self.allow_empty:
             self.reload()
 
@@ -169,7 +188,12 @@ class Picker(ModalScreen):
             if isinstance(res, dict):
                 info, res = res.get("info", ""), res.get("rows", [])
             self.rows = list(res)
-            self.query_one("#info", Static).update(info or f"{len(self.rows)}")
+            infos = self.query("#info")
+            if not infos:                       # closed while it searched: its widgets are gone
+                return
+            infos.first(Static).update(info or f"{len(self.rows)}")
+        if not self.query(OptionList):
+            return
         ol = self.query_one(OptionList)
         ol.clear_options()
         ol.add_options([Option(self.render_row(r, q)) for r in self.rows])
@@ -256,17 +280,18 @@ class Prompt(ModalScreen):
 
 
 # ------------------------------------------------------------------------------------------- the app
-class IdeTui(Extra, App):
+class IdeTui(CommitMixin, Extra, App):
     TITLE = "nspace"
     CSS = """
     Screen { layout: vertical; }
-    #top { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
+    #top { height: 1; background: $panel; color: auto 75%; padding: 0 1; }
     #main { height: 1fr; }
     #left { width: 34; }
     #left.hidden, #bottom.hidden { display: none; }
     #left-title { height: 1; background: $panel; padding: 0 1; text-style: bold; }
     #tree { height: 1fr; }
     #left-views { height: 1fr; }
+    """ + COMMIT_CSS + """
     #center { width: 1fr; }
     #right { width: 56; }
     #right.hidden { display: none; }
@@ -282,10 +307,17 @@ class IdeTui(Extra, App):
                                           link-color: $text; link-color-hover: $text; link-background: transparent; }
     #bottom-tree { height: 1fr; }
     #bottom-views { height: 1fr; }
-    #status { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
+    #status { height: 1; background: $panel; color: auto 75%; padding: 0 1; }
+    /* readable in every theme (nspace/ide/tui_theme.py; the check: tests/test_tui.py): the muted texts of the bars
+       and the placeholders lighter (darker on a light theme), the colored buttons' text black or white */
+    #top, #status { color: auto 80%; link-color: auto 90%; link-color-hover: auto 100%; }
+    #left-title { color: auto 95%; }
+    Tree > .tree--cursor { color: auto 100%; }
+    Input > .input--placeholder, TextArea > .text-area--placeholder { color: auto 62%; }
+    Button.-primary, Button.-warning, Button.-error, Button.-success { color: auto 100%; }
     TextArea { border: none; padding: 0; }
     .diff { padding: 0 1; }
-    #welcome { padding: 2 4; color: $text-muted; }
+    #welcome { padding: 2 4; color: auto 75%; }
     """
     BINDINGS = [
         Binding("ctrl+q", "leader", "Ctrl+Q…", priority=True),
@@ -335,6 +367,12 @@ class IdeTui(Extra, App):
 
     def __init__(self, core: IdeCore, paths: list[str] | None = None, connect: bool = True):
         super().__init__()
+        # dim text drawn by the IDE, not by the terminal (Windows Terminal's faint is half the color: unreadable on
+        # the dark themes): 70% of the color over its background (nspace/ide/tui_theme.py checks it)
+        from textual.filter import DimFilter
+
+        from nspace.ide.tui_theme import DIM
+        self._filters.append(DimFilter(DIM))
         self.connect = connect
         self.ready_at = None
         self.core = core
@@ -363,6 +401,7 @@ class IdeTui(Extra, App):
                 yield Splitter("#left", side="right", min_size=12, on_change=lambda n: self.keep_size("left", n))
                 yield Static("Project", id="left-title")
                 yield ContentSwitcher(Tree("", id="tree"), id="left-views", initial="tree")
+                yield from commit_box()
             with Vertical(id="center"):
                 yield Static("", id="tabs")
                 with ContentSwitcher(id="editors", initial="welcome"):
@@ -382,6 +421,7 @@ class IdeTui(Extra, App):
 
     async def on_mount(self):
         self.theme = self.core.state.get("settings", {}).get("tui_theme", "textual-dark")
+        self.theme_changed_signal.subscribe(self, lambda _t: self.render_tabs())    # the active tab's colors
         sizes = self.core.state.get("settings", {}).get("tui_sizes", {})
         if sizes.get("left"):
             self.query_one("#left").styles.width = int(sizes["left"])
@@ -506,7 +546,19 @@ class IdeTui(Extra, App):
             ta.selection = Selection((line, col), (el, ec))
         else:
             ta.selection = Selection((line, col), (line, col))
-        ta.scroll_cursor_visible(center=True)
+        self.center_range(ta, line, ta.selection.end[0])
+
+    def center_range(self, ta: TextArea, a: int, b: int):
+        """The lines a..b (0-based) in the middle of the editor, all of them (taller than it: a near the top), once it
+        is laid out - where the user looks, not at an edge."""
+        def go():
+            h = ta.scrollable_content_region.height
+            if h <= 1:
+                return self.set_timer(0.05, go)
+            lo, hi = min(a, b), max(a, b)
+            y = lo - 2 if hi - lo + 1 > h * 0.8 else (lo + hi + 1) // 2 - h // 2
+            ta.scroll_to(y=max(0, y), animate=False)
+        self.call_after_refresh(go)
 
     def render_tabs(self):
         out = Text()
@@ -518,7 +570,7 @@ class IdeTui(Extra, App):
                 continue                    # each project shows its own tabs
             i = len(self._tab_paths)
             self._tab_paths.append(p)
-            style = "reverse bold" if p == self.active else ""
+            style = f"bold on {self.current_theme.background or '#121212'}" if p == self.active else ""
             out.append(f" {t.name}{' •' if t.dirty else ''}{' (diff)' if t.kind == 'diff' else ''}",
                        style=Style.parse(style or "none") + click(f"tab_click({i})"))
             out.append(" × ", style=Style.parse((style + " dim") if style else "dim") + click(f"tab_close({i})"))
@@ -632,22 +684,12 @@ class IdeTui(Extra, App):
         if not self.project:
             return
         p = self.core.project(self.project)
+        self.commit_ui()
         if self.left_mode == "commit":
-            self.query_one("#left-title", Static).update(f"Commit — {p.name}  (space: stage)")
-            r = await self.core.commit_tree(self.project)
-            staged = set(r["staged"])
-
-            def add(node, items):
-                for it in items:
-                    label = Text(("☑ " if it["rel"] in staged else "☐ ") if not it["dir"] else "", style="dim")
-                    label.append(it["name"], style=STATUS_STYLE.get(it.get("status"), ""))
-                    if it["dir"]:
-                        n = node.add(label, data=it, expand=True)
-                        add(n, it.get("children", []))
-                    else:
-                        node.add_leaf(label, data=it)
-            add(tree.root, r["tree"])
-            tree.cursor_line = 0
+            self.query_one("#left-title", Static).update(f"Commit — {p.name}")
+            line = max(tree.cursor_line, 0)
+            await self.fill_commit(tree)
+            tree.cursor_line = min(line, max(tree.last_line, 0))
             return
         self.query_one("#left-title", Static).update(p.name)
         self._restoring = True
@@ -738,7 +780,7 @@ class IdeTui(Extra, App):
         for ch in node.children:
             if isinstance(ch.data, dict):
                 s = (dirs if ch.data["dir"] else status).get(ch.data["rel"])
-                ch.set_label(Text(ch.data["name"], style=STATUS_STYLE.get(s, "")))
+                ch.set_label(Text(ch.data["name"], style=status_style(s)))
                 self._paint(ch, status)
 
     @on(Tree.NodeExpanded, "#tree")
@@ -755,17 +797,21 @@ class IdeTui(Extra, App):
     @on(Tree.NodeSelected, "#tree")
     async def tree_open(self, ev):
         d = ev.node.data
+        if self.left_mode == "commit":
+            return await self.commit_selected(ev.node)
         if not isinstance(d, dict) or d["dir"]:
             return
         p = self.core.project(self.project)
         if self.left_mode == "commit":
-            await self.open_diff(d["rel"])
+            await self.commit_selected(ev.node)
         else:
             await self.core.open_tab(p.abs(d["rel"]))
 
     async def on_event(self, event):
         if isinstance(event, events.Key):
             remap(event)                 # Ctrl+С in the Russian layout is Ctrl+C: the key's place, not its letter
+        elif isinstance(event, events.MouseDown) and self.left_mode == "commit":
+            self.commit_click(event)
         await super().on_event(event)
         if self.core.voice.get("state") == "recording":
             if isinstance(event, events.MouseUp) and event.y < self.size.height - 1:     # not the status line
@@ -791,6 +837,10 @@ class IdeTui(Extra, App):
 
     async def on_key(self, ev: events.Key):
         tree = self.query_one("#tree", Tree)
+        if ev.key == "ctrl+alt+z" and self.left_mode == "commit" and self.focused is not None \
+                and self.query_one("#left") in self.focused.ancestors_with_self:
+            ev.stop()
+            return await self.action_rollback()
         if self.focused is tree and tree.cursor_node is not None:
             n = tree.cursor_node
             if ev.key == "right" and n.allow_expand:
@@ -805,35 +855,30 @@ class IdeTui(Extra, App):
                 elif n.parent is not None and n.parent is not tree.root:
                     tree.move_cursor(n.parent)
                 ev.stop()
-            elif ev.key == "space" and self.left_mode == "commit" and isinstance(n.data, dict) and not n.data["dir"]:
-                r = await self.core.commit_tree(self.project)
-                await self.core.git_stage(self.project, [n.data["rel"]], n.data["rel"] not in r["staged"])
-                await self.render_left()
-                ev.stop()
-            elif ev.key == "c" and self.left_mode == "commit":
-                self.push_screen(Prompt("Commit message"), self._commit)
-                ev.stop()
+            elif self.left_mode == "commit" and await self.commit_key(ev, tree):
+                pass
             elif ev.key == "tab":
                 ed = self.active_editor()
                 if ed:
                     ed.focus()
                 ev.stop()
 
-    async def _commit(self, msg):
-        if not msg:
-            return
-        await self.autosave_all()
-        try:
-            await self.core.git_commit(self.project, msg)
-            self.notify("Committed")
-        except Exception as e:  # noqa: BLE001
-            self.notify(str(e), severity="error")
-        await self.render_left()
+    @on(Tree.NodeHighlighted, "#tree")
+    def _tree_highlighted(self, ev):
+        self.commit_highlighted(ev)
+
+    @on(Button.Pressed, "#commit-rollback")
+    async def _rollback_pressed(self):
+        await self.action_commit_button()
+
+    @on(Button.Pressed, "#commit-go")
+    async def _commit_pressed(self):
+        await self.action_commit()
 
     def action_toggle_tree(self, mode):
         left = self.query_one("#left")
-        tree = self.query_one("#tree", Tree)
-        if self.left_mode == mode and "hidden" not in left.classes and self.focused is tree:
+        if self.left_mode == mode and "hidden" not in left.classes and self.focused is not None \
+                and left in self.focused.ancestors_with_self and not self._area_cur().get("left"):
             left.add_class("hidden")
             ed = self.active_editor()
             if ed:
@@ -846,7 +891,8 @@ class IdeTui(Extra, App):
 
     async def _show_tree(self):
         await self.render_left()
-        self.query_one("#tree", Tree).focus()
+        # the Commit view: straight to the message, as in the window (Esc: the list of files)
+        self.query_one("#commit-msg" if self.left_mode == "commit" else "#tree").focus()
 
     async def action_reveal(self):
         if not self.active or not self.project:
@@ -1216,7 +1262,7 @@ class IdeTui(Extra, App):
             async def files(q):
                 fs = await self.core.git_commit_files(self.project, c["hash"])
                 return [f for f in fs if not q or q.lower() in f["rel"].lower()]
-            self._pick(f"{c['short']} {c['subject']}", files, lambda f, q: Text(f["rel"], style=STATUS_STYLE.get(f["status"], "")),
+            self._pick(f"{c['short']} {c['subject']}", files, lambda f, q: Text(f["rel"], style=status_style(f["status"])),
                        lambda f: self.call_later(self.open_diff, f["rel"], c["hash"]), allow_empty=True)
         import datetime as dt
         self._pick("Git History (message, author, e-mail, hash)", src,

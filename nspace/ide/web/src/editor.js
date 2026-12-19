@@ -563,6 +563,12 @@ export class Editor {
     slide(this.view, pos, ms);
   }
 
+  /** The lines line..end_line in the middle of the view, all of them (a range taller than the view: its start near
+   * the top), sliding over ms - where the user looks, not at an edge. */
+  showRange({ line, end_line }, ms = 350) {
+    slideRange(this.view, this.pos(line, 1), this.lineEnd(end_line || line), ms);
+  }
+
   /** Is the line on screen now (the user sees it without scrolling)? */
   lineVisible(line) { return posVisible(this.view, this.pos(line, 1)); }
 
@@ -717,6 +723,26 @@ function posVisible(v, pos) {
   if (!c) return false;
   const r = scrollerOf(v).getBoundingClientRect();
   return c.top >= r.top - 1 && c.bottom <= r.bottom + 1;
+}
+// slide the view so that from..to comes to the middle (from near the top when it is taller than the view); the
+// heights of lines not drawn yet are estimates: once there, it is set right again
+function slideRange(v, from, to, ms = 350, again = true) {
+  const sc = scrollerOf(v);
+  const off = v.documentTop - sc.getBoundingClientRect().top + sc.scrollTop;     // the document's top in the scroller
+  const a = v.lineBlockAt(from), b = v.lineBlockAt(to), h = sc.clientHeight;
+  const tall = b.bottom - a.top > h * 0.8;
+  const want = tall ? off + a.top - a.height * 2 : off + (a.top + b.bottom) / 2 - h / 2;
+  const target = Math.max(0, Math.min(sc.scrollHeight - h, want));
+  const start = sc.scrollTop, t0 = performance.now();
+  cancelAnimationFrame(sc._slide || 0);
+  const fix = () => { if (again) requestAnimationFrame(() => slideRange(v, from, to, 0, false)); };
+  if (!ms || Math.abs(target - start) < 2) { sc.scrollTop = target; fix(); return; }
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / ms), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    sc.scrollTop = start + (target - start) * e;
+    if (k < 1) sc._slide = requestAnimationFrame(step); else fix();
+  };
+  sc._slide = requestAnimationFrame(step);
 }
 // slide the view (ms, ease in-out) so that pos comes to the middle
 function slide(v, pos, ms = 350) {

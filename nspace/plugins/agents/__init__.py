@@ -477,6 +477,24 @@ def setup(ctx):
         login = f"& '{q}' auth login" if os.name == "nt" else f"'{exe}' auth login"
         return {"exe": exe, "status": status, "login": login}
 
+    @ctx.rpc("retry_last")
+    async def retry_last(args, call):
+        """After signing in: the session's last answer was "Not logged in" - its last message from the user goes
+        again, so the agent answers it now (nothing to retype)."""
+        sess = await s.sessions.resolve(args["id"])
+        if not sess or not sess.get("transcript"):
+            return {"retried": False}
+        msgs = (await asyncio.to_thread(read_chat, sess["transcript"], None))["messages"]
+        said = [m for m in msgs if m.get("role") in ("user", "assistant")]
+        if not said or said[-1].get("role") != "assistant" or not (said[-1].get("text") or "").strip().lower().startswith("not logged in"):
+            return {"retried": False}
+        last = next((m for m in reversed(said) if m.get("role") == "user" and (m.get("text") or "").strip()), None)
+        if not last:
+            return {"retried": False}
+        meta = {"source": "nspace-ide", "retry": "signed in", **({"frontend": call.frontend_id} if call.frontend_id else {})}
+        m = await s.sessions.send(sess["id"], last["text"].strip(), meta=meta, source="nspace-ide")
+        return {"retried": True, "id": m["id"], "text": last["text"].strip()}
+
     @ctx.rpc("skills")
     async def skills(args, call):
         """The skills a session in the project can run (the project's and the user's), and the permission modes."""

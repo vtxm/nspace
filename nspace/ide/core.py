@@ -917,6 +917,37 @@ class IdeCore:
         p._status = None
         return await self.commit_tree(pid)
 
+    async def git_rollback(self, pid: str, rels: list[str], delete_new: bool = False) -> dict:
+        """Rollback (as IDEA's): the files go back to HEAD, staged or not. A file new to git (added or untracked) is
+        only taken out of the index, or deleted when `delete_new` (the dialog asks). A folder means its changed files."""
+        p = self.project(pid)
+        if not p.git_root:
+            raise RuntimeError("not a git repository")
+        st = await self.git_status(pid, max_age=0)
+        want = set()
+        for r in rels:
+            r = r.strip("/")
+            want |= {x for x in st if x == r or x.startswith(r + "/")}
+        old = sorted(x for x in want if st[x] not in ("added", "untracked"))
+        new = sorted(x for x in want if st[x] in ("added", "untracked"))
+        for i in range(0, len(old), 200):
+            await git(p.root, "restore", "--source=HEAD", "--staged", "--worktree", "--", *old[i:i + 200])
+        added = [x for x in new if st[x] == "added"]
+        if added:
+            await git(p.root, "rm", "-q", "--cached", "--", *added)
+        deleted = []
+        if delete_new:
+            for x in new:
+                try:
+                    os.remove(p.abs(x))
+                    deleted.append(x)
+                except OSError:
+                    pass
+        p._status = None
+        self.emit("tree.changed", {"project": pid})
+        return {"restored": [p.abs(x) for x in old], "unstaged": added, "deleted": [p.abs(x) for x in deleted],
+                **await self.commit_tree(pid)}
+
     async def git_commit(self, pid: str, message: str) -> dict:
         p = self.project(pid)
         if not message.strip():

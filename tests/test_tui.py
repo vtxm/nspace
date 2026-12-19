@@ -109,6 +109,118 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.2)
             self.assertEqual(app.left_mode, "commit")
 
+    async def test_commit_view_selects_several_rolls_back_and_commits(self):
+        r = self.repo
+        (r / "src/B.java").write_text("class B {}\n")
+        sh(r, "git", "add", "src/B.java")
+        sh(r, "git", "commit", "-qm", "b")
+        (r / "src/B.java").write_text("class B { int b; }\n")
+        (r / "src/N.java").write_text("class N {}\n")
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.open(app, pilot, "src/B.java")
+            await pilot.press("ctrl+k")
+            await pilot.pause(0.3)
+            tree = app.query_one("#tree")
+            self.assertEqual(app.left_mode, "commit")
+            self.assertFalse(app.query_one("#commit-box").has_class("hidden"))
+            self.assertIs(app.focused, app.query_one("#commit-msg"))       # Ctrl+K: the message
+            self.assertEqual(app.picked_files(), [])                        # nothing selected until the user does
+            await pilot.press("escape")                                     # Esc: the files
+            rows = {n.data["rel"]: n for n in app._commit_nodes()}
+            self.assertEqual(set(rows), {"src", "src/A.java", "src/B.java", "src/N.java"})
+            # a click picks one row; Shift+Down makes a range
+            tree.move_cursor(rows["src/A.java"])
+            await pilot.pause(0.1)
+            self.assertEqual(app.picked_files(), ["src/A.java"])
+            await pilot.press("shift+down")
+            await pilot.pause(0.1)
+            self.assertEqual(app.picked_files(), ["src/A.java", "src/B.java"])
+            self.assertIn("3 changed, 0 staged, 2 selected", str(app.query_one("#commit-count").render()))
+            # Ctrl+click adds one more, then takes it away
+            app.commit_click(type("E", (), {"ctrl": True, "shift": False, "screen_x": 1, "screen_y": 9})())
+            await app.commit_selected(rows["src/N.java"])
+            self.assertEqual(app.picked_files(), ["src/A.java", "src/B.java", "src/N.java"])
+            app.commit_click(type("E", (), {"ctrl": True, "shift": False, "screen_x": 1, "screen_y": 9})())
+            await app.commit_selected(rows["src/N.java"])
+            self.assertEqual(app.picked_files(), ["src/A.java", "src/B.java"])
+            # Rollback selected: a window lists the files; Rollback puts them back to HEAD, the editor too
+            await pilot.click("#commit-rollback")
+            await pilot.pause(0.2)
+            from nspace.ide.tui_commit import RollbackWindow
+            self.assertIsInstance(app.screen, RollbackWindow)
+            self.assertEqual(app.screen.files, ["src/A.java", "src/B.java"])
+            await pilot.press("escape")                                   # Cancel: nothing changes
+            await pilot.pause(0.1)
+            self.assertIn("int z", (r / "src/A.java").read_text())
+            await pilot.press("ctrl+alt+z")
+            await pilot.pause(0.2)
+            await pilot.click("#rb-yes")
+            await pilot.pause(0.5)
+            self.assertNotIn("int z", (r / "src/A.java").read_text())
+            self.assertEqual((r / "src/B.java").read_text().replace("\r", ""), "class B {}\n")
+            self.assertEqual(app.tabs[str(r / "src/B.java")].widget.text.replace("\r", ""), "class B {}\n")
+            self.assertEqual({n.data["rel"] for n in app._commit_nodes()}, {"src", "src/N.java"})
+            # a new file (red) selected: the button adds it to git
+            app.commit_click(type("E", (), {"ctrl": False, "shift": False, "screen_x": 2, "screen_y": 3})())
+            await app.commit_selected(next(n for n in app._commit_nodes() if n.data["rel"] == "src/N.java"))
+            self.assertEqual(str(app.query_one("#commit-rollback").label), "Add selected")
+            await pilot.click("#commit-rollback")
+            await pilot.pause(0.3)
+            self.assertIn("src/N.java", app.commit_state()["staged"])
+            # the message under the tree and Commit
+            tree.focus()
+            await pilot.press("c")                                        # from the files: to the message
+            await pilot.press(*"add N")
+            await pilot.click("#commit-go")
+            await pilot.pause(0.5)
+            out = subprocess.run(["git", "log", "-1", "--format=%s", "--name-only"], cwd=r, capture_output=True, text=True).stdout
+            self.assertIn("add N", out)
+            self.assertIn("src/N.java", out)
+            self.assertEqual(app.query_one("#commit-msg").text, "")
+            await pilot.press("ctrl+e", "1")                              # the project tree: no commit box
+            await pilot.pause(0.3)
+            self.assertTrue(app.query_one("#commit-box").has_class("hidden"))
+
+    async def test_every_text_reads_on_its_background_in_every_theme(self):
+        """As themecheck does for the window: every cell drawn (code under the selection and the current line, the
+        bars, the Commit view, the agent's chat) has its minimum contrast, in every theme the IDE offers."""
+        from textual.widgets.text_area import Selection
+        from nspace.ide.tui_theme import THEMES, low
+        (self.repo / "src/A.java").write_text("package a;\n// The lease is expired.\nclass A {\n    /** doc */\n"
+            "    static final int N = 42;\n    void run() {\n        if (x < y) {\n            // a comment in the selection\n"
+            "            String s = \"text\";\n            continue;\n        }\n    }\n}\n")
+        for st, name in (("untracked", "N.java"), ("added", "D.java")):     # every git status in the Commit view
+            (self.repo / "src" / name).write_text("class X {}\n")
+        sh(self.repo, "git", "add", "src/D.java")
+
+        async def rpc(plugin, method, args=None):
+            if method == "sessions":
+                return {"sessions": [{"id": "s1", "title": "work", "active": True, "last_seen": 0}]}
+            if method == "chat":
+                return {"messages": [{"role": "user", "text": "show the lease", "ts": 0},
+                                     {"role": "assistant", "text": "Here: `lease` is **checked** first.", "ts": 0},
+                                     {"role": "tool", "text": "Read  A.java", "ts": 0}], "queued": [], "progress": {}, "delivery": "listen"}
+            return {}
+        self.core.plugin_rpc = rpc
+        bad = []
+        for theme in THEMES:
+            app = await self.app()
+            async with app.run_test(size=(140, 36)) as pilot:
+                app.theme = theme
+                ta = await self.open(app, pilot)
+                ta.selection = Selection((6, 0), (9, 0))
+                await pilot.pause(0.2)
+                bad += [(theme, "editor", *x) for x in low(app.screen._compositor.render_strips())]
+                await pilot.press("ctrl+k")
+                await pilot.pause(0.4)
+                bad += [(theme, "commit", *x) for x in low(app.screen._compositor.render_strips())]
+                await pilot.press("ctrl+e", "4")
+                await pilot.pause(0.5)
+                bad += [(theme, "chat", *x) for x in low(app.screen._compositor.render_strips())]
+        self.maxDiff = None
+        self.assertEqual(bad, [])
+
     async def test_git_compare_blame_and_branches(self):
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:

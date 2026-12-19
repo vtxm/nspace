@@ -212,7 +212,10 @@ export class Dock {
     if (v.area === 'float') { v.fw.style.zIndex = String(++this.z); }
     else {
       // background: a tab of its own in the area, the one in front stays in front
-      if (!opts.background || !this.areas[v.area].active || this.areas[v.area].active === id) this.areas[v.area].active = id;
+      // a view brought back quietly (the start, a plugin loaded later) does not take the left panel from what the
+      // user chose in it since (Ctrl+K: the Commit view stays)
+      const quiet = v.area === 'left' && this.leftChosen && opts.focus === false && opts.keepCollapsed;
+      if (!quiet && (!opts.background || !this.areas[v.area].active || this.areas[v.area].active === id)) this.areas[v.area].active = id;
       if (this.isCollapsed(v.area) && !opts.keepCollapsed) {
         if (v.area === 'left') this.d.app.classList.remove('no-left'); else this.areas[v.area].collapsed = false;
         this._areasChanged();
@@ -346,7 +349,8 @@ export class Dock {
     this.d.leftViews(a.ids.map((id) => this.views.get(id)), a.active, (id) => { a.active = id; this._render('left'); });
   }
 
-  leftActivate(id) { this.areas.left.active = id; }
+  // the user's choice in the left panel (a view, or null: the project or the Commit tree of the window itself)
+  leftActivate(id) { this.leftChosen = true; if (this.areas.left.active !== id) { this.areas.left.active = id; this.save(); } }
 
   // ----------------------------------------------------------------- floating windows
   _float(v) {

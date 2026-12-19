@@ -261,11 +261,12 @@ def _short_input(inp) -> str:
 _NSPACE_MSG = re.compile(r"\[nspace message #(\d+) kind=(\w+)[^\]]*\](?:\\n|\n)(.*?)(?=\[nspace message #\d+ |</event>|</channel>|$)", re.S)
 
 
-def nspace_messages(text: str, ts, listened: bool = False) -> list[dict]:
+def nspace_messages(text: str, ts, listened: bool = False, prompt: bool = False) -> list[dict]:
     """The user's messages from nspace (the IDE's chat, voice) in what woke the agent: a Monitor event of
     `nspace listen` (a task notification; its lines have \\n for newlines), a channel event, or (`listened`) the output
     of `nspace listen --once` the agent read (a tool result: one message a line, maybe with Read's line numbers)."""
-    if "[nspace message #" not in text or not (listened or "<task-notification" in text or "<channel" in text):
+    # prompt: the prompt itself is nspace's message (a session nspace runs, `claude -p`)
+    if "[nspace message #" not in text or not (prompt or listened or "<task-notification" in text or "<channel" in text):
         return []
     if listened:
         text = re.sub(r"(?m)^\s*\d+\t", "", text)          # Read's line numbers
@@ -360,6 +361,9 @@ def chat_of(e: dict) -> list[dict]:
             txt = (p.get("text") or "").strip()
             if t == "user" and txt.startswith("<"):    # system reminders, command wrappers - and nspace's messages
                 out.extend(nspace_messages(txt, ts))
+                continue
+            if t == "user" and txt.startswith("[nspace message #"):   # the prompt of a session nspace runs: the
+                out.extend(nspace_messages(txt, ts, prompt=True))      # user's words, not nspace's instruction
                 continue
             if not txt:
                 continue

@@ -105,7 +105,7 @@ class Board(Screen):
     Board #side Item { padding: 0 1; height: 1; }
     Board #side Item:hover { background: $boost; }
     Board #side Item:focus, Board #side Item.on { background: $accent 30%; text-style: bold; }
-    Board .sec { padding: 0 1; margin-top: 1; color: $text-muted; text-style: bold; border-top: solid $panel-lighten-2; height: 2; }
+    Board .sec { padding: 0 1; margin-top: 1; color: auto 75%; text-style: bold; border-top: solid $panel-lighten-2; height: 2; }
     Board #side VerticalScroll { height: 1fr; }
     Board #side .card { margin: 0 1; }
     Board #add { dock: bottom; height: 1; padding: 0 1; color: $accent; }
@@ -126,12 +126,12 @@ class Board(Screen):
     Board .card.queued { border: round $warning; }
     Board .card:hover { border: round $accent; }
     Board .card:focus { border: heavy $accent; background: $boost; }
-    Board #empty { padding: 1 2; color: $text-muted; }
+    Board #empty { padding: 1 2; color: auto 75%; }
     Board #lanes .cand { height: 1; padding: 0 1; }
     Board #lanes .cand:hover { background: $boost; }
     Board #lanes .cand:focus { background: $accent 30%; }
     Board #side .none { padding: 0 2; height: 1; }
-    Board #keys { dock: bottom; height: 1; background: $panel; color: $text-muted; padding: 0 1; }
+    Board #keys { dock: bottom; height: 1; background: $panel; color: auto 75%; padding: 0 1; }
     """
 
     def __init__(self, tui, key: str | None = None):
@@ -433,7 +433,7 @@ class TicketWindow(ModalScreen):
     DEFAULT_CSS = """
     TicketWindow { align: center middle; background: $background 50%; }
     TicketWindow > Vertical { width: 92%; max-width: 130; height: auto; max-height: 90%; border: double $accent; background: $panel;
-                              border-title-style: bold; border-title-color: $text; border-subtitle-color: $text-muted; }
+                              border-title-style: bold; border-title-color: $text; border-subtitle-color: auto 75%; }
     TicketWindow #head { padding: 0 1; height: auto; }
     TicketWindow #body { height: auto; max-height: 60vh; padding: 0 1; border-top: solid $panel-lighten-2; }
     TicketWindow #btns { height: auto; padding: 0 1; border-top: solid $panel-lighten-2; }

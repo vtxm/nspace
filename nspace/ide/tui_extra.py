@@ -74,12 +74,12 @@ class FindBar(Vertical):
     FindBar { height: 2; dock: bottom; background: $panel; display: none; }
     FindBar.on { display: block; }
     FindBar > Horizontal { height: 1; }
-    FindBar .lab { width: 9; color: $text-muted; padding: 0 1; }
+    FindBar .lab { width: 9; color: auto 75%; padding: 0 1; }
     FindBar Input { width: 1fr; height: 1; border: none; padding: 0 1; background: $boost; }
     FindBar Input:focus { border: none; background: $accent 25%; }
     FindBar .btns { width: auto; padding: 0 1; link-style: none; link-color: $text; link-background: transparent;
                     link-style-hover: bold; link-background-hover: $panel-lighten-2; link-color-hover: $text; }
-    FindBar #fb-info { width: 12; color: $text-muted; padding: 0 1; }
+    FindBar #fb-info { width: 12; color: auto 75%; padding: 0 1; }
     """
     BINDINGS = [Binding("escape", "close", show=False, priority=True), Binding("down", "step(1)", show=False, priority=True),
                 Binding("up", "step(-1)", show=False, priority=True), Binding("alt+a", "replace_all", show=False, priority=True),
@@ -851,6 +851,7 @@ class Extra:
         self.query_one("#left-views", ContentSwitcher).current = "tree"
         self._area_cur()["left"] = None
         self.query_one("#left-title").display = True
+        self.commit_ui()
 
     def _right_panels(self) -> dict:
         if not hasattr(self, "_rpanels"):
@@ -893,6 +894,7 @@ class Extra:
         self._area_cur()[spec.area] = id
         if spec.area == "left":              # one view at a time, as in the window: the panel has its own header
             self.query_one("#left-title").display = False
+            self.commit_ui()
         else:
             self.render_area_tabs(spec.area)
         if hasattr(w, "shown"):

@@ -793,6 +793,7 @@ async function renderLeft() {
   }
   $('#left-title').textContent = curProject()?.name || 'Project';
   if (!S.project) { $('#left-body').innerHTML = ''; return; }
+  $('#left-body').classList.toggle('commit', S.leftMode === 'commit');
   if (S.leftMode === 'commit') return renderCommit();
   const pid = S.project, ts = treeState(pid);
   await children(pid, '');
@@ -913,8 +914,10 @@ async function showStep(a) {
   await (t && loadTab(t));
   const ed = t?.editor;
   if (!ed) return { error: `could not open ${a.file || 'the editor'}` };
-  if (!a.file) ed.reveal({ line: a.line || 1, select: false });
   const range = { line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col };
+  // the whole place in the middle of the view, once the editor is laid out (a file just opened is not yet)
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  ed.showRange(range, 350);
   if (a.highlight) {
     const id = a.id || `agent-${Date.now()}`;
     ed.highlight(id, range, a.message || '', a.kind || 'focus');
@@ -942,7 +945,7 @@ async function revealInTree(path) {
   if (!t || !p) return;
   const rel = t.path.replace(/\\/g, '/').slice(p.root.replace(/\\/g, '/').length + 1);
   if (!rel || rel.startsWith('..')) return;
-  S.leftMode = 'project';
+  setLeftMode('project');
   if (dock.isCollapsed('left')) dock.collapse('left', false);
   const ts = treeState(S.project), parts = rel.split('/');
   ts.expanded.add('');
@@ -988,7 +991,7 @@ async function renderCommit() {
   const pid = S.project;
   const seq = (renderCommit.seq = (renderCommit.seq || 0) + 1);
   if (S.commitPid !== pid) {                      // another project: never leave the last one's changes on screen
-    S.commitPid = pid; S.commitSel = 0; S.commitRows = [];
+    S.commitPid = pid; S.commitSel = 0; S.commitRows = []; S.commitPick = new Set();
     $('#left-body').innerHTML = '<div class="empty mut" style="padding:10px">git status…</div>';
   }
   let r;
@@ -1004,22 +1007,123 @@ async function renderCommit() {
   const rows = [];
   rows.push(...flatTree(compactTree(r.tree)));
   S.commitRows = rows;
-  const sel = S.commitSel ?? 0;
+  const sel = Math.min(S.commitSel ?? 0, Math.max(0, rows.length - 1));
+  S.commitSel = sel;
+  // the selection: rows by their path, so a refresh keeps it (Ctrl+click adds one, Shift+click a range)
+  const keep = new Set(rows.map((n) => n.rel));
+  S.commitPick = new Set([...(S.commitPick || [])].filter((r) => keep.has(r)));
+  const msg = $('#commit-msg')?.value || '';           // a refresh keeps what is typed
   $('#left-body').innerHTML = `<div class="tree">${rows.map((n, i) => `
-    <div class="row ${i === sel ? 'sel' : ''} ${n.dir ? '' : `st-${n.status}`}" data-i="${i}" style="padding-left:${4 + n.depth * 14}px">
+    <div class="row ${S.commitPick.has(n.rel) ? 'sel' : ''} ${i === sel ? 'cur' : ''} ${n.dir ? '' : `st-${n.status}`}" data-i="${i}" style="padding-left:${4 + n.depth * 14}px">
       ${n.dir ? '<span class="tw">▾</span>' : `<input type="checkbox" class="chk" ${staged.has(n.rel) ? 'checked' : ''} data-rel="${esc(n.rel)}">`}
       <span class="nm">${esc(n.name)}</span></div>`).join('') || '<div class="empty mut" style="padding:10px">No changes</div>'}</div>
     <div class="commit-box"><textarea id="commit-msg" placeholder="Commit message (Ctrl+Enter)"></textarea>
-    <div style="display:flex;gap:6px"><span class="mut grow">${r.count} changed, ${r.staged.length} staged</span><button class="btn pri" id="commit-go">Commit</button></div></div>`;
+    <div class="mut" id="commit-info" data-counts="${r.count} changed, ${r.staged.length} staged">${r.count} changed, ${r.staged.length} staged</div>
+    <div class="commit-bar"><button class="btn" id="commit-rollback" title="Rollback the selected files to HEAD (Ctrl+Alt+Z)">Rollback selected</button><span class="grow"></span><button class="btn pri" id="commit-go">Commit</button></div></div>`;
+  $('#commit-msg').value = msg;
   for (const el of document.querySelectorAll('#left-body .row')) {
-    el.onclick = (e) => { if (e.target.tagName !== 'INPUT') { S.commitSel = +el.dataset.i; renderCommitSel(); } };
+    el.onclick = (e) => { if (e.target.tagName !== 'INPUT') commitPick(+el.dataset.i, e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'range' : 'one'); };
     el.ondblclick = () => openDiff(rows[+el.dataset.i], null, { list: rows.filter((x) => !x.dir) });
   }
   for (const c of document.querySelectorAll('#left-body .chk')) c.onchange = () => stage([c.dataset.rel], c.checked);
   $('#commit-go').onclick = doCommit;
-  $('#commit-msg').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); doCommit(); } };
+  $('#commit-rollback').onclick = () => commitButton();
+  renderCommitSel();
+  $('#commit-msg').onkeydown = (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); doCommit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); $('#left-body').focus(); }
+  };
 }
-function renderCommitSel() { document.querySelectorAll('#left-body .row').forEach((el) => el.classList.toggle('sel', +el.dataset.i === S.commitSel)); }
+function renderCommitSel() {
+  const rows = S.commitRows || [];
+  document.querySelectorAll('#left-body .row').forEach((el) => {
+    const i = +el.dataset.i;
+    el.classList.toggle('sel', S.commitPick?.has(rows[i]?.rel));
+    el.classList.toggle('cur', i === S.commitSel);
+  });
+  const n = pickedFiles().length, b = $('#commit-rollback'), info = $('#commit-info');
+  const add = adding();
+  if (b) {
+    b.classList.toggle('none', !n);
+    b.textContent = add ? 'Add selected' : 'Rollback selected';
+    b.title = add ? 'Add the selected new files to git' : 'Rollback the selected files to HEAD (Ctrl+Alt+Z)';
+  }
+  if (info) info.textContent = info.dataset.counts + (n ? `, ${n} selected` : '');
+}
+// one: only this row; toggle: Ctrl+click; range: Shift+click / Shift+arrows, from the anchor
+function commitPick(i, how) {
+  const rows = S.commitRows || [];
+  if (!rows[i]) return;
+  if (how === 'toggle') {
+    const r = rows[i].rel;
+    S.commitPick.has(r) ? S.commitPick.delete(r) : S.commitPick.add(r);
+    S.commitAnchor = i;
+  } else if (how === 'range') {
+    const a = S.commitAnchor ?? S.commitSel ?? i;
+    S.commitPick = new Set(rows.slice(Math.min(a, i), Math.max(a, i) + 1).map((x) => x.rel));
+  } else { S.commitPick = new Set([rows[i].rel]); S.commitAnchor = i; }
+  S.commitSel = i;
+  renderCommitSel();
+}
+// only new files (red: not in git) selected: the button adds them; anything changed or staged among them: Rollback
+function adding() {
+  const files = pickedFiles(), st = Object.fromEntries((S.commitRows || []).filter((x) => !x.dir).map((x) => [x.rel, x.status]));
+  return files.length > 0 && files.every((r) => st[r] === 'untracked');
+}
+async function commitButton() {
+  if (!adding()) return rollbackPicked();
+  const files = pickedFiles();
+  try { await call('git_stage', { pid: S.project, rels: files, stage: true }); status(`Added ${files.length} file${files.length > 1 ? 's' : ''} to git`); renderCommit(); } catch (e) { fail(e); }
+}
+// the selected files: a selected folder means its changed files
+function pickedFiles() {
+  const rows = S.commitRows || [], out = new Set();
+  for (const r of S.commitPick || []) {
+    const n = rows.find((x) => x.rel === r);
+    if (!n) continue;
+    if (!n.dir) out.add(n.rel);
+    else rows.filter((x) => !x.dir && x.rel.startsWith(`${n.rel}/`)).forEach((x) => out.add(x.rel));
+  }
+  return [...out].sort();
+}
+// Rollback selected: a window lists the files (new ones apart: only unversioned, or deleted when ticked), then git
+async function rollbackPicked() {
+  const files = pickedFiles();
+  if (!files.length) return toast('Select files to roll back');
+  const st = Object.fromEntries((S.commitRows || []).filter((x) => !x.dir).map((x) => [x.rel, x.status]));
+  const isNew = (r) => st[r] === 'added' || st[r] === 'untracked';
+  const nNew = files.filter(isNew).length;
+  const ok = await new Promise((res) => {
+    const el = document.createElement('div');
+    el.className = 'popup';
+    el.innerHTML = `<div class="dialog rollback"><div><b>Rollback ${files.length} file${files.length > 1 ? 's' : ''}?</b>
+      <span class="mut">Their changes are lost: they go back to HEAD.</span></div>
+      <div class="rb-list">${files.map((r) => `<div class="st-${esc(st[r] || '')}">${esc(r)}${isNew(r) ? ' <span class="mut">(new)</span>' : ''}</div>`).join('')}</div>
+      ${nNew ? `<label><input type="checkbox" id="rb-del"> Delete the new files (${nNew}); else they only leave git</label>` : ''}
+      <div class="btns"><button class="btn">Cancel</button><button class="btn pri">Rollback</button></div></div>`;
+    let done = false;
+    overlay(el, () => { if (!done) res(null); });
+    const [no, yes] = el.querySelectorAll('.btns button');
+    no.onclick = () => { done = true; closePopup(); res(null); };
+    yes.onclick = () => { const del = !!el.querySelector('#rb-del')?.checked; done = true; closePopup(); res({ del }); };
+    yes.focus();
+    el.onkeydown = (e) => { if (e.key === 'Escape') { done = true; closePopup(); res(null); } };
+  });
+  if (!ok) return;
+  try {
+    const r = await call('git_rollback', { pid: S.project, rels: files, delete_new: ok.del });
+    for (const p of [...r.restored, ...r.deleted]) {          // the open editors show the files as they are now
+      const t = S.tabs.get(p);
+      if (!t?.editor) continue;
+      if (r.deleted.includes(p)) { closeTab(p); continue; }
+      const f = await call('read_file', { path: p });
+      t.editor.setText(f.text); t.version = f.version; t.dirty = false;
+    }
+    S.commitPick = new Set();
+    status(`Rolled back ${files.length} file${files.length > 1 ? 's' : ''}`);
+    renderTabs(); renderCommit();
+  } catch (e) { fail(e); }
+}
 async function stage(rels, on_) { await call('git_stage', { pid: S.project, rels, stage: on_ }); renderCommit(); }
 async function doCommit() {
   const msg = $('#commit-msg').value;
@@ -1030,6 +1134,8 @@ function commitKeys(e) {
   const rows = S.commitRows || [];
   if (e.target.tagName === 'TEXTAREA') return;
   let i = S.commitSel ?? 0;
+  if (e.key === 'z' && e.ctrlKey && e.altKey || e.code === 'KeyZ' && e.ctrlKey && e.altKey) { e.preventDefault(); rollbackPicked(); return; }
+  if (e.code === 'KeyA' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); S.commitPick = new Set(rows.map((x) => x.rel)); renderCommitSel(); return; }
   if (e.key === 'ArrowDown') i = Math.min(rows.length - 1, i + 1);
   else if (e.key === 'ArrowUp') i = Math.max(0, i - 1);
   else if (e.key === 'Home') i = 0;
@@ -1039,8 +1145,7 @@ function commitKeys(e) {
     stage([rows[i].rel], e.code === 'KeyU' ? false : e.code === 'KeyS' ? true : !S.commit.staged.includes(rows[i].rel)); e.preventDefault(); return;
   } else return;
   e.preventDefault();
-  S.commitSel = i;
-  renderCommitSel();
+  commitPick(i, e.shiftKey ? 'range' : 'one');
 }
 
 // ------------------------------------------------------------------------------------------- diff tabs
@@ -1175,7 +1280,7 @@ function diffStep(dir) {
   if (!nb) { if (dir > 0) t.diff.first(); else t.diff.last(); return; }
   if (!t.diffCommit) {                 // keep the Commit panel's selection on the file shown
     const ci = (S.commitRows || []).findIndex((x) => x.rel === nb.rel);
-    if (ci >= 0) { S.commitSel = ci; try { renderCommitSel(); } catch (e) { /* the panel is not shown */ } }
+    if (ci >= 0) { try { commitPick(ci, 'one'); } catch (e) { /* the panel is not shown */ } }
   }
   status(nb.rel);
   return openDiff(nb, t.diffCommit, { list, at: dir > 0 ? 'first' : 'last', replace: t.dirty ? null : t.path, pid: t.diffPid, base: t.diffBase });
@@ -1774,7 +1879,7 @@ function findInFiles() {
 
 // the panels of the switcher (Ctrl+Tab, then a digit with Ctrl held), as IDEA's tool windows
 const PANELS = [
-  { digit: 1, title: 'Project', open: () => { S.leftMode = 'project'; dock.collapse('left', false); renderLeft(); $('#left-body').focus(); } },
+  { digit: 1, title: 'Project', open: () => { setLeftMode('project'); dock.collapse('left', false); renderLeft(); $('#left-body').focus(); } },
   { digit: 3, title: 'Find Usages', has: () => !!S.lastUsages, open: () => {
     if (!S.lastUsages) return toast('No Find Usages yet (Alt+F7)');
     showBottom(S.lastUsages.title, S.lastUsages.el); S.lastUsages.el.querySelector('.tree')?.focus();
@@ -2860,13 +2965,21 @@ function findAction() {
     accept: (a) => { const r = a.run(); if (r && r.catch) r.catch(fail); },
   });
 }
+// The left panel's choice is the user's: the dock's remembered view (the one open at the last close) is set with it,
+// so a later render of the dock (a plugin's view registered after the start) does not switch the panel back to it.
+function setLeftMode(mode) {
+  S.leftMode = mode;
+  dock.leftActivate(mode.startsWith('view:') ? mode.slice(5) : null);
+}
 function toggleLeft(mode) {
   if (S.leftMode === mode && !app.classList.contains('no-left') && $('#left').contains(document.activeElement)) {
     dock.collapse('left', true); S.tabs.get(S.active)?.editor?.focus(); return;
   }
   if (dock.isCollapsed('left')) dock.collapse('left', false);
-  S.leftMode = mode;
-  renderLeft().then(() => (mode.startsWith('view:') ? $(`#left-views [data-view="${CSS.escape(mode.slice(5))}"]`) : $('#left-body'))?.focus());
+  setLeftMode(mode);
+  // the Commit view: straight to the message (Esc: the files)
+  renderLeft().then(() => (mode.startsWith('view:') ? $(`#left-views [data-view="${CSS.escape(mode.slice(5))}"]`)
+    : mode === 'commit' ? $('#commit-msg') : $('#left-body'))?.focus());
 }
 $('#left .panel-head').addEventListener('click', (e) => { const b = e.target.closest('.tb[data-mode]'); if (b) toggleLeft(b.dataset.mode); });
 $('#left-min').onclick = () => { dock.collapse('left', true); S.tabs.get(S.active)?.editor?.focus(); };

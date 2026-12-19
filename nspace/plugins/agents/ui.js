@@ -454,7 +454,8 @@ export function activate(ide) {
         i++;
       } else {
         parts.push(wrap(m.role, `${m.role}${m.kind === 'speak' ? ' speak' : ''}${m.via ? ' ide' : ''}`, md(m.text), `m${i}`));
-        if (m.role === 'assistant' && /^\s*Not logged in\b/i.test(m.text || '') && i === c.msgs.length - 1) {
+        if (m.role === 'assistant' && /^\s*Not logged in\b/i.test(m.text || '') && i === c.msgs.length - 1
+            && (!ide.storage.get('signed_in_at', 0) || (+m.ts || 0) > +ide.storage.get('signed_in_at', 0))) {
           parts.push('<div class="ag-note">Claude Code that nspace runs is not signed in (the Claude app signs in only its own sessions). <button class="btn" data-login="1">Sign in…</button> — it runs <code>claude auth login</code> in the Terminal panel: a browser page; paste the code there if it asks.</div>');
         }
         i++;
@@ -699,7 +700,20 @@ export function activate(ide) {
       const r = await ide.backend.call('claude_auth', {});
       if (!r.login) return ide.ui.toast('Claude Code is not found: install it or set [agent] claude_bin');
       if (r.status?.loggedIn) ide.ui.toast(`Claude Code is signed in already (${r.status.authMethod}): signing in again`);
-      return ide.commands.run('terminal.run', { cmd: r.login });
+      await ide.commands.run('terminal.run', { cmd: r.login });
+      // signed in in the Terminal panel: seen within 3 s (5 minutes at most); the last message then goes again
+      for (let k = 0; k < 100; k++) {
+        await new Promise((res) => setTimeout(res, 3000));
+        let a;
+        try { a = await ide.backend.call('claude_auth', {}); } catch { continue; }
+        if (!a.status?.loggedIn) continue;
+        ide.storage.set('signed_in_at', Date.now() / 1000);
+        ide.ui.toast('Signed in to Claude Code: the last message goes to the agent again');
+        const s = mine().sel;
+        if (s?.id && !s.draft) { try { await ide.backend.call('retry_last', { id: s.id }); } catch (e) { ide.ui.toast(String(e.message || e)); } }
+        drawChat(true); pull();
+        return;
+      }
     },
   });
   ide.commands.register({

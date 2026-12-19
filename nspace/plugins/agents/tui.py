@@ -5,6 +5,7 @@ while it is on screen, as the window's chat does.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import os
 import time
@@ -26,23 +27,34 @@ def _when(t) -> str:
         return ""
 
 
+def _c(color: str) -> str:
+    """A color of the chat readable on the current theme (nspace/ide/tui_theme.py)."""
+    from textual.app import active_app
+
+    from nspace.ide.tui_theme import fit
+    try:
+        return fit(color, active_app.get())
+    except LookupError:
+        return color
+
+
 def render_chat(msgs: list[dict]) -> Text:
     out = Text()
     for m in msgs:
         role, txt = m.get("role"), (m.get("text") or "").strip()
         if role == "user":
-            out.append("▌You  ", style="bold #6c9ef8")
-            out.append(_when(m.get("ts")) + "\n", style="dim")
+            out.append("▌You  ", style=f"bold {_c('#6c9ef8')}")
+            out.append(_when(m.get("ts")) + "\n", style="italic")
             out.append(txt + "\n\n")
         elif role == "queued":
-            out.append("▌You · waiting\n", style="italic #6c9ef8")
+            out.append("▌You · waiting\n", style=f"italic {_c('#6c9ef8')}")
             out.append(txt + "\n\n", style="dim")
         elif role == "assistant":
-            out.append("▌Agent  ", style="bold green")
-            out.append(_when(m.get("ts")) + "\n", style="dim")
+            out.append("▌Agent  ", style=f"bold {_c('#4caf50')}")
+            out.append(_when(m.get("ts")) + "\n", style="italic")
             out.append(txt + "\n\n")
         elif role == "tool":
-            out.append(f"  ├ {txt or m.get('name') or 'tool'}\n", style="dim")
+            out.append(f"  ├ {txt or m.get('name') or 'tool'}\n", style=_c("#8a8f98"))
         elif role == "viz":
             out.append(f"  ▶ visualization {m.get('title') or m.get('id')}  (Ctrl+O plays it)\n", style="#b46cff")
         elif role == "walk":
@@ -50,7 +62,7 @@ def render_chat(msgs: list[dict]) -> Text:
             for i, st in enumerate(m.get("steps") or []):
                 out.append(f"  │ {i + 1}. {os.path.basename(st.get('file') or '')}:{st.get('line') or ''}  {st.get('say') or ''}\n", style="dim")
         elif role == "static":
-            out.append(f"  ├ static analysis: {m.get('tool')}\n", style="dim")
+            out.append(f"  ├ static analysis: {m.get('tool')}\n", style=_c("#8a8f98"))
         elif role == "note":
             out.append(f"  ─── {txt} ───\n", style="dim italic")
     return out
@@ -65,7 +77,7 @@ class ChatView(Vertical):
     ChatView #cv-head { height: 1; background: $panel; padding: 0 1; link-style: none; link-color: $text;
                         link-background: transparent; link-style-hover: bold; link-background-hover: $panel-lighten-2; }
     ChatView #cv-chat { height: 1fr; padding: 0 1; }
-    ChatView #cv-act { height: auto; max-height: 6; padding: 0 1; color: $text-muted; border-top: solid $panel-lighten-2; }
+    ChatView #cv-act { height: auto; max-height: 6; padding: 0 1; color: auto 85%; border-top: solid $panel-lighten-2; }
     ChatView #cv-input { height: 3; border: round $primary; }
     ChatView #cv-input:focus { border: heavy $accent; }
     """
@@ -171,11 +183,13 @@ class ChatView(Vertical):
                 s = int(max(0, time.time() - pr["started"]))
                 act.append(f"  {s // 60}:{s % 60:02d}", style="dim")
             for t in pr.get("running") or []:
-                act.append(f"\n  ├ {t.get('name', t) if isinstance(t, dict) else t}", style="dim")
+                act.append(f"\n  ├ {t.get('name', t) if isinstance(t, dict) else t}", style=_c("#8a8f98"))
         elif msgs:
             act.append("○ The agent waits for you", style="dim")
         last = next((m for m in reversed(r.get("messages") or []) if m.get("role") == "assistant"), None)
-        if last and (last.get("text") or "").strip().lower().startswith("not logged in"):
+        if last and (last.get("text") or "").strip().lower().startswith("not logged in") \
+                and (not self.tui.storage.get("signed_in_at")                                       # not answered before
+                     or float(last.get("ts") or 0) > float(self.tui.storage["signed_in_at"])):    # the sign-in
             act.append("\n  Claude Code that nspace runs is not signed in (the Claude app signs in only its own sessions). ",
                        style="yellow")
             act.append("[ Sign in… ]", style=Style.parse("bold reverse") + Style(meta={"@click": "app.plugin('command:agents.login')"}))
@@ -218,7 +232,7 @@ class FilesView(Vertical):
     Enter or a click plays one in this terminal."""
     DEFAULT_CSS = """
     FilesView { height: 1fr; }
-    FilesView #fv-head { height: 1; background: $panel; padding: 0 1; color: $text-muted; }
+    FilesView #fv-head { height: 1; background: $panel; padding: 0 1; color: auto 75%; }
     FilesView OptionList, FilesView OptionList:focus { height: 1fr; border: none; }
     """
     BINDINGS = [Binding("escape", "leave", show=False)]
@@ -456,6 +470,27 @@ def activate(tui):
         if (r.get("status") or {}).get("loggedIn"):
             tui.ui.notify(f"Claude Code is signed in already ({r['status'].get('authMethod')}): signing in again")
         await tui.commands.run("terminal.run", cmd=r["login"])
+        for _ in range(100):                          # signed in in the Terminal panel: seen within 3 s (5 minutes at most)
+            await asyncio.sleep(3)
+            try:
+                st = (await tui.backend.call("claude_auth", {})).get("status") or {}
+            except Exception:  # noqa: BLE001
+                continue
+            if st.get("loggedIn"):
+                break
+        else:
+            return
+        tui.storage["signed_in_at"] = time.time()
+        tui.save()
+        tui.ui.notify("Signed in to Claude Code: the last message goes to the agent again")
+        for cv in tui.app.query(ChatView):
+            if cv.sel:
+                try:
+                    await tui.backend.call("retry_last", {"id": cv.sel["id"]})
+                except Exception as e:  # noqa: BLE001
+                    tui.ui.notify(str(e), severity="warning")
+                cv.count = -1
+                await cv.pull()
     tui.commands.register("agents.login", title="Agents: Sign In to Claude Code", run=login)
 
     async def send(text=None, session=None, **a):

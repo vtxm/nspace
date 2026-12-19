@@ -17,9 +17,25 @@ OPEN = {"{": "}", "(": ")", "[": "]"}
 CLOSE = set(OPEN.values())
 
 
+_THEME = None
+
+
+def use_editor_theme(ta: TextArea):
+    """The IDE's readable editor colors (nspace/ide/tui_theme.py) on an editor."""
+    global _THEME
+    if _THEME is None:
+        from nspace.ide.tui_theme import editor_theme
+        _THEME = editor_theme()
+    ta.register_theme(_THEME)
+    ta.theme = "nspace"
+
+
 class CodeArea(TextArea):
     """Enter keeps the line's indent, one step more after an opening bracket (or a colon in Python), and puts the
     closing bracket on a line of its own; a closing bracket typed on an empty line steps the indent back."""
+
+    def on_mount(self):
+        use_editor_theme(self)
 
     def _unit(self) -> str:
         return "\t" if self.indent_type == "tabs" else " " * (self.indent_width or 4)
