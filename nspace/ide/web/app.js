@@ -439,7 +439,18 @@ async function checkoutBranch(name, opts = {}) {
     return;
   }
   if (!r.ok && r.dirty) {
-    if (!await confirmDialog(`Local changes would be overwritten by ${name}.\n\nStash them, switch, and put them back (smart checkout)?`, 'Smart checkout')) return;
+    // local changes stand in the way: a worktree of its own for the branch (nothing moves here), or a smart checkout
+    const how = await choiceDialog(`Local changes would be overwritten by ${name}.`, [
+      ['worktree', 'Open in a new worktree', 'nothing is stashed: this folder stays as it is'],
+      ['stash', 'Smart checkout', 'stash the changes, switch here, put them back'],
+    ]);
+    if (!how) return;
+    if (how === 'worktree') {
+      const w = await call('git_worktree_new', { pid, branch: name });
+      if (!w.ok) return toast(`New worktree for ${name}: ${w.error}`);
+      status(`${name} in a new worktree: ${w.path}`);
+      return openWorktree(w.path);
+    }
     r = await call('git_checkout', { pid, branch: name, ...opts, stash: true });
   }
   if (!r.ok) return toast(`Checkout ${name}: ${r.error}`);
@@ -1532,6 +1543,22 @@ function confirmDialog(text, yes = 'OK', no = 'Cancel') {
     b2.onclick = () => { done = true; closePopup(); res(true); };
     b2.focus();
     el.onkeydown = (e) => { if (e.key === 'Escape') { done = true; closePopup(); res(false); } };
+  });
+}
+// a question with several answers: [[value, title, note]]; Esc or a click outside: null. The first is the default.
+function choiceDialog(text, choices) {
+  return new Promise((res) => {
+    const el = document.createElement('div');
+    el.className = 'popup';
+    el.innerHTML = `<div class="dialog choice"><div>${esc(text)}</div><div class="choices">${choices.map(([v, t, note], i) =>
+      `<button class="btn${i ? '' : ' pri'}" data-v="${esc(v)}">${esc(t)}${note ? `<span class="mut"> — ${esc(note)}</span>` : ''}</button>`).join('')}</div>
+      <div class="btns"><button class="btn" data-v="">Cancel</button></div></div>`;
+    let done = false;
+    const end = (v) => { if (done) return; done = true; closePopup(); res(v || null); };
+    overlay(el, () => { if (!done) { done = true; res(null); } });
+    el.onclick = (e) => { const b = e.target.closest('button[data-v]'); if (b) end(b.dataset.v); };
+    el.onkeydown = (e) => { if (e.key === 'Escape') end(null); };
+    el.querySelector('.choices button')?.focus();
   });
 }
 function prompt_(title, value = '', placeholder = '') {

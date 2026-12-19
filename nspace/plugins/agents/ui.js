@@ -27,6 +27,7 @@ export function activate(ide) {
     .ag-row .dot.on { background: var(--st-new); }
     .ag-row .t { overflow: hidden; text-overflow: ellipsis; flex: 1; }
     .ag-row .w { color: var(--mut); font-size: .9em; }
+    .ag-wt { padding: 0 8px 2px; color: var(--mut); font-size: .9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ag-row.arch .t { color: var(--mut); font-style: italic; }
     .ag-empty { padding: 12px; color: var(--fg2); line-height: 1.6; }
     .ag-empty button { margin-top: 6px; }
@@ -308,7 +309,7 @@ export function activate(ide) {
         || JSON.stringify(r.sent || []) !== JSON.stringify(c.sent || []);
       c.activity = r.activity || []; c.progress = r.progress || {}; drawActivity(c);
       if (JSON.stringify(c.headless) !== JSON.stringify(r.headless)) { c.headless = r.headless; drawHead(mine().sel); }
-      c.msgs.push(...r.messages); c.offset = r.offset; c.queued = r.queued || []; c.missing = r.missing; c.delivery = r.delivery; c.sent = r.sent || [];
+      c.msgs.push(...r.messages); c.offset = r.offset; c.queued = r.queued || []; c.missing = r.missing; c.delivery = r.delivery; c.sent = r.sent || []; c.worktree = r.worktree;
       if (c.msgs.length > 2000) c.msgs.splice(0, c.msgs.length - 2000);
       if (grew || first) drawChat(first);
       if (r.messages.some((m) => m.role === 'viz')) drawFiles();      // the agent sent one: the Files list has it
@@ -405,6 +406,11 @@ export function activate(ide) {
     const p = mine(), s = p.sel;
     const title = el.querySelector('.ag-title'), box = el.querySelector('.ag-msgs'), input = el.querySelector('textarea');
     title.textContent = s ? s.title || s.id : 'No session';
+    // under the title: the worktree the session works in (not the main checkout) - it goes on there, whatever the IDE shows
+    const wt = s && !s.draft ? mine().chats.get(keyOf(s))?.worktree : null;
+    let wel = el.querySelector('.ag-wt');
+    if (wt && !wel) { wel = document.createElement('div'); wel.className = 'ag-wt'; el.querySelector('.ag-head').after(wel); }
+    if (wel) { wel.textContent = wt ? `worktree ${wt}` : ''; wel.style.display = wt ? '' : 'none'; wel.title = wt ? `The session works in the worktree ${wt}` : ''; }
     drawHead(s);
     input.disabled = !s || s.sub;
     const sb = el.querySelector('.ag-send'); if (sb) sb.disabled = input.disabled || !input.value.trim();

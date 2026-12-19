@@ -35,11 +35,58 @@ DEFAULTS = {"follow": "every 10s"}
 AGENTS = {"claude": "Claude Code"}
 
 
+def _same(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
 def _inside(path: str | None, root: str) -> bool:
     if not path:
         return False
     a, b = os.path.normcase(os.path.realpath(path)), os.path.normcase(os.path.realpath(root))
     return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+_TREES: dict = {}
+
+
+def repo_trees(root: str) -> tuple[list[str], str]:
+    """The folders whose agent sessions are the project's: every worktree of its repository
+    (a session lives in the worktree it was started in, the project may show another one), and the main checkout
+    (git lists it first; the folder itself outside git). Cached for a minute."""
+    hit = _TREES.get(root)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    wts = []
+    try:
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        r = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=root, capture_output=True, timeout=10, **kw)
+        if r.returncode == 0:
+            wts = [os.path.normpath(ln[9:]) for ln in r.stdout.decode("utf-8", "replace").splitlines() if ln.startswith("worktree ")]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    res = (wts or [root], wts[0] if wts else root)         # in git the project's folder is inside one of them
+    _TREES[root] = (time.time(), res)
+    return res
+
+
+def worktree_of(cwd: str | None, trees: list[str]) -> str | None:
+    """The folder of the repository a session's folder is in: the innermost (worktrees lie inside the main checkout
+    too, in .claude/worktrees)."""
+    best = None
+    for t in trees:
+        if _inside(cwd, t) and (best is None or len(t) > len(best)):
+            best = t
+    return best
+
+
+def worktree_name(cwd: str | None) -> str | None:
+    """The worktree a session works in, when it is not the main checkout: the session goes on there, whatever
+    folder the IDE shows."""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    trees, main = repo_trees(cwd)
+    w = worktree_of(cwd, trees)
+    return os.path.basename(w) if w and not _same(w, main) else None
 
 
 def setup(ctx):
@@ -147,7 +194,8 @@ def setup(ctx):
     async def sessions(args, call):
         root = args["root"]
         archived = bool(args.get("archived"))
-        rows = [r for r in await s.sessions.list(limit=1000) if _inside(r.get("cwd"), root)]
+        trees, _ = await asyncio.to_thread(repo_trees, root)
+        rows = [r for r in await s.sessions.list(limit=1000) if any(_inside(r.get("cwd"), t) for t in trees)]
         # one app session, several transcripts (a new one after each compaction or resume): one row - the newest
         # transcript, which holds the conversation as it goes on
         latest: dict = {}
@@ -306,6 +354,7 @@ def setup(ctx):
                      and time.time() - (m["created_at"] or 0) < 1800]
         r["delivery"] = delivery(sess)
         r["activity"] = activity_of(sess)
+        r["worktree"] = await asyncio.to_thread(worktree_name, sess.get("cwd"))    # shown under the chat's title
         # the current turn: the skills it used, the tools running now (from the transcript); working: the hooks say
         # so (active until Stop), else a tool has no result yet, else the transcript grew in the last minute
         pr = await asyncio.to_thread(turn_progress, path) if path else {}

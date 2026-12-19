@@ -590,3 +590,8 @@ body.dragging iframe { pointer-events: none; }
 .popup.leader .cyc.cur > span:not(.mut):not(.ic) { font-weight: 600; }
 .popup.leader .cyc .mut { margin-left: auto; font-size: .88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popup.leader .leader-rows .sec { grid-column: 1 / -1; color: var(--mut); font-weight: 600; padding: 8px 8px 2px; }
+
+/* a question with several answers (a branch that local changes keep from being checked out here) */
+.dialog.choice .choices { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 4px; }
+.dialog.choice .choices .btn { text-align: left; }
+.dialog.choice .choices .btn .mut { color: inherit; opacity: .85; }

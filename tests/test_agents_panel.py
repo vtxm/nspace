@@ -217,6 +217,37 @@ class OneRowPerAppSessionTest(unittest.IsolatedAsyncioTestCase):
             await s.stop()
 
 
+class SessionsOfEveryWorktreeTest(unittest.IsolatedAsyncioTestCase):
+    """"сессии помирают": the project showed another worktree, the panel listed only the sessions started in it. A
+    session lives in the worktree it was started in: the panel lists those of every worktree of the repository."""
+
+    async def test_sessions_of_the_main_checkout_and_the_other_worktrees(self):
+        import subprocess
+        from aiohttp.test_utils import TestClient, TestServer
+        from nspace.web.server import make_app
+        from tests.helpers import make_service
+        s, tmp = make_service()
+        main, wt = tmp / "repo", tmp / "repo-wt"
+        main.mkdir()
+        for a in (["init", "-q", "-b", "main"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"],
+                  ["worktree", "add", "-q", "-b", "side", str(wt)]):
+            subprocess.run(["git", *a], cwd=main, check=True, capture_output=True)
+        await s.start()
+        try:
+            await s.register_session("in-main", name="m", cwd=str(main / "sub"), status="seen", seen=200.0, data={})
+            await s.register_session("in-wt", name="w", cwd=str(wt), status="seen", seen=100.0, data={})
+            await s.register_session("elsewhere", name="e", cwd=str(tmp / "other"), status="seen", seen=300.0, data={})
+            async with TestClient(TestServer(make_app(s))) as c:
+                r = await (await c.post("/api/plugins/agents/rpc/sessions", json={"args": {"root": str(wt)}})).json()
+            top = r["result"]["sessions"] if "result" in r else r["sessions"]
+            self.assertEqual([x["id"] for x in top], ["in-main", "in-wt"])
+            from nspace.plugins.agents import worktree_name
+            self.assertEqual(worktree_name(str(wt)), "repo-wt")            # the chat shows it under the title
+            self.assertIsNone(worktree_name(str(main)))
+        finally:
+            await s.stop()
+
+
 class McpRegistrationTest(unittest.TestCase):
     """Connect in the IDE registers the nspace MCP server for the project only (Claude Code's local scope)."""
 

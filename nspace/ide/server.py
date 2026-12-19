@@ -27,7 +27,7 @@ WEB = Path(__file__).parent / "web"
 METHODS = {
     "open_paths", "set_active_project", "close_project", "read_file", "save_file", "stat", "open_tab", "close_tab",
     "activate_tab", "recent", "navigate", "cursor", "list_dir", "tree_status", "commit_tree", "git_log",
-    "git_commit_files", "git_diff", "git_base", "git_stage", "git_rollback", "git_commit", "git_branch", "git_branches", "git_checkout", "switch_worktree", "git_default_branch", "git_merge_base", "languages", "language_choose", "language_custom", "secrets_list", "secret_set", "secret_delete", "secrets_log", "open_url", "code", "view_result", "speech_install",
+    "git_commit_files", "git_diff", "git_base", "git_stage", "git_rollback", "git_commit", "git_branch", "git_branches", "git_checkout", "switch_worktree", "git_worktree_new", "git_default_branch", "git_merge_base", "languages", "language_choose", "language_custom", "secrets_list", "secret_set", "secret_delete", "secrets_log", "open_url", "code", "view_result", "speech_install",
     "complete", "hover", "diagnostics", "buffer", "agent_sessions", "set_agent_session", "voice_session", "git_blame", "voice_toggle", "voice_cancel", "speech_stop", "show_in_folder",
     "voice_status", "recent_projects", "forget_recent", "browse", "stop_service",
     "plugin_ui", "plugin_rpc", "tool_call", "plugin_log", "agent_send",

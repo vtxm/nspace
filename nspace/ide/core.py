@@ -1037,6 +1037,37 @@ class IdeCore:
         self.emit("tree.changed", {"project": pid})
         return res
 
+    async def git_worktree_new(self, pid: str, branch: str) -> dict:
+        """A branch in a worktree of its own (the switcher, when local changes stand in the way of checking it out
+        here): nothing is stashed, this folder stays as it is. The worktree goes beside the main checkout, in
+        <repo>.worktrees/<branch>; a remote branch (origin/x) gets a local x tracking it. {ok, path} or {ok: False, error}"""
+        p = self.project(pid)
+        if not p.git_root:
+            raise RuntimeError("not a git repository")
+        _, common, _ = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], p.root, 10)
+        main = os.path.dirname(os.path.normpath(common.decode().strip()))          # the main checkout (its .git's folder)
+        local = branch
+        _, rem, _ = await run(["git", "for-each-ref", "--format=%(refname:short)", f"refs/remotes/{branch}"], p.root, 10)
+        is_remote = bool(rem.strip()) and "/" in branch
+        if is_remote:
+            local = branch.split("/", 1)[1]
+        safe = re.sub(r"[^\w.-]+", "-", local).strip("-") or "branch"
+        base = os.path.join(os.path.dirname(main), os.path.basename(main) + ".worktrees")
+        path, n = os.path.join(base, safe), 2
+        while os.path.exists(path):
+            path, n = os.path.join(base, f"{safe}-{n}"), n + 1
+        code, _, _ = await run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{local}"], p.root, 10)
+        if code == 0:
+            args = ["git", "worktree", "add", path, local]
+        elif is_remote:
+            args = ["git", "worktree", "add", "--track", "-b", local, path, branch]
+        else:
+            return {"ok": False, "error": f"no branch {branch}"}
+        code, out, err = await run(args, p.root, 300)
+        if code != 0:
+            return {"ok": False, "error": (err or out).decode("utf-8", "replace").strip()}
+        return {"ok": True, "path": os.path.normpath(path), "branch": local}
+
     async def git_branch(self, pid: str) -> str | None:
         p = self.project(pid)
         if not p.git_root:

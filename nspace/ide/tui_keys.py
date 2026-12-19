@@ -7,6 +7,8 @@ shortcut and every key after Ctrl+Q works in any layout and with Caps Lock.
 """
 from __future__ import annotations
 
+import asyncio
+
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
@@ -125,7 +127,10 @@ class PickWindow(ModalScreen):
             self._done = True
             if self.timer:
                 self.timer.stop()
-            self.dismiss(i)
+            try:
+                self.dismiss(i)
+            except asyncio.InvalidStateError:            # already answered (a key and the timer at once): it ended the IDE
+                pass
 
     def compose(self) -> ComposeResult:
         ol = OptionList(*[Option(Text.assemble(("● " if k == self.cur else "  ", "dim"), (r, "bold" if k == self.cur else "")))

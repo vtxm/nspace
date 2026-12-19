@@ -1251,27 +1251,12 @@ class IdeTui(CommitMixin, Extra, App):
 
     # ------------------------------------------------------------------ git history and diffs
     def action_git_history(self):
-        if not self.project:
-            return
+        if self.project:
+            self.show_history()
 
-        async def src(q):
-            rows = await self.core.git_log(self.project, q, limit=300)
-            return {"rows": rows, "info": f"{len(rows)} commits"}
-
-        def chosen(c):
-            async def files(q):
-                fs = await self.core.git_commit_files(self.project, c["hash"])
-                return [f for f in fs if not q or q.lower() in f["rel"].lower()]
-            self._pick(f"{c['short']} {c['subject']}", files, lambda f, q: Text(f["rel"], style=status_style(f["status"])),
-                       lambda f: self.call_later(self.open_diff, f["rel"], c["hash"]), allow_empty=True)
-        import datetime as dt
-        self._pick("Git History (message, author, e-mail, hash)", src,
-                   lambda c, q: Text.assemble((c["subject"], "bold"), (f"  {c['author']}  {dt.datetime.fromtimestamp(c['time']):%y-%m-%d %H:%M}  {c['short']}", "dim")),
-                   chosen, allow_empty=True)
-
-    async def open_diff(self, rel, commit=None):
-        key = f"diff:{commit or 'work'}:{rel}"
-        d = await self.core.git_diff(self.project, rel, commit)
+    async def open_diff(self, rel, commit=None, base=None, pid=None):
+        key = f"diff:{f'{base}..' if base else ''}{commit or 'work'}:{rel}"
+        d = await self.core.git_diff(pid or self.project, rel, commit, base)
         t = self.ensure_tab(key, d["language"], "diff", os.path.basename(rel))
         t.source = d.get("path")
         if t.widget is None:

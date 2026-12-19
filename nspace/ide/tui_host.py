@@ -139,7 +139,7 @@ class _Commands:
         h.commands[id] = Command(id, title, self.api._guard(run), self.api.name, keys, panel, description)
         self.api._own(lambda: h.commands.pop(id, None))
 
-    async def run(self, id: str, **args):
+    async def run(self, id: str, /, **args):
         return await self.api.host.run_command(id, args)
 
 

@@ -55,6 +55,28 @@ class RollbackTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(res["deleted"]), 1)
 
 
+class WorktreeForABranchTest(RollbackTest):
+    async def test_a_branch_changes_keep_out_opens_in_a_new_worktree(self):
+        r = self.repo
+        sh(r, "git", "switch", "-q", "-c", "feature")
+        (r / "src/A.txt").write_text("feature\n")
+        sh(r, "git", "commit", "-qam", "feature")
+        sh(r, "git", "switch", "-q", "main")
+        (r / "src/A.txt").write_text("mine, not committed\n")            # in the way of checking out feature here
+        res = await self.core.git_checkout(self.pid, "feature")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["dirty"])
+        w = await self.core.git_worktree_new(self.pid, "feature")
+        self.assertTrue(w["ok"], w)
+        wt = Path(w["path"])
+        self.assertEqual(wt.parent.name, "repo.worktrees")                 # beside the main checkout
+        self.assertEqual((wt / "src/A.txt").read_text().replace("\r", ""), "feature\n")
+        self.assertEqual((r / "src/A.txt").read_text(), "mine, not committed\n")   # this folder as it was
+        b = await self.core.git_branches(self.pid)
+        self.assertEqual(Path(next(x for x in b["local"] if x["name"] == "feature")["worktree"]), wt)
+        sh(r, "git", "worktree", "remove", "--force", str(wt))
+
+
 class PromptChatTest(unittest.TestCase):
     def test_a_voice_prompt_shows_only_the_words(self):
         e = {"type": "user", "timestamp": "2026-12-19T10:00:00Z", "message": {"content":

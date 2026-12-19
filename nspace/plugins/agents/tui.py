@@ -74,7 +74,7 @@ class ChatView(Vertical):
     click) chooses another. Read again every 1.5 s while it is on screen."""
     DEFAULT_CSS = """
     ChatView { height: 1fr; }
-    ChatView #cv-head { height: 1; background: $panel; padding: 0 1; link-style: none; link-color: $text;
+    ChatView #cv-head { height: auto; background: $panel; padding: 0 1; link-style: none; link-color: $text;
                         link-background: transparent; link-style-hover: bold; link-background-hover: $panel-lighten-2; }
     ChatView #cv-chat { height: 1fr; padding: 0 1; }
     ChatView #cv-act { height: auto; max-height: 6; padding: 0 1; color: auto 85%; border-top: solid $panel-lighten-2; }
@@ -138,9 +138,20 @@ class ChatView(Vertical):
         t.append("▾ ", style=Style(meta={"@click": "app.plugin('command:agents.choose')"}))
         t.append(self.sel.get("title") or self.sel["id"][:8] if self.sel else "no session", style=Style(bold=True)
                  + Style(meta={"@click": "app.plugin('command:agents.choose')"}))
+        if self.sel and getattr(self, "worktree", None):     # the worktree it works in: it goes on there, whatever is shown
+            t.append(f"\n  worktree {self.worktree}", style="italic")
         self.query_one("#cv-head", Static).update(t)
 
     async def pull(self):
+        """The chat of the session, again. The view may be being made or taken away while the backend answers (a
+        click on a session): then nothing - it ended the whole IDE before."""
+        from textual.css.query import NoMatches
+        try:
+            await self._pull()
+        except NoMatches:
+            pass
+
+    async def _pull(self):
         if not self.is_attached:
             return
         if not self.pinned:                     # the session chosen in Agents (as the window's Chat follows it)
@@ -167,8 +178,9 @@ class ChatView(Vertical):
         except Exception as e:  # noqa: BLE001
             log.update(str(e))
             return
-        if r.get("title") and self.sel.get("title") != r["title"]:
-            self.sel["title"] = r["title"]
+        if (r.get("title") and self.sel.get("title") != r["title"]) or r.get("worktree") != getattr(self, "worktree", None):
+            self.sel["title"] = r.get("title") or self.sel.get("title")
+            self.worktree = r.get("worktree")
             self._head()
         msgs = (r.get("messages") or []) + [{"role": "queued", "text": q["text"], "ts": q.get("ts")} for q in r.get("queued") or []]
         if len(msgs) != self.count:
@@ -280,8 +292,7 @@ class FilesView(Vertical):
 
     @on(OptionList.OptionSelected, "#fv-list")
     async def play(self, ev):
-        v = self.rows[ev.option_index]
-        await self.tui.commands.run("visualizer.play", id=v["id"])
+        await _play(self.tui, self.rows[ev.option_index])
 
     def action_leave(self):
         ed = self.app.active_editor()
@@ -408,6 +419,14 @@ class SessionsView(Vertical):
         await self.load()
 
 
+async def _play(tui, v: dict):
+    """A visualization of the session plays in this terminal; what goes wrong is said, it does not end the IDE."""
+    try:
+        await tui.commands.run("visualizer.play", id=v["id"])
+    except Exception as e:  # noqa: BLE001
+        tui.ui.notify(f"Visualization {v['id']}: {e}", severity="error")
+
+
 def activate(tui):
     tui.panels.register("agents.sessions", title="Agents", key="2", area="left", create=lambda api, **a: SessionsView(api))
     tui.panels.register("agents.chat", title="Chat", key="4", create=lambda api, **a: ChatView(api, **a))
@@ -457,7 +476,7 @@ def activate(tui):
             return [v for v in rows if not q or q.lower() in f"{v.get('title')} {v['id']}".lower()]
 
         async def take(v):
-            await tui.commands.run("visualizer.play", id=v["id"])
+            await _play(tui, v)
         tui.ui.pick("Visualizations of the session (play in this terminal; Q returns)", src,
                     lambda v, q: Text.assemble(("▶ " + (v.get("title") or v["id"]), "bold" if v.get("exists") else "dim"),
                                                (f"  {v['id']}{'' if v.get('exists') else ' · not saved'}", "dim")), take)

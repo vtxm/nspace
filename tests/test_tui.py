@@ -109,6 +109,53 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.2)
             self.assertEqual(app.left_mode, "commit")
 
+    async def test_git_history_is_the_bottom_panel_as_in_the_window(self):
+        """"история гит в текстовом интерфейсе показывается окошком, а не нижней панелью": commits and their files in
+        the bottom panel; Shift+Down picks two commits, the files are those changed across both; Enter on a file: the
+        diff of the range."""
+        r = self.repo
+        (r / "src/B.java").write_text("class B {}\n")
+        sh(r, "git", "add", "src/B.java")
+        sh(r, "git", "commit", "-qm", "add B")
+        (r / "src/A.java").write_text("class A { int a; }\n")
+        sh(r, "git", "commit", "-qam", "change A")
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.open(app, pilot, "src/A.java")
+            app.action_git_history()                                          # the project's (Ctrl+Q, H)
+            await pilot.pause(0.5)
+            from nspace.ide.tui_history import HistoryView
+            hv = app.query_one(HistoryView)
+            self.assertFalse(app.query_one("#bottom").has_class("hidden"))
+            self.assertIs(app.screen, app.screen_stack[0])                     # no window over the IDE
+            self.assertIs(app.focused, app.query_one("#hv-commits"))
+            self.assertEqual([c["subject"] for c in hv.rows][:2], ["change A", "add B"])
+            files = app.query_one("#hv-files")
+            leaves = lambda: sorted(n.data["rel"] for n in files._tree_nodes.values() if isinstance(n.data, dict))  # noqa: E731
+            self.assertEqual(leaves(), ["src/A.java"])
+            await pilot.press("shift+down")
+            await pilot.pause(0.4)
+            self.assertEqual(len(hv.picked), 2)
+            self.assertEqual(leaves(), ["src/A.java", "src/B.java"])
+            self.assertIn("2 commits", str(app.query_one("#hv-range").render()))
+            await pilot.press("tab")
+            self.assertIs(app.focused, files)
+            node = next(n for n in files._tree_nodes.values() if isinstance(n.data, dict) and n.data["rel"] == "src/B.java")
+            files.move_cursor(node)
+            await pilot.press("enter")
+            await pilot.pause(0.4)
+            self.assertTrue(app.active.startswith("diff:") and ".." in app.active and app.active.endswith("src/B.java"), app.active)
+            # the history of one file: the same panel, the file's commits only
+            app.action_file_history(str(r / "src/B.java"))
+            await pilot.pause(0.5)
+            self.assertEqual([c["subject"] for c in app.query_one(HistoryView).rows], ["add B"])
+            # "при попытке открыть визуализацию в терминале терминал вываливается": a command's own argument named id
+            api = app.plugins.loaded["agents"].api
+            got = {}
+            api.commands.register("t.args", title="t", run=lambda **a: got.update(a))
+            await api.commands.run("t.args", id="v1", step=2)
+            self.assertEqual(got, {"id": "v1", "step": 2})
+
     async def test_commit_view_selects_several_rolls_back_and_commits(self):
         r = self.repo
         (r / "src/B.java").write_text("class B {}\n")

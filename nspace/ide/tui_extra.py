@@ -607,17 +607,26 @@ class Extra:
 
     def action_file_history(self, path: str | None = None):
         path = path or self.active
-        p = self.core.project_for(path) if path else None
+        p = self.core.projects.get(self.project or "") if path else None
+        p = self.core.project_for(path) if path and (p is None or not path.startswith(p.root)) else p
         if not p:
             return
-        rel = p.rel(path)
+        self.show_history(p.rel(path))
 
-        async def src(q):
-            rows = await self.core.git_log(p.id, q, path=rel, limit=300)
-            return {"rows": rows, "info": f"{len(rows)} commits of {rel}"}
-        self._pick(f"History of {rel}", src,
-                   lambda c, q: Text.assemble((c["subject"], "bold"), (f"  {c['author']}  {_when(c['time'])}  {c['short']}", "dim")),
-                   lambda c: self.call_later(self.open_diff, rel, c["hash"]), allow_empty=True)
+    def show_history(self, rel: str | None = None, select: str | None = None):
+        """Git history in the bottom panel, as the window's: of the project, or of a file or folder (rel)."""
+        from nspace.ide.tui_history import HistoryView
+        from nspace.ide.tui_host import PanelSpec
+        title = f"History of {rel.rstrip('/').rsplit('/', 1)[-1]}" if rel else "Git history"
+        spec = self.plugins.panels_.get("git.history")
+        if spec is None:
+            spec = self.plugins.panels_["git.history"] = PanelSpec("git.history", title, lambda api, **a: HistoryView(self, **a), "", None, "bottom")
+        spec.title = title
+        w = self._right_panels().get("git.history")
+        if w is not None and getattr(w, "pid", None) != self.project:        # another project's: made anew
+            self.drop_panel("git.history")
+            self.plugins.panels_["git.history"] = spec
+        self.show_panel("git.history", path=rel or None, select=select)
 
     async def action_blame(self):
         t = self.tabs.get(self.active or "")
@@ -701,9 +710,26 @@ class Extra:
         if r.get("worktree"):
             return await self._open_project(r["worktree"])
         if r.get("dirty") and not stash:
-            from nspace.ide.tui import Prompt
-            return self.push_screen(Prompt(f"Local changes stand in the way. Type yes to stash them, switch to {name} and put them back"),
-                                    lambda v: (v or "").strip().lower() in ("y", "yes", "да") and self.call_later(self._checkout, name, create, True))
+            # local changes stand in the way: a worktree of its own for the branch (nothing moves here), or a smart
+            # checkout, as the window asks
+            choices = [{"v": "worktree", "t": "Open in a new worktree", "n": "nothing is stashed: this folder stays as it is"},
+                       {"v": "stash", "t": "Smart checkout", "n": "stash the changes, switch here, put them back"}]
+
+            async def src(q):
+                return choices
+
+            def render(c, q):
+                return Text.assemble((c["t"], "bold"), (f"  {c['n']}", "italic"))
+
+            async def take(c):
+                if c["v"] == "stash":
+                    return await self._checkout(name, create, True)
+                w = await self.core.git_worktree_new(self.project, name)
+                if not w.get("ok"):
+                    return self.notify(f"New worktree for {name}: {w.get('error')}", severity="error")
+                self.notify(f"{name} in a new worktree: {w['path']}")
+                await self._open_project(w["path"])
+            return self._pick(f"Local changes would be overwritten by {name}", src, render, lambda c: self.call_later(take, c))
         self.notify(r.get("error") or "checkout failed", severity="error")
 
     # ---------------------------------------------------------------- projects
@@ -875,7 +901,8 @@ class Extra:
         box, views, _ = self._AREAS[spec.area]
         w = self._right_panels().get(id)
         if w is None:
-            w = spec.create(self.plugins.loaded[spec.plugin].api, **args)
+            lp = self.plugins.loaded.get(spec.plugin)
+            w = spec.create(lp.api if lp else None, **args)          # the IDE's own panels (git history): no plugin
             w.id = "rp-" + id.replace(".", "-")
             self._right_panels()[id] = w
             self.query_one(views, ContentSwitcher).mount(w)
