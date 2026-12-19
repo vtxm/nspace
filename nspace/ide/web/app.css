@@ -459,6 +459,8 @@ body.dragging iframe { pointer-events: none; }
 .cm-mergeView .cm-ch-del { background: var(--d-del) !important; }
 .cm-mergeView .cm-ch-mod .cm-changedText { background: var(--d-mod-word) !important; }
 .cm-mergeView .cm-ch-add .cm-changedText, .cm-mergeView .cm-ch-del .cm-changedText { background: transparent !important; }
+/* a line added or deleted whole: one background, none of its own under the text (CodeMirror wraps it in <ins>/<del>) */
+.cm-mergeView .cm-ch-add ins.cm-insertedLine, .cm-mergeView .cm-ch-del del.cm-deletedLine { background: transparent !important; }
 .cm-mergeView .cm-changedLineGutter, .cm-mergeView .cm-deletedLineGutter { background: transparent !important; }
 .cm-mergeView .cm-changedText { text-decoration: none !important; }
 
