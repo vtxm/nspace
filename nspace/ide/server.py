@@ -64,6 +64,7 @@ class IdeServer:
         app.router.add_get("/api/ping", self.ping)
         app.router.add_post("/api/open", self.open)
         app.router.add_get("/viz/{tail:.*}", self.viz)
+        app.router.add_get("/api/image", self.image)
         app.router.add_get("/plugins/{tail:.*}", self.plugin_file)
         app.router.add_static("/assets", WEB, append_version=False)
 
@@ -85,6 +86,14 @@ class IdeServer:
         res = await self.core.open_paths(b.get("paths") or [])
         self.core.emit("focus", {})
         return web.json_response({"ok": True, "windows": len(self.sockets), "opened": res.get("opened")})
+
+    async def image(self, req):
+        """A picture of an open project, for the Markdown preview (![](pic.png)): pictures only, inside a project."""
+        path = os.path.realpath(req.query.get("path") or ".")
+        typ = mimetypes.guess_type(path)[0] or ""
+        if not typ.startswith("image/") or not os.path.isfile(path) or not self.core.project_for(path):
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={"Content-Type": typ, "Cache-Control": "no-cache"})
 
     async def viz(self, req):
         """The execviz player (nspace/visualizer, or [plugins.visualizer] viewer of the config); /viz/data/...: the

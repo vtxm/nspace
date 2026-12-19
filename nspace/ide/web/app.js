@@ -3,6 +3,7 @@
 import { Editor, createMerge, createPreview } from './dist/editor.js';
 import { Dock, PluginHost, Screens } from './host.js';
 import { BigView } from './bigview.js';
+import { renderMarkdown, syncScroll } from './md.js';
 
 const T0 = performance.timeOrigin ? 0 : performance.now();
 const $ = (s, el = document) => el.querySelector(s);
@@ -569,8 +570,8 @@ async function loadTab(t) {
     }
     if (f.binary || f.too_large) { t.pane.innerHTML = `<div class="msg">${f.binary ? 'Binary file' : `Too large (${f.too_large} bytes)`}</div>`; t.loaded = true; return; }
     t.editor = new Editor(t.pane, {
-      doc: f.text, language: f.language, readOnly: !!f.readonly,
-      onChange: () => { t.edits = (t.edits || 0) + 1; if (!t.dirty) { t.dirty = true; renderTabs(); } t.sendBuffer(); t.autosave(); },
+      doc: f.text, language: f.language, readOnly: !!f.readonly, wrap: isMarkdown(t),     // Markdown: wrapped
+      onChange: () => { t.md?.update(); t.edits = (t.edits || 0) + 1; if (!t.dirty) { t.dirty = true; renderTabs(); } t.sendBuffer(); t.autosave(); },
       onCursor: (c) => { if (S.active === t.path) { showPos(c); reportView(); } },
       onCtrlClick: (pos, t0) => codeJump('definition', pos, t0),
       linkAt: async (word, pos) => !!((await definitionAt(t, pos, word)).rows || []).some((r) => r.path || r.abs_path),
@@ -595,6 +596,54 @@ async function loadTab(t) {
   })();
   await t.loading;
   t.loading = null;
+}
+
+// ---------------------------------------------------------------- Markdown preview (Ctrl+P): the text rendered beside
+// the editor, the two scrolled together; a click on a link to a file of the project opens it
+const isMarkdown = (t) => t && (t.language === 'markdown' || /\.(md|markdown|mdx)$/i.test(t.path));
+const dirOf = (p) => p.replace(/[\\/][^\\/]*$/, '');
+function resolveRel(from, href) {
+  const parts = dirOf(from).replace(/\\/g, '/').split('/');
+  for (const x of decodeURIComponent(href).split('/')) { if (x === '..') parts.pop(); else if (x && x !== '.') parts.push(x); }
+  return parts.join('/');
+}
+async function togglePreview(t = S.tabs.get(S.active)) {
+  if (!t || t.kind !== 'file') return;
+  if (t.md) { t.md.close(); return; }
+  if (!isMarkdown(t)) return toast('Preview: a Markdown file (.md)');
+  await loadTab(t);
+  if (!t.editor) return;
+  const el = document.createElement('div');
+  el.className = 'md-preview';
+  el.tabIndex = 0;
+  t.pane.classList.add('md-split');
+  t.pane.appendChild(el);
+  const draw = () => {
+    el.innerHTML = `<div class="md-body">${renderMarkdown(t.editor.text())}</div>`;
+    el.querySelectorAll('img[src]').forEach((i) => {
+      const s = i.getAttribute('src');
+      if (!/^(https?:|data:)/i.test(s)) i.src = `/api/image?token=${encodeURIComponent(token)}&path=${encodeURIComponent(resolveRel(t.path, s.split('#')[0]))}`;
+    });
+  };
+  draw();
+  const sync = syncScroll(t.editor, el);
+  el.onclick = (e) => {
+    const a = e.target.closest('a[href]'); if (!a) return;
+    e.preventDefault();
+    const h = a.getAttribute('href');
+    if (h.startsWith('#')) {                                   // a heading of this file
+      const id = h.slice(1).toLowerCase();
+      const hd = [...el.querySelectorAll('h1,h2,h3,h4,h5,h6')].find((x) => x.textContent.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/\s+/g, '-') === id);
+      if (hd) el.scrollTop += hd.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    } else if (/^[a-z]+:/i.test(h)) window.open(h, '_blank');
+    else openFile(resolveRel(t.path, h.split('#')[0]));
+  };
+  const upd = debounce(() => { const y = el.scrollTop; draw(); el.scrollTop = y; sync.changed(); }, 150);
+  t.md = {
+    el, update: upd,
+    close() { sync.stop(); el.remove(); t.pane.classList.remove('md-split'); t.md = null; t.editor?.focus(); },
+  };
+  requestAnimationFrame(() => sync.follow());
 }
 
 async function showTab(path, reveal, quiet) {
@@ -2661,6 +2710,7 @@ function settingsDialog(section) {
 }
 const ACTIONS = [
   { id: 'find-action', title: 'Find Action', keys: ['Ctrl+Shift+A'], run: () => findAction() },
+  { id: 'md-preview', title: 'Markdown Preview (beside the editor, scrolled together)', keys: ['Ctrl+P'], run: () => togglePreview() },
   { id: 'class', title: 'Go to Class', keys: ['Ctrl+N'], run: () => searchClasses('classes', 'Class') },
   { id: 'file', title: 'Go to File', keys: ['Ctrl+Shift+N'], run: () => searchClasses('files', 'File') },
   { id: 'symbol', title: 'Go to Symbol', keys: ['Ctrl+Alt+Shift+N'], run: () => searchClasses('symbols', 'Symbol') },

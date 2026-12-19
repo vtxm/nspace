@@ -109,6 +109,57 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.2)
             self.assertEqual(app.left_mode, "commit")
 
+    async def test_markdown_preview_beside_the_editor_scrolled_together(self):
+        """Ctrl+P on a .md file: the rendered text beside the editor; the editor wraps Markdown; scrolling one scrolls
+        the other to the same place of the source; an edit is drawn again; Ctrl+P closes it."""
+        r = self.repo
+        parts = []
+        for k in range(1, 41):
+            parts.append(f"## Section {k}\n\n" + " ".join(["word"] * 60) + f" end{k}\n\n- item a{k}\n- item b{k}\n")
+        (r / "README.md").write_text("\n".join(parts))
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.open(app, pilot, "README.md")
+            ta = app.active_editor()
+            self.assertTrue(ta.soft_wrap)                                        # Markdown: wrapped
+            from nspace.ide.tui_md import MdPreview
+            pv = app.query_one("#md-preview", MdPreview)
+            self.assertTrue(pv.has_class("hidden"))
+            await pilot.press("ctrl+p")
+            await pilot.pause(0.5)
+            self.assertFalse(pv.has_class("hidden"))
+            from textual.widgets import Markdown
+            heads = [b for b in pv.query_one(Markdown).children if type(b).__name__.startswith("MarkdownH")]
+            self.assertEqual(len(heads), 40)
+
+            def top_block_line():
+                y0 = pv.region.y + pv.gutter.top
+                b = next(b for b in pv.query_one(Markdown).children if b.region.y + b.region.height > y0)
+                return b.source_range[0]
+
+            def editor_line():
+                return ta.wrapped_document.offset_to_location((0, int(ta.scroll_y)))[0]
+            # the editor scrolled: the preview shows the same part of the source
+            line = next(i for i, x in enumerate(ta.text.split("\n")) if x == "## Section 20")
+            ta.scroll_to(y=ta.wrapped_document.location_to_offset((line, 0)).y, animate=False)
+            await pilot.pause(0.4)
+            self.assertLessEqual(abs(top_block_line() - line), 3, (top_block_line(), line))
+            # the preview scrolled: the editor follows
+            await pilot.pause(0.3)
+            target = next(b for b in heads if "Section 30" in str(b.source_range) or b.source_range[0] > 0 and
+                          ta.text.split("\n")[b.source_range[0]] == "## Section 30")
+            pv.scroll_to(y=pv.scroll_y + target.region.y - (pv.region.y + pv.gutter.top), animate=False)
+            await pilot.pause(0.4)
+            self.assertLessEqual(abs(editor_line() - target.source_range[0]), 3, (editor_line(), target.source_range))
+            # an edit: drawn again
+            ta.insert("# New top\n\n", (0, 0))
+            await pilot.pause(2)
+            self.assertEqual(pv.query_one(Markdown).children[0].source_range[0], 0)
+            self.assertIn("New top", str(pv.query_one(Markdown).children[0].render()) + pv.query_one(Markdown).source)
+            await pilot.press("ctrl+p")
+            await pilot.pause(0.2)
+            self.assertTrue(pv.has_class("hidden"))
+
     async def test_git_history_is_the_bottom_panel_as_in_the_window(self):
         """"история гит в текстовом интерфейсе показывается окошком, а не нижней панелью": commits and their files in
         the bottom panel; Shift+Down picks two commits, the files are those changed across both; Enter on a file: the

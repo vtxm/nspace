@@ -35,6 +35,7 @@ from nspace.ide.tui_host import TuiPlugins
 from nspace.ide.tui_edit import CodeArea, use_editor_theme
 from nspace.ide.tui_keys import remap
 from nspace.ide.tui_split import Splitter
+from nspace.ide.tui_md import MdPreview, is_markdown
 from nspace.ide.tui_commit import COMMIT_CSS, CommitMixin, commit_box
 from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
 
@@ -298,7 +299,8 @@ class IdeTui(CommitMixin, Extra, App):
     #right-tabs { height: 1; background: $panel; }
     #right-views { height: 1fr; }
     #tabs { height: 1; background: $panel; }
-    #editors { height: 1fr; }
+    #edit-row { height: 1fr; }
+    #editors { height: 1fr; width: 1fr; }
     #bottom { height: 14; }
     #bottom-bar { height: 1; }
     #bottom-title { height: 1; width: 1fr; background: $panel; padding: 0 1; text-style: bold; }
@@ -348,6 +350,7 @@ class IdeTui(CommitMixin, Extra, App):
         Binding("alt+1", "toggle_tree('project')", show=False, priority=True),
         Binding("ctrl+k,f12", "toggle_tree('commit')", show=False, priority=True),
         Binding("ctrl+alt+h", "history_here", "History", priority=True),
+        Binding("ctrl+p", "md_preview", "Preview", show=False, priority=True),
         Binding("ctrl+shift+h,alt+h", "git_history", show=False, priority=True),
         Binding("ctrl+s", "save", "Save", priority=True),
         Binding("ctrl+f4", "close_tab", show=False, priority=True),
@@ -404,8 +407,10 @@ class IdeTui(CommitMixin, Extra, App):
                 yield from commit_box()
             with Vertical(id="center"):
                 yield Static("", id="tabs")
-                with ContentSwitcher(id="editors", initial="welcome"):
-                    yield Static("nspace — F1 keys · Ctrl+Q one more key · Ctrl+N class · Alt+N file · Ctrl+Shift+F find · Ctrl+E recent and panels", id="welcome")
+                with Horizontal(id="edit-row"):
+                    with ContentSwitcher(id="editors", initial="welcome"):
+                        yield Static("nspace — F1 keys · Ctrl+Q one more key · Ctrl+N class · Alt+N file · Ctrl+Shift+F find · Ctrl+E recent and panels", id="welcome")
+                    yield MdPreview(self, id="md-preview", classes="hidden")
                 yield FindBar(self)
             with Vertical(id="right", classes="hidden"):
                 yield Splitter("#right", side="left", min_size=24, on_change=lambda n: self.keep_size("right", n))
@@ -511,7 +516,8 @@ class IdeTui(CommitMixin, Extra, App):
             if f.get("binary") or f.get("too_large"):
                 t.widget = Static("binary file" if f.get("binary") else "too large", id=f"t{len(sw.children)}")
             else:
-                ta = CodeArea.code_editor(f.get("text", ""), id=f"t{len(sw.children)}", soft_wrap=False,
+                ta = CodeArea.code_editor(f.get("text", ""), id=f"t{len(sw.children)}",
+                                          soft_wrap=is_markdown(path, f["language"]),          # Markdown: wrapped
                                           read_only=bool(f.get("readonly")), tab_behavior="indent")
                 self.set_language(ta, f["language"])
                 t.widget = ta
@@ -534,8 +540,31 @@ class IdeTui(CommitMixin, Extra, App):
                 self.core.activate_tab(path)
         elif t.widget is not None:
             t.widget.focus()
+        await self.md_follow_tab()
         self.render_tabs()
         self.render_status()
+
+    # ---------------------------------------------------------------- Markdown preview (Ctrl+P)
+    async def action_md_preview(self):
+        t = self.tabs.get(self.active or "")
+        if not t or t.kind != "file" or not isinstance(t.widget, TextArea):
+            return
+        if not is_markdown(t.path, t.language):
+            return self.notify("Preview: a Markdown file (.md)")
+        t.md = not getattr(t, "md", False)
+        await self.md_follow_tab()
+        if not t.md:
+            t.widget.focus()
+
+    async def md_follow_tab(self):
+        """The preview beside the tab in front when it has one on, else none."""
+        pv = self.query_one("#md-preview", MdPreview)
+        t = self.tabs.get(self.active or "")
+        if t and getattr(t, "md", False) and isinstance(t.widget, TextArea):
+            if pv.ta is not t.widget or pv.has_class("hidden"):
+                await pv.attach(t.widget, t.path)
+        elif not pv.has_class("hidden"):
+            pv.detach()
 
     def reveal(self, ta: TextArea, r: dict):
         line = max(0, min(ta.document.line_count - 1, (r.get("line") or 1) - 1))
@@ -606,6 +635,9 @@ class IdeTui(CommitMixin, Extra, App):
                     self.render_tabs()
                 self._overlay(t)
                 self.autosave_soon(t)
+                pv = self.query_one("#md-preview", MdPreview)
+                if pv.ta is t.widget:
+                    pv.changed()
 
     def _overlay(self, t):
         """The unsaved text goes to the service (its index and the language server see it), as the window does."""
@@ -1319,6 +1351,7 @@ class IdeTui(CommitMixin, Extra, App):
             await self.show_tab(self.order[min(i, len(self.order) - 1)])
         else:
             self.query_one("#editors", ContentSwitcher).current = "welcome"
+            self.query_one("#md-preview", MdPreview).detach()
             self.render_tabs()
 
     async def action_cycle_tab(self, d):
