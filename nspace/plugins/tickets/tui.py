@@ -57,6 +57,11 @@ async def serial(w, fn):
 class BoardX(HorizontalScroll, inherit_bindings=False, can_focus=False):
     """The board scrolled sideways: its arrows are the cards' (the card in focus brings the board along)."""
 
+class Lanes(VerticalScroll, inherit_bindings=False, can_focus=False):
+    """The lanes scrolled up and down: not a stop of the focus and no arrows of its own - a click on the space between
+    the cards left the arrows scrolling it instead of going from card to card. PgUp / PgDn scroll it (the board's)."""
+
+
 class Item(Static):
     """A line of the sidebar or a person on top: clickable, focusable."""
     can_focus = True
@@ -82,8 +87,9 @@ class Card(Static):
         self.t, self.pos, self.queue = t, pos, queue
         body = Text()
         if queue:
-            body.append((queue.get("reason") or "") + "\n", style="bold")
-            body.append(t.get("title") or queue.get("title") or "", style="dim")
+            # the ticket's title on top, bright; below it, paler, why it is here (the window's)
+            body.append((t.get("title") or queue.get("title") or "") + "\n", style="bold")
+            body.append(queue.get("reason") or "", style="dim")
             if (queue.get("count") or 1) > 1:              # the board shows a ticket once; its reasons are the window's
                 n = queue["count"] - 1
                 body.append(f"\n+ {n} more reason{'s' if n > 1 else ''}: in the ticket", style="italic dim")
@@ -111,6 +117,10 @@ class Card(Static):
         self.focus()
         self.screen.open_ticket(self.t.get("key") or (self.queue or {}).get("ticket_key"))
 
+    def on_focus(self):
+        if self.pos is not None:
+            self.screen._last_card = self
+
     BINDINGS = [Binding("enter", "take", show=False)]
 
     def action_take(self):
@@ -123,7 +133,8 @@ class Board(Screen):
                 Binding("m", "message", "Message", show=False), Binding("g", "group_by", "Group by", show=False),
                 Binding("tab", "side", show=False, priority=True),
                 Binding("left", "move(0,-1)", show=False), Binding("right", "move(0,1)", show=False),
-                Binding("up", "move(-1,0)", show=False), Binding("down", "move(1,0)", show=False)]
+                Binding("up", "move(-1,0)", show=False), Binding("down", "move(1,0)", show=False),
+                Binding("pageup", "page(-1)", show=False), Binding("pagedown", "page(1)", show=False)]
     # Ctrl+Q, then: keys of this screen (they win over the IDE's own while it is shown)
     COLW = 30          # a column of a status: one fixed width (the window's 18em); more than fit - scrolled sideways
     DEFAULT_CSS = """
@@ -193,8 +204,8 @@ class Board(Screen):
                 with BoardX(id="board-x"):
                     with Vertical(id="board-in"):
                         yield Horizontal(id="cols")
-                        yield VerticalScroll(id="lanes")
-        yield Static("↑↓←→ cards · Enter/click open · W menu · Q queue · P person · M message · G group by (a filter) · "
+                        yield Lanes(id="lanes")
+        yield Static("↑↓←→ cards · PgUp/PgDn scroll · Enter/click open · W menu · Q queue · P person · M message · G group by (a filter) · "
                      "Ctrl+U queue a ticket · F5 · Esc back",
                          id="keys")
 
@@ -248,10 +259,10 @@ class Board(Screen):
         cands = b.get("candidates") or []
         f = next((x for x in b.get("filters") or [] if x["id"] == self.filter), None)
         items = [Item(Text("▦ Tickets", style="bold"), "all", classes="on" if board and not f else ""),
-                 Item(Text.assemble("⚲ Quick filters", ("  ›", "dim")), "filters", classes="on" if board and f else "")]
-        if f:
-            items.append(Item(Text.assemble(("    " + ("☰ " if f.get("view") == "list" else "") + (f.get("title") or f["id"]), "#6c9ef8"),
-                                            ("  ✕", "dim")), "filter:"))
+                 # the filter shown is named on its line (the line of its own under it, a click on which took it away
+                 # and held one filter, is gone); Tickets: no filter
+                 Item(Text.assemble("⚲ Quick filters", (f": {f.get('title') or f['id']}" if f else "", "#6c9ef8"),
+                                    ("  ›", "dim")), "filters", classes="on" if board and f else "")]
         items.append(Item(Text.assemble("✧ Ticket candidates  ", (f" {len(cands)} ", "reverse bold")) if cands
                           else Text("✧ Ticket candidates"), "cands", classes="on" if not board else ""))
         await nav.mount_all(items)
@@ -446,8 +457,13 @@ class Board(Screen):
         if f in side and dc < 0:
             return
         if not isinstance(f, Card) or f.pos is None:
-            first = next((c for lane in self.grid for col in lane for c in col), None)
-            return first and first.focus()
+            # the focus on nothing of the board (a click between the cards): back to the card it left, else the first
+            last = getattr(self, "_last_card", None)
+            first = last if last is not None and last.is_attached else next((c for lane in self.grid for col in lane for c in col), None)
+            if first:
+                first.focus()
+                first.scroll_visible()
+            return
         li, ci, i = f.pos
         g = self.grid
         if dc:
@@ -471,6 +487,11 @@ class Board(Screen):
                     lj += dl
         if isinstance(self.focused, Card):
             self.focused.scroll_visible()
+
+    def action_page(self, d: int):
+        """PgUp / PgDn: the lanes a screen up or down; the arrows stay the cards'."""
+        lanes = self.query_one("#lanes")
+        lanes.scroll_to(y=max(0, lanes.scroll_y + d * max(1, lanes.size.height - 2)), animate=False)
 
     def action_side(self):
         if isinstance(self.focused, Item) or (isinstance(self.focused, Card) and self.focused.pos is None):

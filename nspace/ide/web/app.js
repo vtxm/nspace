@@ -1520,7 +1520,9 @@ function picker(opts) {
   let stale = false;
   const queued = [];
   input.oninput = () => { sel = 0; stale = true; load(); };
+  if (opts.noInput) input.classList.add('no-input');     // a switcher: its keys, nothing to type
   input.onkeydown = (e) => {
+    if (opts.onKey && opts.onKey(e)) { e.preventDefault(); e.stopPropagation(); return; }
     if (stale && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter'].includes(e.key)) { queued.push(e.key); e.preventDefault(); e.stopPropagation(); return; }
     if (e.key === 'ArrowDown') { sel = Math.min(rows.length - 1, sel + 1); draw(); }
     else if (e.key === 'ArrowUp') { sel = Math.max(0, sel - 1); draw(); }
@@ -2002,11 +2004,19 @@ async function recentFiles(switcher = false) {
   const list = rows.filter((r) => r.path !== cur);
   if (cur && S.tabs.get(cur)?.kind === 'file' && visibleTab(S.tabs.get(cur))) list.unshift(rows.find((r) => r.path === cur) || { path: cur, name: base(cur), rel: cur });
   const p = picker({
-    title: switcher ? 'Switcher' : 'Recent Files', allowEmpty: true, initial: switcher && list.length > 1 ? 1 : 0, placeholder: 'filter',
+    title: 'Switcher · recent files and panels', allowEmpty: true, initial: switcher && list.length > 1 ? 1 : 0, placeholder: 'filter',
+    // a switcher between the panels and the recent files: no field to type in - a digit (or a panel's letter) opens
+    // that panel, the arrows and Enter the files
+    noInput: true,
+    onKey: (e) => {
+      if (e.ctrlKey || e.altKey || e.metaKey || e.key.length !== 1) return false;
+      if (switcherPanels().some((x) => x.digit === e.key.toUpperCase())) { S.ctrlTab = null; closePopup(); openPanel(e.key); }
+      return true;                                       // any other character: nothing (there is no filter)
+    },
     source: (q) => camelFilter(q, list, (r) => r.name || base(r.rel), false),
     render: (r, q) => `${ficon(r.name)}<span class="nm">${hl(r.name, q)}</span><span class="ex">${esc(r.project ? `${r.project} — ${r.rel}` : r.rel)}</span>`,
     accept: (r) => openFile(r.path),
-    footer: switcher ? 'Tab next · Shift+Tab previous · a digit: that panel · release Ctrl to open' : 'Enter open · Ctrl+digit: that panel · Esc close',
+    footer: switcher ? 'Tab next · Shift+Tab previous · a digit: that panel · release Ctrl to open' : '↑↓ Enter: a file · a digit: that panel · Esc close',
     side: true ? switcherPanels().map((x) => `<div class="pn ${x.has && !x.has() ? 'off' : ''}" data-d="${x.digit}"><b>${x.digit}</b>${esc(x.title)}</div>`).join('') : '',
   });
   document.querySelector('#overlay .popup')?.classList.add('switcher');   // Ctrl+digit works while it is open

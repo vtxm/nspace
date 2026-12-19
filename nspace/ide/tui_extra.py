@@ -707,7 +707,8 @@ class Extra:
             return self.notify(str(e), severity="warning")
         rows = [{"kind": "new", "name": "", "title": "+ New branch from HEAD…"}]
         rows += [{"kind": "local", **x} for x in b["local"]]
-        rows += [{"kind": "worktree", "name": w["branch"] or w["path"], **w} for w in b["worktrees"] if not w["here"]]
+        # a worktree on a branch is marked on that branch's line (the window's); one on no branch has a line of its own
+        rows += [{"kind": "worktree", "name": w["path"], **w} for w in b["worktrees"] if not w["here"] and not w.get("branch")]
         rows += [{"kind": "remote", **x} for x in b["remote"]]
         cur = b.get("current")
 
@@ -726,7 +727,9 @@ class Extra:
                 return Text(r["title"], style="bold")
             tag = {"local": "", "remote": "remote  ", "worktree": "worktree  "}[r["kind"]]
             mark = "● " if r["kind"] == "local" and r["name"] == cur else "  "
+            wt = r.get("worktree") if r["kind"] == "local" else None       # checked out in another worktree
             return Text.assemble((mark, "green"), (tag, "dim"), (r["name"], "bold"),
+                                 (f"  ⧉ worktree {os.path.basename(str(wt).rstrip('/').rstrip(chr(92)))}" if wt else "", "bold #c4a7ff"),
                                  (f"  {r.get('subject') or r.get('path') or ''}  {_when(r.get('time'))}", "dim"))
 
         async def take(r):

@@ -647,3 +647,6 @@ body.dragging iframe { pointer-events: none; }
 .pr-list { overflow: auto; }
 .pr-row { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); }
 .pr-row .led { flex: none; } .pr-title { font-weight: 600; }
+
+/* a picker with nothing to type (the switcher): the field takes the keys, unseen */
+.popup .head input.no-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; padding: 0; border: 0; }

@@ -892,6 +892,46 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.4)
             self.assertIn(("filter_group", {"id": "lst", "group_by": "priority"}), calls)
 
+    async def test_the_board_arrows_and_a_click_on_a_filter(self):
+        """"стрелочки-то должны по плашкам ходить": a click between the cards does not take them for scrolling, PgDn
+        scrolls; a click on the second quick filter turns that one on, not its neighbour."""
+        from textual.widgets import OptionList
+        fs = [{"id": "a", "title": "Alpha", "view": "list"}, {"id": "b", "title": "Beta", "group_by": "status"}]
+        cards = [{"key": f"K-{i}", "title": f"t{i}", "status": "Open", "column": None} for i in range(30)]
+
+        async def rpc(plugin, method, args=None):
+            if method == "board":
+                return {"columns": [{"id": None, "title": "All"}], "lanes": [{"id": "me", "name": "Me", "me": True,
+                                                                              "tickets": cards}],
+                        "view": "board", "people": [], "filters": fs, "substatuses": [], "configured": True, "queue": [],
+                        "candidates": []}
+            return {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("ctrl+e", "5")
+            await pilot.pause(0.5)
+            scr = app.screen
+            await pilot.press("down", "down")
+            await pilot.pause(0.1)
+            self.assertEqual(scr.focused.t["key"], "K-2")
+            lanes = scr.query_one("#lanes")
+            await pilot.click("#lanes", offset=(lanes.size.width - 3, 1))           # between the cards
+            await pilot.pause(0.1)
+            await pilot.press("down")
+            await pilot.pause(0.1)
+            self.assertEqual(scr.focused.t["key"], "K-3")                          # still card to card
+            y = lanes.scroll_y
+            await pilot.press("pagedown")
+            await pilot.pause(0.2)
+            self.assertGreater(lanes.scroll_y, y)
+            await pilot.click(next(w for w in scr.query("#nav Item") if w.what == "filters"))
+            await pilot.pause(0.4)
+            await pilot.hover(OptionList, offset=(5, 0))
+            await pilot.click(OptionList, offset=(5, 1))
+            await pilot.pause(0.5)
+            self.assertEqual(scr.filter, "b")
+
     async def test_a_new_quick_filter_in_the_terminal(self):
         """The window's New quick filter in the terminal: title, rules, show as, group by; Save; Esc cancels;
         Remove a filter… asks first."""
@@ -1130,7 +1170,9 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await pilot.pause(0.4)
             self.assertEqual(scr.filter, "rev")
-            self.assertEqual([i.what for i in scr.query("#nav Item")], ["all", "filters", "filter:", "cands"])
+            # the filter shown is named on the Quick filters line, no line of its own ("эту чушь вообще уберем")
+            self.assertEqual([i.what for i in scr.query("#nav Item")], ["all", "filters", "cands"])
+            self.assertIn("Quick filters: ", str(scr.query_one("#nav Item.on").render()))
             # right on the board, without Ctrl+Q: W the main menu, Q (Й in the Russian layout) the queue
             scr.query_one("#nav Item").focus()
             await pilot.press("й")

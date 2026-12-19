@@ -122,6 +122,21 @@ class TabView:
 
 
 # ------------------------------------------------------------------------------------------- screens
+class PickList(OptionList):
+    """The picker's list: a click takes the line it lands on. Textual's own takes the option from the style under the
+    pointer, which after a hover may be the neighbour's: a click on the second quick filter turned the first one on."""
+
+    async def _on_click(self, event) -> None:
+        event.prevent_default()                     # not OptionList's own as well (it would take the neighbour)
+        try:
+            i = self._lines[event.y + self.scroll_offset.y][0]
+        except (IndexError, AttributeError):
+            return
+        if not self.options[i].disabled:
+            self.highlighted = i
+            self.action_select()
+
+
 class Picker(ModalScreen):
     """A searchable list with an optional preview (quick open, find in files, structure...)."""
     BINDINGS = [Binding("escape", "dismiss(None)", show=False), Binding("down", "move(1)", show=False, priority=True),
@@ -150,7 +165,7 @@ class Picker(ModalScreen):
         with Vertical():
             yield Static(self.title_, id="title")
             yield Input(value=self.value, placeholder="type to search")
-            yield OptionList()
+            yield PickList()
             if self.preview:
                 yield TextArea("", read_only=True, id="preview", show_line_numbers=True)
             yield Static("", id="info")
@@ -238,10 +253,14 @@ class Picker(ModalScreen):
 
     @on(Input.Submitted)
     @on(OptionList.OptionSelected)
-    def accept(self):
+    def accept(self, ev=None):
         ol = self.query_one(OptionList)
-        if self.rows and ol.highlighted is not None:
-            r = self.rows[ol.highlighted]
+        # a click: the option clicked, as the message says (the highlight may be another by now - a click on the
+        # second filter took the first one)
+        i = ev.option_index if isinstance(ev, OptionList.OptionSelected) else ol.highlighted
+        if self.rows and i is not None and i < len(self.rows):
+            ol.highlighted = i
+            r = self.rows[i]
             if isinstance(r, dict) and r.get("stay"):        # "… N more": acts in place, the picker stays (the window's)
                 if callable(r.get("act")):
                     r["act"]()
@@ -275,11 +294,18 @@ class Switcher(Picker):
         super().__init__(*a, **kw)
         self.panels = {k.lower(): act for k, _, act in panels}
 
+    # a switcher: nothing to type - the field (unseen) only takes the keys: a panel's digit opens it, the arrows and
+    # Enter the files (the window's)
+    DEFAULT_CSS = """
+    Switcher Input { height: 0; min-height: 0; border: none; padding: 0; margin: 0; }
+    """
+
     def filtered(self, v: str):
-        if len(v) == 1 and v.lower() in self.panels:      # the first key typed: a panel (the Input has the keys)
+        if len(v) == 1 and v.lower() in self.panels:      # a key typed: a panel (the Input has the keys)
             self.dismiss({"panel": self.panels[v.lower()]})
             return
-        self.reload()
+        if v:                                             # any other character: nothing (there is no filter)
+            self.query_one(Input).value = ""
 
 
 class Answer:
