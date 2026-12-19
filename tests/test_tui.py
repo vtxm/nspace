@@ -460,10 +460,13 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.click(scr.query_one("#people").children[2])           # a person filters the board
             await pilot.pause(0.3)
             self.assertEqual(calls[-1], ("tickets", "board", {"person": "ann"}))
-            # Ctrl+Q, W: the main menu (arrows, Enter); Ctrl+Q, Q: the queue (in the Russian layout: й is Q)
+            # Ctrl+Q: the IDE's keys, as everywhere (the board adds none of its own)
             await pilot.press("ctrl+q")
             await pilot.pause(0.1)
-            self.assertIn("main menu", str(app.screen.rows))
+            self.assertNotIn("Tickets:", str(app.screen.rows))
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            # W: the main menu (arrows, Enter), right on the board
             await pilot.press("w")
             await pilot.pause(0.2)
             self.assertEqual(app.focused.what, "all")                         # Tickets, Quick filters ›, candidates
@@ -488,7 +491,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             scr.choose("all")
             await pilot.pause(0.4)
             self.assertIsNone(scr.filter)
-            await pilot.press("ctrl+q", "й")
+            await pilot.press("й")                                            # Q (Russian layout): the queue
             await pilot.pause(0.2)
             self.assertEqual(app.focused.queue["ticket_key"], "A-2")
             await pilot.press("down")

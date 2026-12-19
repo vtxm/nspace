@@ -95,8 +95,6 @@ class Board(Screen):
                 Binding("left", "move(0,-1)", show=False), Binding("right", "move(0,1)", show=False),
                 Binding("up", "move(-1,0)", show=False), Binding("down", "move(1,0)", show=False)]
     # Ctrl+Q, then: keys of this screen (they win over the IDE's own while it is shown)
-    LEADER = [("w", "Tickets: the main menu (then arrows, Enter)", "side_nav"),
-              ("q", "Tickets: Needs attention, the queue (then arrows, Enter)", "side_queue")]
     DEFAULT_CSS = """
     Board { background: $background; }
     Board #split { height: 1fr; }

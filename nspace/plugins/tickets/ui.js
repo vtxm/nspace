@@ -302,7 +302,7 @@ export function activate(ide) {
     markKbd();
   }
 
-  // Ctrl+Q, W: the main menu (Tickets, Quick filters, Ticket candidates); Ctrl+Q, Q: the queue (Needs attention).
+  // W: the main menu (Tickets, Quick filters, Ticket candidates); Q: the queue (Needs attention) - keys of the board itself.
   // Then Up/Down move the mark, Enter takes it (as a click), Tab goes to the other one, Esc leaves.
   function kbdItems(where) {
     if (!st.root) return [];
@@ -845,8 +845,6 @@ export function activate(ide) {
       st.root.addEventListener('mousedown', () => { if (st.kbd) { st.kbd = null; markKbd(); } });
       load();
       return {
-        leader: [['W', 'Tickets: the main menu (then arrows, Enter)', () => kbd('nav')],
-                 ['Q', 'Tickets: Needs attention, the queue (then arrows, Enter)', () => kbd('queue')]],
         shown() { load(); clearInterval(st.timer); st.timer = setInterval(() => { if (!st.modal) load(); }, 60000); },
         hidden() { clearInterval(st.timer); closeFly(); },
         focus() { st.root.focus(); },
