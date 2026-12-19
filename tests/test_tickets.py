@@ -173,6 +173,70 @@ class TicketsBoardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x["event"] for x in reversed(h)],
                          ["set", "set", "queued", "seen", "renew", "queued", "set", "set", "left", "queued", "left"])
 
+    async def inbox(self, sid):
+        return await self.s.db.aquery("SELECT text, meta FROM inbox WHERE session_id = ? ORDER BY id", (sid,))
+
+    async def test_autofix_is_a_subscription_from_a_collector_to_the_session(self):
+        """"автофикс должен декларировать подписку для тикета и сессии ... сборщики отправляют события с метаданными и
+        промптом ... подписка перенаправляет в агента в нужную сессию": the whole flow, collector -> session."""
+        await self.s.register_session("sess-1", name="fix A-1", cwd=str(self.tmp), status="seen")
+        await self.s.register_session("sess-2", name="another", cwd=str(self.tmp), status="seen")
+        await self.s.store.link_ticket_session("A-1", "sess-1", "name")
+        await self.s.store.upsert("prs", {"id": "o/r#5", "repo": "o/r", "number": 5, "ticket_key": "A-1", "branch": "fix-a1"})
+        ev = {"key": "A-1", "kind": "conflict", "title": "conflicts with main", "prompt": "Rebase on main and resolve.",
+              "meta": {"files": ["src/A.java"], "logs": "C:/ci/123"}, "dedupe": "conflict:main@42"}
+
+        # off: nothing is sent, nothing subscribed
+        self.assertEqual((await self.call("autofix_event", **ev))["status"], "off")
+        self.assertEqual((await self.call("autofix_subscriptions"))["subscriptions"], [])
+
+        # on: the collectors learn it (an event, the list of subscriptions with the session and the PRs)
+        listener = self.s.bus.add_listener(Listener(["tickets.autofix.subscribed", "tickets.autofix.unsubscribed"]))
+        await self.call("set_state", key="A-1", autofix=True)
+        sub = await asyncio.wait_for(listener.queue.get(), 5)
+        self.assertEqual((sub["topic"], sub["data"]), ("tickets.autofix.subscribed", {"key": "A-1", "session": "sess-1"}))
+        subs = (await self.call("autofix_subscriptions"))["subscriptions"]
+        self.assertEqual([(x["key"], x["session"]["id"], [p["branch"] for p in x["prs"]]) for x in subs], [("A-1", "sess-1", ["fix-a1"])])
+
+        # a collector's event (a bus event, as a plugin sends it): into the session, prompt and details in the text
+        await self.s.bus.emit("tickets.autofix.event", ev, source="git-watch")
+        for _ in range(50):
+            if await self.inbox("sess-1"):
+                break
+            await asyncio.sleep(0.05)
+        (m,) = await self.inbox("sess-1")
+        self.assertIn("[nspace auto-fix] A-1 (Mine): conflicts with main - from git-watch", m["text"])
+        self.assertIn("Rebase on main and resolve.", m["text"])
+        self.assertIn("- logs: C:/ci/123", m["text"])
+        self.assertIn('"src/A.java"', m["text"])
+        # the same event again (a collector polls): not sent twice
+        self.assertEqual((await self.call("autofix_event", **ev))["status"], "duplicate")
+        self.assertEqual(len(await self.inbox("sess-1")), 1)
+
+        # the session chosen for the subscription: there, not to the latest linked one
+        await self.call("set_state", key="A-1", autofix_session="sess-2")
+        r = await self.call("autofix_event", key="A-1", kind="review", title="2 comments", meta={"pr": "o/r#5"})
+        self.assertEqual((r["status"], r["session"]), ("delivered", "sess-2"))
+        self.assertIn("Auto-fix is on for this ticket", (await self.inbox("sess-2"))[0]["text"])   # the default prompt
+
+        # no session at all: the user's attention queue, not lost
+        await self.call("set_state", key="A-2", autofix=True)
+        r = await self.call("autofix_event", key="A-2", kind="ci_failed", title="red")
+        self.assertEqual(r["status"], "no_session")
+        q = (await self.call("queue"))["queue"]
+        self.assertIn(("A-2", "auto-fix: red - no agent session to send it to"), [(x["ticket_key"], x["reason"]) for x in q])
+
+        # the ticket's window shows the log; off: the collectors learn it
+        t = await self.call("ticket", key="A-1")
+        self.assertEqual([(x["kind"], x["status"]) for x in t["autofix_log"]], [("review", "delivered"), ("conflict", "delivered")])
+        self.assertEqual(t["autofix_session"], "sess-2")
+        while not listener.queue.empty():
+            listener.queue.get_nowait()
+        await self.call("set_state", key="A-1", autofix=False)
+        un = await asyncio.wait_for(listener.queue.get(), 5)
+        self.assertEqual(un["topic"], "tickets.autofix.unsubscribed")
+        self.s.bus.remove_listener(listener)
+
     async def test_ticket_window_actions_sessions_and_autofix(self):
         await self.s.register_session("sess-1", name="fix the parser", cwd=str(self.tmp), status="seen")
         await self.s.store.link_ticket_session("A-1", "sess-1", "name")
@@ -197,12 +261,17 @@ class TicketsBoardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["text"], "Look at A-1: Mine")
         self.assertEqual((await self.call("run_action", id="pr", key="A-1"))["url"], "https://x.test/A-1")
 
-        listener = self.s.bus.add_listener(Listener(["tickets.autofix.needed"]))
+        # auto-fix: a failed CI of the ticket's PR (the built-in collector) wakes the ticket's session
         await self.call("set_state", key="A-1", autofix=True)
-        await self.s.store.upsert("prs", {"id": "o/r#5", "repo": "o/r", "number": 5, "ci_state": "failed"})
-        ev = await asyncio.wait_for(listener.queue.get(), 5)
-        self.assertEqual((ev["data"]["key"], ev["data"]["sessions"]), ("A-1", ["sess-1"]))
-        self.s.bus.remove_listener(listener)
+        await self.s.store.upsert("prs", {"id": "o/r#5", "repo": "o/r", "number": 5, "ci_state": "failed", "head_sha": "abc"})
+        for _ in range(50):
+            if len(await self.inbox("sess-1")) > 1:
+                break
+            await asyncio.sleep(0.05)
+        msgs = await self.inbox("sess-1")
+        self.assertEqual(len(msgs), 2)                                   # the action "ask" above, then auto-fix
+        self.assertIn("[nspace auto-fix] A-1 (Mine): CI failed on o/r#5", msgs[-1]["text"])
+        self.assertIn("head_sha: abc", msgs[-1]["text"])
 
         d = await self.call("describe", key="A-1")
         self.assertTrue(d["requested"])

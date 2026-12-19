@@ -49,14 +49,22 @@ Change both through tools - never nspace's own code.
 4. Derive the sub-status from what was collected and set it: `tickets_set(key, substatus, note)` (the note is the
    reason the user reads). Same sub-status but new information (another push after review): `renew=true`. For a
    one-off reaction with no sub-status: `tickets_queue_add(key, reason, dedupe="...", actions=[...])`.
-5. Auto-fix: `tickets.autofix.needed {key, pr, ci_state, url, sessions}` is emitted when a ticket with auto-fix on
-   gets a failed CI; a plugin subscribes and acts (send the failure to the session with `ctx.agent.send`).
+5. Auto-fix is a subscription: a ticket with auto-fix on is subscribed to its agent session (the one the user chose
+   in the ticket's window, else the latest linked). A collector that finds something the agent can fix watches the
+   subscribed tickets - `tickets_autofix_subscriptions` (key, PRs with branch / head / CI state, the session with its
+   cwd and branch), or the events `tickets.autofix.subscribed` / `unsubscribed` {key, session} - and sends each
+   finding: `tickets_autofix_event(key, kind, title, prompt, meta, dedupe)` (a plugin: `ctx.emit("tickets.autofix.event",
+   {...})`). kind: `ci_failed`, `review`, `conflict`, or its own; prompt: what the agent should do; meta: every detail
+   the agent needs (the logs folder, failed tests, review comments with files and lines, the conflicting files, the
+   CI build's URL); dedupe: one per failure (`ci:<pr>:<head sha>`), so polling sends it once. nspace sends it into the
+   session as a message - the session wakes up and works on it; with no session it goes to Needs attention. A failed
+   CI of a ticket's PR is built in (prs.ci_state). Auto-fix off: nothing is sent.
 
 6. Ticket candidates: when something happened that may deserve a ticket (an alert, a red nightly build, a chat
    message, a log error), `tickets_candidate_add(title, body, url, project, dedupe, actions)`. The body is markdown:
    what happened and why it may need a ticket. `actions` are the buttons of its window, the plugin's own: `{title,
    kind: agent (text: a prompt, {title} {body} {data.x}) | command | tool | rpc | url, target, args, color}` - e.g.
-   "Create in Jira" (rpc of the collector). The window has "Ask the agent to investigate" and "Dismiss" of its own. After making the ticket,
+   "Create in Jira" (rpc of the collector). The window has "Ask the agent to investigate", "Remove…" (asked first) and "Close" of its own. After making the ticket,
    `plugin_call('tickets', 'candidate_set', {id, status: 'done', ticket_key})`: the ticket goes onto the board.
 
 The screen's font is `[plugins.tickets] font_size` (px); the user's own size (Settings -> Appearance) wins.

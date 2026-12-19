@@ -196,6 +196,9 @@ const CSS = `
 .tk-hrow { padding: 2px 0; }
 .tk-sess { display: flex; align-items: center; gap: 8px; }
 .tk-sess .grow { flex: 1; }
+.tk-af { margin: 6px 0 0 3.4em; display: flex; flex-direction: column; gap: 6px; font-size: .92em; }
+.tk-af select { margin-left: 6px; }
+.tk-aflog { display: flex; flex-direction: column; gap: 3px; max-height: 9em; overflow: auto; }
 .tk-sess .tk-open { border: 1px solid var(--line); border-radius: 5px; padding: 0 7px; font-size: .9em; white-space: nowrap; cursor: pointer; }
 .tk-sess .tk-open:hover { border-color: var(--acc); }
 .tk-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mut); flex: none; }
@@ -619,7 +622,16 @@ export function activate(ide) {
                   ${x.url ? `<a class="tk-open" data-ext="${esc(x.id)}" title="${esc(x.url)}">Claude Code ↗</a>` : ''}</div>`).join('') : '<span class="mut">none: messages go to the project’s session</span>'}</span>
             </div>
             <span class="tk-switch ${t.autofix ? 'on' : ''}" data-autofix role="switch" aria-checked="${t.autofix}" tabindex="0">
-              <span class="tr"></span><span>Auto-fix</span><span class="sub">${t.autofix ? 'on: a failed CI goes to the agent to fix' : 'off: a failed CI only shows here'}</span></span>
+              <span class="tr"></span><span>Auto-fix</span><span class="sub">${t.autofix
+                ? 'on: what the collectors find (a failed CI, a review, a conflict…) goes to the session to fix'
+                : 'off: the collectors send nothing to the agent'}</span></span>
+            ${t.autofix ? `<div class="tk-af">
+              <label>Sends to <select name="afsess"><option value="">the latest linked session${t.sessions[0] ? ` (${esc(t.sessions[0].name)})` : ': none - the events go to Needs attention'}</option>
+                ${t.sessions.map((x) => `<option value="${esc(x.id)}" ${x.id === t.autofix_session ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+              ${(t.autofix_log || []).length ? `<div class="tk-aflog">${t.autofix_log.map((x) => `<div><span class="mut">${ago(x.at)}</span>
+                <b>${esc(x.kind)}</b> ${esc(x.title || '')} <span class="mut">${x.source ? `from ${esc(x.source)} · ` : ''}${esc({ delivered: 'sent to the session', no_session: 'no session: in Needs attention' }[x.status] || x.status)}</span></div>`).join('')}</div>`
+                : '<div class="mut">No events yet: the collectors send them as they find something.</div>'}
+            </div>` : ''}
             <div class="tk-form">
               <label>Message to ${target} (Ctrl+Enter)</label>
               <textarea name="msg" placeholder="What should the agent do with ${esc(t.key)}?">${esc(keepMsg || '')}</textarea>
@@ -657,6 +669,8 @@ export function activate(ide) {
     const sw = m.querySelector('[data-autofix]');
     const flip = () => { const on = !sw.classList.contains('on'); sw.classList.toggle('on', on); call('set_state', { key, autofix: on }).then(reload, fail); };
     sw.onclick = flip;
+    const afs = m.querySelector('[name=afsess]');
+    if (afs) afs.onchange = () => call('set_state', { key, autofix_session: afs.value || null }).then(reload, fail);
     sw.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flip(); } };
     const sendMsg = async () => {
       const box = m.querySelector('[name=msg]'), text = box.value.trim();

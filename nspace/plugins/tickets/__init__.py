@@ -15,7 +15,15 @@ A ticket is on the board when any of these holds:
 Events for other plugins (collectors and actors):
   tickets.filter.run     {filter}        a tracker filter to run: track what it finds with source filter:<id>
   tickets.describe.request {key}         the ticket's description is wanted: put markdown into tickets.data.description_md
-  tickets.autofix.needed {key, pr, ci_state, sessions}   a ticket with auto-fix on has a failed CI
+  tickets.autofix.subscribed / unsubscribed {key, session}   auto-fix turned on / off: watch the ticket for its session
+  tickets.autofix.delivered {key, kind, session, message}  an event went into the ticket's session
+
+Auto-fix is a subscription of a ticket to its agent session. A collector watches the subscribed tickets
+(rpc autofix_subscriptions / tool tickets_autofix_subscriptions: key, PRs, session, cwd, branch) and sends what it
+found: the event tickets.autofix.event, rpc autofix_event or tool tickets_autofix_event {key, kind (ci_failed | review |
+conflict | ...), title, prompt (what the agent should do), meta (the details: logs folder, failed tests, comments,
+conflicting files...), dedupe}. nspace sends it into the session (it wakes up and works on it); no session: Needs
+attention. A failed CI of a ticket's PR is the built-in collector. The log: ticket_autofix_log.
   tickets.queue.changed / tickets.state.changed / tickets.config.changed
 
 rpc (the window; the agent: plugin_call('tickets', ...)):
@@ -37,11 +45,14 @@ set or renewed; manual items (queue_add) stay until seen. Every step is in ticke
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Any
 
 from nspace.db import dumps
+
+log = logging.getLogger("nspace.tickets")
 
 NAME = "tickets"
 DESCRIPTION = "the user's ticket board: followed tickets, sub-statuses, the attention queue"
@@ -66,6 +77,11 @@ TICKET_COLS = ("key", "tracker", "title", "status", "type", "priority", "assigne
                "tracked")
 AGENT_COLOR = "#8b5cf6"
 
+
+
+# what the agent is asked when a collector sends no prompt of its own
+AUTOFIX_PROMPT = ("Auto-fix is on for this ticket: find out what happened from the details below, fix it in your work on "
+                  "this ticket and push. If it needs the user (a decision, an access), say so instead of guessing.")
 
 
 def session_link(tmpl: str, sid: str, app_id: str, cwd: str) -> str:
@@ -425,6 +441,9 @@ def setup(ctx):
         queue = await db.aquery("SELECT * FROM attention_queue WHERE ticket_key = ? AND status = 'open' ORDER BY pos", (key,))
         history = await db.aquery("SELECT event, from_sub, to_sub, note, source, at FROM ticket_substatus_log"
                                   " WHERE ticket_key = ? ORDER BY id DESC LIMIT 30", (key,))
+        afs = await db.aone("SELECT autofix_session FROM ticket_state WHERE ticket_key = ?", (key,)) or {}
+        aflog = await db.aquery("SELECT id, kind, source, title, status, session_id, at FROM ticket_autofix_log"
+                                " WHERE ticket_key = ? ORDER BY id DESC LIMIT 10", (key,))
         data = card.get("data") or {}
         who = (await people()).get(str(card.get("assignee") or "").lower()) or {}
         return {**card, "assignee_name": who.get("name") or card.get("assignee"), "fields": chips(card, cfg["fields"], "modal"), "actions": actions_for(card, cfg["actions"], "modal"),
@@ -432,6 +451,7 @@ def setup(ctx):
                         for p in prs],
                 "sessions": sessions, "queue": [{**q, "actions": _j(q.get("actions"), [])} for q in queue],
                 "substatuses": cfg["substatuses"], "history": history,
+                "autofix_session": afs.get("autofix_session"), "autofix_log": aflog,
                 "description": data.get("description_md") or data.get("description")}
 
     @ctx.rpc("describe")
@@ -601,7 +621,7 @@ def setup(ctx):
     async def set_state_(key: str, renew: bool = False, source: str | None = None, **vals) -> dict:
         """Write the user's state; a sub-status change (or renew) is a step of the state machine: logged, and the
         queue follows it in the same transaction."""
-        vals = {k: v for k, v in vals.items() if v is not None or k in ("substatus", "note")}
+        vals = {k: v for k, v in vals.items() if v is not None or k in ("substatus", "note", "autofix_session")}
 
         def w(c):
             r = c.execute("SELECT * FROM ticket_state WHERE ticket_key = ?", (key,)).fetchone()
@@ -626,6 +646,11 @@ def setup(ctx):
         old, step, moved = await db.awrite(w)
         await ctx.emit("tickets.state.changed", {"key": key, "old": {k: old.get(k) for k in vals}, "new": vals,
                                                  "step": step, "queue": moved})
+        if "autofix" in vals and bool(vals["autofix"]) != bool(old.get("autofix")):
+            # the collectors start (or stop) watching the ticket for its session: tickets_autofix_subscriptions
+            sess = await autofix_target(key)
+            await ctx.emit("tickets.autofix.subscribed" if vals["autofix"] else "tickets.autofix.unsubscribed",
+                           {"key": key, "session": (sess or {}).get("id")})
         await changed("queue" if moved else "board", {"key": key})
         return old
 
@@ -643,6 +668,8 @@ def setup(ctx):
             vals["note"] = args["note"]
         if "autofix" in args:
             vals["autofix"] = 1 if args["autofix"] else 0
+        if "autofix_session" in args:                 # the session auto-fix sends to ('' or null: the latest linked)
+            vals["autofix_session"] = args["autofix_session"] or None
         await set_state_(key, renew=bool(args.get("renew")), source=args.get("source") or call.session_id or "user", **vals)
         return await ticket({"key": key}, call)
 
@@ -789,21 +816,134 @@ def setup(ctx):
             return {"kind": "url", "url": fill(target, card)}
         return {"kind": "command", "command": target, "args": targs}
 
-    # ------------------------------------------------------------------ auto-fix: a failed CI of a ticket that has it
+    # ------------------------------------------------------------------ auto-fix: a subscription of the ticket's session
+    # A ticket with auto-fix on is subscribed to its agent session (ticket_state.autofix_session, else the latest one
+    # linked to it). Collectors - the user's plugins - watch the subscribed tickets (tickets_autofix_subscriptions,
+    # the events tickets.autofix.subscribed / unsubscribed) and send what happened: the event tickets.autofix.event,
+    # the rpc autofix_event or the tool tickets_autofix_event, {key, kind, title, prompt, meta, dedupe}. nspace sends it
+    # into the session as a message (it wakes up and works on it); no session: the user's attention queue. A failed
+    # CI of a ticket's PR is the built-in collector. Every event is in ticket_autofix_log.
+    async def autofix_target(key: str) -> dict | None:
+        st = await db.aone("SELECT autofix_session FROM ticket_state WHERE ticket_key = ?", (key,)) or {}
+        if st.get("autofix_session"):
+            x = await s.sessions.get(st["autofix_session"])
+            if x:
+                return x
+        return await session_of(key)
+
+    def autofix_text(key: str, title: str | None, ev: dict) -> str:
+        """The message the session gets: what happened, what to do, the details as the collector found them."""
+        head = f"[nspace auto-fix] {key}{f' ({title})' if title else ''}: {ev.get('title') or ev['kind']}"
+        if ev.get("source"):
+            head += f" - from {ev['source']}"
+        prompt = ev.get("prompt") or AUTOFIX_PROMPT
+        lines = [head, "", prompt]
+        meta = ev.get("meta") or {}
+        if meta:
+            lines += ["", "Details:"]
+            for k, v in meta.items():
+                if isinstance(v, (dict, list)):
+                    lines.append(f"- {k}:\n```json\n{json.dumps(v, ensure_ascii=False, indent=2)}\n```")
+                else:
+                    lines.append(f"- {k}: {v}")
+        return "\n".join(lines)
+
+    async def autofix_event_(args: dict, source: str | None) -> dict:
+        key = (args.get("key") or "").strip()
+        if not key:
+            raise ValueError("an auto-fix event needs the ticket's key")
+        ev = {"kind": str(args.get("kind") or "event"), "title": args.get("title"), "prompt": args.get("prompt"),
+              "meta": args.get("meta") if isinstance(args.get("meta"), dict) else {}, "source": args.get("source") or source,
+              "dedupe": args.get("dedupe") or None}
+
+        async def log(status, sid=None, mid=None):
+            await db.aexecute("INSERT INTO ticket_autofix_log (ticket_key, kind, source, title, prompt, meta, dedupe, status,"
+                              " session_id, message_id, at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                              (key, ev["kind"], ev["source"], ev["title"], ev["prompt"], dumps(ev["meta"]), ev["dedupe"],
+                               status, sid, mid, time.time()))
+            await changed("autofix", {"key": key, "status": status})
+            return {"key": key, "status": status, "session": sid, "message": mid}
+
+        st = await db.aone("SELECT autofix FROM ticket_state WHERE ticket_key = ?", (key,))
+        if not st or not st.get("autofix"):
+            return {"key": key, "status": "off"}          # not subscribed: nothing sent, nothing logged
+        if ev["dedupe"] and await db.aone("SELECT 1 AS x FROM ticket_autofix_log WHERE ticket_key = ? AND dedupe = ?"
+                                          " AND status IN ('delivered', 'no_session')", (key, ev["dedupe"])):
+            return {"key": key, "status": "duplicate"}     # a collector that polls: the same failure once
+        t = await db.aone("SELECT title FROM tickets WHERE key = ?", (key,)) or {}
+        text = autofix_text(key, t.get("title"), ev)
+        sess = await autofix_target(key)
+        if not sess:
+            await queue_add_(key, f"auto-fix: {ev['title'] or ev['kind']} - no agent session to send it to", "autofix",
+                             dedupe=f"autofix:{ev['dedupe'] or ev['kind']}")
+            return await log("no_session")
+        m = await s.sessions.send(sess["id"], text, meta={"source": "nspace-tickets-autofix", "ticket": key,
+                                                          "kind": ev["kind"], "meta": ev["meta"]}, source="nspace-tickets")
+        await ctx.emit("tickets.autofix.delivered", {"key": key, "kind": ev["kind"], "session": sess["id"], "message": m["id"]})
+        return await log("delivered", sess["id"], m["id"])
+
+    @ctx.rpc("autofix_event")
+    async def autofix_event(args, call):
+        """A collector's event for a subscribed ticket: {key, kind, title?, prompt?, meta?, dedupe?, source?} -> sent into
+        the ticket's session (status delivered), the attention queue (no_session), or nothing (off, duplicate)."""
+        return await autofix_event_(args, getattr(call, "session_id", None) or "rpc")
+
+    @ctx.subscribe("tickets.autofix.event")
+    async def on_autofix_event(ev):
+        try:
+            await autofix_event_(ev.get("data") or {}, ev.get("source"))
+        except Exception as e:  # noqa: BLE001 - a collector's bad event: logged, the bus goes on
+            log.warning("auto-fix event %s: %s", ev.get("data"), e)
+
+    async def autofix_subscriptions_() -> list[dict]:
+        rows = await db.aquery("SELECT s.ticket_key, s.autofix_session, s.updated_at, t.title FROM ticket_state s"
+                               " LEFT JOIN tickets t ON t.key = s.ticket_key WHERE s.autofix = 1 ORDER BY s.ticket_key")
+        out = []
+        for r in rows:
+            sess = await autofix_target(r["ticket_key"])
+            prs = await db.aquery("SELECT id, repo, number, branch, base, head_sha, url, ci_state, review_state, mergeable"
+                                  " FROM prs WHERE ticket_key = ?", (r["ticket_key"],))
+            out.append({"key": r["ticket_key"], "title": r.get("title"), "prs": prs,
+                        "session": sess and {"id": sess["id"], "name": sess.get("name"), "cwd": sess.get("cwd"),
+                                             "branch": sess.get("branch")}})
+        return out
+
+    @ctx.rpc("autofix_subscriptions")
+    async def autofix_subscriptions(args, call):
+        """The tickets with auto-fix on: {key, title, prs, session {id, name, cwd, branch}} - what collectors watch."""
+        return {"subscriptions": await autofix_subscriptions_()}
+
+    @ctx.tool("tickets_autofix_subscriptions", "The tickets with auto-fix on - what a collector watches for them: "
+                                               "[{key, title, prs, session {id, name, cwd, branch}}]", {})
+    async def t_autofix_subscriptions(args, call):
+        return {"subscriptions": await autofix_subscriptions_()}
+
+    @ctx.tool("tickets_autofix_event", "Send an event of a collector to a ticket with auto-fix on: nspace sends it into "
+                                       "the ticket's agent session, which wakes up and works on it. kind: ci_failed | "
+                                       "review | conflict | ...; title: one line; prompt: what the agent should do; meta: "
+                                       "the details (logs folder, failed tests, review comments, the conflicting files...); "
+                                       "dedupe: the same event again is not sent twice. Auto-fix off: nothing is sent",
+              {"key": {"type": "string"}, "kind": {"type": "string"}, "title": {"type": "string"},
+               "prompt": {"type": "string"}, "meta": {"type": "object"}, "dedupe": {"type": "string"},
+               "source": {"type": "string"}}, required=["key", "kind"])
+    async def t_autofix_event(args, call):
+        return await autofix_event_(args, getattr(call, "session_id", None) or "agent")
+
     @ctx.subscribe("entity.prs.changed")
     async def on_pr(ev):
+        """The built-in collector: a failed CI of a ticket's PR."""
         d = ev.get("data") or {}
         if "ci_state" not in (d.get("changed") or []):
             return
         pr = await db.aone("SELECT * FROM prs WHERE id = ?", (d.get("id"),))
         if not pr or not pr.get("ticket_key") or str(pr.get("ci_state") or "").lower() not in ctx.config["ci_failed"]:
             return
-        st = await db.aone("SELECT autofix FROM ticket_state WHERE ticket_key = ?", (pr["ticket_key"],))
-        if not st or not st.get("autofix"):
-            return
-        sess = await db.aquery("SELECT session_id FROM ticket_sessions WHERE ticket_key = ?", (pr["ticket_key"],))
-        await ctx.emit("tickets.autofix.needed", {"key": pr["ticket_key"], "pr": pr["id"], "ci_state": pr["ci_state"],
-                                                  "url": pr.get("url"), "sessions": [x["session_id"] for x in sess]})
+        await autofix_event_({"key": pr["ticket_key"], "kind": "ci_failed", "title": f"CI failed on {pr['id']}",
+                              "prompt": "The CI of this ticket's pull request failed. Find out why (the checks of the PR, "
+                                        "their logs), fix it in your work on this ticket and push. If it is not caused by "
+                                        "the change (a flaky test, the infrastructure), say so instead of changing code.",
+                              "meta": {k: pr.get(k) for k in ("id", "url", "branch", "base", "head_sha", "ci_state") if pr.get(k)},
+                              "dedupe": f"ci:{pr['id']}:{pr.get('head_sha') or pr.get('updated_at')}"}, "ci")
 
     @ctx.subscribe("entity.tickets.changed")
     async def on_ticket(ev):

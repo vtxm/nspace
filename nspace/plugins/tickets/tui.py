@@ -650,6 +650,15 @@ class TicketWindow(ModalScreen):
         if t.get("sessions"):
             md += ["", "**AGENT SESSIONS**", ""]
             md += [f"- {'● ' if x.get('active') else '○ '}**{x['name']}** {x.get('branch') or ''}" for x in t["sessions"]]
+        if t.get("autofix"):                        # the subscription: where it sends, what the collectors sent
+            sess = next((x for x in t.get("sessions") or [] if x["id"] == t.get("autofix_session")), None)
+            to = sess["name"] if sess else (f"the latest linked session ({t['sessions'][0]['name']})" if t.get("sessions")
+                                            else "no session: the events go to Needs attention")
+            md += ["", "**AUTO-FIX**", "", f"On: what the collectors find goes to **{to}**.", ""]
+            st = {"delivered": "sent to the session", "no_session": "no session: in Needs attention"}
+            md += [f"- {x.get('kind')}: {x.get('title') or ''} _({'from ' + x['source'] + ' · ' if x.get('source') else ''}"
+                   f"{st.get(x.get('status'), x.get('status'))})_" for x in t.get("autofix_log") or []] \
+                or ["_No events yet: the collectors send them as they find something._"]
         if t.get("description"):
             md += ["", "**DESCRIPTION**", "", t["description"]]
         if t.get("history"):
@@ -666,6 +675,10 @@ class TicketWindow(ModalScreen):
             bs.append(Button("Seen", id="b-seen", variant="success", compact=True))
         else:
             bs.append(Button("Queue", id="b-queue", compact=True))
+        bs.append(Button(f"Auto-fix: {'on' if t.get('autofix') else 'off'}", id="b-autofix", compact=True,
+                         variant="warning" if t.get("autofix") else "default"))
+        if t.get("autofix") and t.get("sessions"):
+            bs.append(Button("Sends to…", id="b-afsess", compact=True))
         for i, a in enumerate(t.get("actions") or []):
             b = Button(a["title"], id=f"b-act-{i}", compact=True, variant="warning" if a.get("kind") == "agent" else "default")
             bs.append(b)
@@ -703,6 +716,24 @@ class TicketWindow(ModalScreen):
                 await self.tui.commands.run("agents.open", session=x["id"], title=x["name"])
             except Exception as e:  # noqa: BLE001
                 self.tui.ui.notify(str(e), severity="warning")
+            return
+        elif bid == "b-autofix":
+            await self.tui.backend.call("set_state", {"key": self.key, "autofix": not self.t.get("autofix")})
+            self.changed = True
+            await self.load()
+            return
+        elif bid == "b-afsess":                                       # the session auto-fix sends to
+            rows = [{"id": None, "name": "the latest linked session"}] + list(self.t.get("sessions") or [])
+
+            async def src(q):
+                return [r for r in rows if not q or q.lower() in r["name"].lower()]
+
+            async def take(r):
+                await self.tui.backend.call("set_state", {"key": self.key, "autofix_session": r["id"]})
+                self.changed = True
+                await self.load()
+            self.tui.ui.pick("Auto-fix sends to", src, lambda r, q: Text(("● " if r["id"] == self.t.get("autofix_session") else "  ")
+                                                                          + r["name"]), take)
             return
         elif bid.startswith("b-ext-"):                                 # the session in Claude Code (the desktop app)
             x = self.t["sessions"][int(bid.rsplit("-", 1)[1])]

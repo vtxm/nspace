@@ -72,6 +72,12 @@ they use (CLIs on PATH: gh, tc, glab, jira, kubectl...; URLs in their configs; t
   it into the chat. The IDE asks the user for it on the plugin's first start (encrypted by the OS: nspace/secrets.py).
 - A token the server rejects (401/403): await ctx.secrets.ask(name, "rejected by <server>") - the user is asked again.
 - Keep the data in ctx.store (entities, records, props); events on the bus let the window and agents react.
+- Auto-fix: a ticket with it on is subscribed to its agent session. If what this collects can be fixed by the agent
+  (a failed CI, a review comment, a conflict with main...), watch the subscribed tickets (plugin_call tickets
+  autofix_subscriptions: key, PRs, session, cwd, branch) and send what you found:
+  await ctx.emit("tickets.autofix.event", {{"key": ..., "kind": "ci_failed", "title": "one line",
+  "prompt": "what the agent should do", "meta": {{"logs": "<folder>", "failed": [...]}}, "dedupe": "<the same failure>"}})
+  - nspace sends it into the ticket's session, which wakes up and works on it.
 """
 from nspace.secrets import SecretMissing
 

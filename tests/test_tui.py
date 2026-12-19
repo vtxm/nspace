@@ -628,6 +628,46 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(app.screen, scr)
             self.assertEqual(sets(), [{"id": 7, "status": "dismissed"}])
 
+    async def test_a_tickets_autofix_in_the_terminal_as_in_the_window(self):
+        """Auto-fix had no switch in the terminal: on/off, the session it sends to, what the collectors sent."""
+        calls = []
+        state = {"autofix": True}
+        board = {"columns": [{"id": "todo", "title": "To do"}],
+                 "lanes": [{"id": "me", "name": "Me", "me": True, "tickets": [{"key": "A-1", "title": "first", "column": "todo"}]}],
+                 "people": [], "filters": [], "substatuses": [], "view": "board", "configured": True, "queue": [], "candidates": []}
+
+        async def rpc(plugin, method, args=None):
+            calls.append((method, args))
+            if method == "board":
+                return board
+            if method == "set_state":
+                state.update({k: v for k, v in args.items() if k != "key"})
+            if method == "ticket":
+                return {"key": "A-1", "title": "first", "prs": [], "queue": [], "actions": [], "substatuses": [], "history": [],
+                        "fields": [], "sessions": [{"id": "s1", "name": "fix it"}], "autofix": state["autofix"],
+                        "autofix_session": state.get("autofix_session"),
+                        "autofix_log": [{"kind": "ci_failed", "title": "CI failed on o/r#5", "source": "ci", "status": "delivered"}]}
+            return {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("ctrl+e", "5")
+            await pilot.pause(0.5)
+            await pilot.press("enter")
+            await pilot.pause(0.4)
+            w = app.screen
+            self.assertEqual(type(w).__name__, "TicketWindow")
+            md = w.query_one("#desc").content.markup
+            self.assertIn("**AUTO-FIX**", md)
+            self.assertIn("the latest linked session (fix it)", md)
+            self.assertIn("CI failed on o/r#5", md)
+            self.assertEqual(str(w.query_one("#b-autofix").label), "Auto-fix: on")
+            await pilot.click("#b-autofix")
+            await pilot.pause(0.4)
+            self.assertIn(("set_state", {"key": "A-1", "autofix": False}), calls)
+            self.assertEqual(str(w.query_one("#b-autofix").label), "Auto-fix: off")
+            self.assertNotIn("AUTO-FIX", w.query_one("#desc").content.markup)
+
     async def test_the_tickets_columns_have_one_fixed_width(self):
         """"столбцы ... слишком узкие ... не ресайзятся": a column per status, each of one width at any terminal's width
         and any card's text; more than fit - the board scrolls sideways, the titles with the cards."""

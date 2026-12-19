@@ -15,8 +15,8 @@ class MigrateTest(unittest.TestCase):
         self.db = Database(Path(tempfile.mkdtemp()) / "t.db")
 
     def test_fresh_and_idempotent(self):
-        self.assertEqual(migrate(self.db), (0, 3))
-        self.assertEqual(migrate(self.db), (3, 3))
+        self.assertEqual(migrate(self.db), (0, 4))
+        self.assertEqual(migrate(self.db), (4, 4))
         tables = {r["name"] for r in self.db.query("SELECT name FROM sqlite_master WHERE type='table'")}
         for t in ("events", "jobs", "schedules", "records", "props", "blobs", "tickets", "sessions", "inbox",
                   "ticket_tracks", "ticket_state", "attention_queue", "ticket_actions", "ticket_candidates"):
@@ -35,17 +35,18 @@ class MigrateTest(unittest.TestCase):
         (d / "fakepatches" / "p0001_initial.py").write_text("from nspace.db.patches.p0001_initial import *\n")
         (d / "fakepatches" / "p0002_threads_to_files.py").write_text("from nspace.db.patches.p0002_threads_to_files import *\n")
         (d / "fakepatches" / "p0003_tickets_board.py").write_text("from nspace.db.patches.p0003_tickets_board import *\n")
-        (d / "fakepatches" / "p0004_note.py").write_text(
-            "VERSION = 4\nDESCRIPTION = 'kv note'\n"
+        (d / "fakepatches" / "p0004_ticket_autofix.py").write_text("from nspace.db.patches.p0004_ticket_autofix import *\n")
+        (d / "fakepatches" / "p0005_note.py").write_text(
+            "VERSION = 5\nDESCRIPTION = 'kv note'\n"
             "def apply(c):\n    c.execute('ALTER TABLE kv ADD COLUMN note TEXT')\n")
         del sys.modules["fakepatches"]
         sys.path.insert(0, str(d))
         try:
-            self.assertEqual(migrate(self.db, "fakepatches"), (3, 4))
+            self.assertEqual(migrate(self.db, "fakepatches"), (4, 5))
             self.assertEqual(self.db.one("SELECT value, note FROM kv WHERE key='a'"), {"value": 1, "note": None})
-            self.assertEqual(current_version(self.db), 4)
+            self.assertEqual(current_version(self.db), 5)
             with self.assertRaises(SchemaTooNew):
-                migrate(self.db)          # the real package knows only v3
+                migrate(self.db)          # the real package knows only v4
         finally:
             sys.path.remove(str(d))
             for m in [m for m in sys.modules if m.startswith("fakepatches")]:
