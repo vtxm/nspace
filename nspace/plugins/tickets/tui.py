@@ -306,6 +306,18 @@ class Board(Screen):
                                                     (f"  {f.get('tracker') or ''} {f.get('query') or ''}".rstrip(), "dim")),
                          lambda f: self.choose(f"filter:{f['id']}"))
 
+    def ns_context(self) -> dict:
+        """For the agent, while the user speaks: what of the board they look at (the window's nsContext)."""
+        f = self.focused
+        c = {"panel": "Tickets", "filter": self.filter, "person": self.person, "section": self.section,
+             "queue": [f"{q.get('ticket_key')}: {q.get('reason')}" for q in (self.b.get("queue") or [])][:20]}
+        if isinstance(f, Card):
+            c["ticket"] = f.t.get("key")
+            c["ticket_title"] = f.t.get("title")
+        elif isinstance(f, Item):
+            c["item"] = f.what
+        return c
+
     def _side(self) -> list:
         return [w for w in self.query("#nav Item, #sidelist Card, #sidelist Item, #add") if w.display]
 

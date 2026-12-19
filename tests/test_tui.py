@@ -63,7 +63,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             self.assertIs(app.focused, ta)
             # replace all: one edit
-            await pilot.press("ctrl+r")                                    # the find text is there: the replace field
+            await pilot.press("ctrl+f", "tab")                             # Ctrl+R is the voice, as in the window: Tab
             self.assertEqual(app.focused.id, "fb-repl")
             await pilot.press(*"long")
             await pilot.press("alt+a")
@@ -289,6 +289,34 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")                                        # Enter: at once
             await pilot.pause(0.2)
             self.assertEqual(app.screen.plugin_screen, "tickets")
+
+    async def test_voice_ctrl_r_the_mic_and_what_is_pointed_at(self):
+        calls = []
+
+        async def toggle(context=None, marks=None):
+            calls.append((context, marks))
+            st = "idle" if self.core.voice.get("state") == "recording" else "recording"
+            self.core.voice = {"state": st, "since": 0, "session": {"id": "s1", "name": "fix"}} if st == "recording" else {"state": "idle"}
+            return self.core.voice_status()
+        self.core.voice_toggle = toggle
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            ta = await self.open(app, pilot)
+            self.assertIn("🎤", str(app.query_one("#status").render()))     # the microphone, as in the window
+            await pilot.press("ctrl+r")                                      # talk
+            await pilot.pause(0.1)
+            self.assertEqual(calls[0][0]["file"], app.active)
+            self.assertIn("REC", str(app.query_one("#status").render()))
+            await pilot.click("#tree", offset=(4, 0))                        # what is clicked while speaking...
+            await pilot.pause(0.2)
+            await pilot.press("down")                                        # ...and moved to in a list
+            await pilot.pause(0.2)
+            ta.focus()
+            await pilot.press("ctrl+r")                                      # send: with the marks
+            await pilot.pause(0.1)
+            marks = calls[1][1]
+            self.assertTrue(marks)
+            self.assertTrue(any((m["context"].get("focus") or {}).get("panel") == "Project" for m in marks), marks)
 
     async def test_the_terminal_is_a_bottom_panel(self):
         calls = []

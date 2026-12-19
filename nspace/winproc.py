@@ -25,3 +25,11 @@ def hide_console_windows() -> None:
             kw["creationflags"] = CREATE_NO_WINDOW
         orig(self, *args, **kw)
     subprocess.Popen.__init__ = init     # asyncio's subprocesses on Windows go through subprocess.Popen too
+    # multiprocessing (the code index's worker processes) starts python.exe itself, past subprocess: from the
+    # service, which has no console, each worker opened an empty terminal window. pythonw.exe has none to open.
+    import sys
+    from pathlib import Path
+    w = Path(sys.executable).with_name("pythonw.exe")
+    if w.is_file():
+        import multiprocessing
+        multiprocessing.set_executable(str(w))

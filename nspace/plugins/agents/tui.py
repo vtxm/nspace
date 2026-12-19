@@ -94,6 +94,9 @@ class ChatView(Vertical):
     def focus_target(self):
         return self.query_one("#cv-input")
 
+    def ns_context(self) -> dict:
+        return {"panel": "Chat", **({"session": self.sel["id"], "session_title": self.sel.get("title")} if self.sel else {})}
+
     def shown(self):
         self.count = -1
         self.app.call_later(self.pull)
@@ -343,6 +346,11 @@ class SessionsView(Vertical):
         sid = self.tui.storage.get("sel", {}).get(self.root)
         i = next((k for k, x in enumerate(flat) if x["id"] == sid), None)
         ol.highlighted = i if i is not None else (keep if keep is not None and keep < len(flat) else 0)
+
+    def ns_context(self) -> dict:
+        ol = self.query_one("#sv-list", OptionList)
+        x = self.rows[ol.highlighted] if self.rows and ol.highlighted is not None and ol.highlighted < len(self.rows) else None
+        return {"panel": "Agents", **({"session": x["id"], "session_title": x.get("title")} if x else {})}
 
     def _choose(self, x: dict, focus: bool):
         self.tui.storage.setdefault("sel", {})[self.tui.project()] = x["id"]

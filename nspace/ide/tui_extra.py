@@ -31,14 +31,18 @@ COMMENT = {"java": "//", "kotlin": "//", "javascript": "//", "typescript": "//",
 
 EXTRA_BINDINGS = [
     Binding("ctrl+f", "find_in_file", show=False, priority=True),
-    Binding("ctrl+r", "replace_in_file", show=False, priority=True),
+    Binding("ctrl+r", "voice", show=False, priority=True),          # as in the window; replace: the Ctrl+F bar
+    Binding("ctrl+shift+r", "voice_cancel", show=False, priority=True),
+    Binding("ctrl+shift+full_stop,ctrl+full_stop", "speech_stop", show=False, priority=True),
     Binding("ctrl+slash,ctrl+underscore", "comment", show=False, priority=True),
     Binding("ctrl+space,ctrl+@", "complete", show=False, priority=True),
 ]
 
 # F1 (Actions): what has no key of its own in a terminal, with the window's names
 EXTRA_ACTIONS = [
-    ("Find…", "Ctrl+F", "find_in_file"), ("Replace…", "Ctrl+R", "replace_in_file"),
+    ("Find…", "Ctrl+F", "find_in_file"), ("Replace…", "Ctrl+F", "replace_in_file"),
+    ("Cancel the Recording (nothing is sent)", "Ctrl+Shift+R", "voice_cancel"),
+    ("Stop the Agent Speaking", "Ctrl+Shift+.", "speech_stop"),
     ("Comment with Line Comment", "Ctrl+/", "comment"), ("Basic Completion", "Ctrl+Space", "complete"),
     ("Quick Documentation", "", "quick_doc"), ("Next Highlighted Error", "", "next_error"),
     ("Toggle Soft Wrap", "", "wrap"), ("Undo", "Ctrl+Z", "undo"), ("Redo", "Ctrl+Y", "redo"), ("Select All", "Ctrl+A", "select_all"),

@@ -50,6 +50,10 @@ class TermView(Vertical):
     def focus_target(self):
         return self.query_one("#tv-input")
 
+    def ns_context(self) -> dict:
+        tail = [str(x.text) for x in self.log_.lines[-15:]]
+        return {"panel": "Terminal", "cwd": self.cwd, "output_tail": "\n".join(tail)[-2000:]}
+
     def shown(self):
         root = self.tui.project()
         if root and not os.path.normcase(self.cwd or "").startswith(os.path.normcase(root)):

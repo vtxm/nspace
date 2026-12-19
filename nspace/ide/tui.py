@@ -16,6 +16,7 @@ import asyncio
 import difflib
 import os
 import sys
+import time
 from dataclasses import dataclass, field
 
 from rich.style import Style
@@ -324,7 +325,7 @@ class IdeTui(Extra, App):
         Binding("f7", "next_change", show=False, priority=True),
         Binding("f6,shift+f7", "prev_change", show=False, priority=True),
         Binding("f4", "diff_source", show=False, priority=True),
-        Binding("ctrl+alt+space,alt+t", "voice", "Talk", priority=True),
+        Binding("ctrl+alt+space,ctrl+shift+space,alt+t", "voice", "Talk", priority=True),
         Binding("alt+shift+a", "voice_session", show=False, priority=True),
         Binding("escape", "hide_bottom", show=False),
         Binding("ctrl+d", "duplicate_line", show=False, priority=True),
@@ -347,6 +348,9 @@ class IdeTui(Extra, App):
         self._kotlin = None
         self.diags: dict[str, list] = {}
         self._voice_timer = None
+        from nspace.ide.tui_sound import Cues
+        self.cues = Cues(self)
+        self._vstate = "idle"                    # the recording's state the sounds started from
         self.plugins = TuiPlugins(self)
         self._listed = False
         self._tab_paths: list[str] = []
@@ -413,6 +417,14 @@ class IdeTui(Extra, App):
         elif ev == "agent.command":
             self.call_later(self._agent, data)
         elif ev in ("service", "voice", "speech"):
+            if ev == "speech":
+                self._speaking = (data or {}).get("state") == "speaking"
+                if self._speaking:
+                    self.cues.stop()                     # the answer came: no more waiting sound
+            if ev == "voice":
+                now = (data or {}).get("state") or "idle"
+                self.cues.voice(getattr(self, "_vstate", None), now, bool((data or {}).get("heard")))
+                self._vstate = now
             self.render_status()
             if ev == "service" and (data or {}).get("state") == "connected" and not self._listed:
                 self._listed = True
@@ -587,7 +599,7 @@ class IdeTui(Extra, App):
         v = self.core.voice_status()
         if v["state"] == "recording":
             s = int(v.get("seconds") or 0)
-            out.append(f" ● REC {s // 60}:{s % 60:02d} → {v['session'].get('name', '')} ", style="bold white on red")
+            out.append(f" ● REC {s // 60}:{s % 60:02d} → {v['session'].get('name', '')} ", style=Style.parse("bold white on red") + click("voice"))
             out.append("  ")
         elif v["state"] in ("sending", "transcribing"):
             out.append("… recognizing  ", style="italic")
@@ -597,6 +609,16 @@ class IdeTui(Extra, App):
         e, w = sum(x["severity"] == "error" for x in d), sum(x["severity"] == "warning" for x in d)
         if e or w:
             out.append(f"⛔{e} ⚠{w}", style=Style.parse("yellow") + click("next_error"))
+            out.append("  ")
+        # the microphone, as in the window: a click talks (again: sends), ✕ cancels, ■ stops the agent's speech
+        if v["state"] == "recording":
+            out.append(" ✕ ", style=Style.parse("bold") + click("voice_cancel"))
+            out.append("  ")
+        elif getattr(self, "_speaking", False):
+            out.append(" ■ stop ", style=Style.parse("bold") + click("speech_stop"))
+            out.append("  ")
+        else:
+            out.append(" 🎤 ", style=click("voice"))
             out.append("  ")
         out.append(f"{'●' if svc == 'connected' else '○'} nspace   ")
         out.append(t.language if t else "", style=click("languages"))
@@ -745,6 +767,27 @@ class IdeTui(Extra, App):
         if isinstance(event, events.Key):
             remap(event)                 # Ctrl+С in the Russian layout is Ctrl+C: the key's place, not its letter
         await super().on_event(event)
+        if self.core.voice.get("state") == "recording":
+            if isinstance(event, events.MouseUp) and event.y < self.size.height - 1:     # not the status line
+                w, _ = self.screen.get_widget_at(event.screen_x, event.screen_y) if self.screen else (None, None)
+                words = ""
+                if w is not None and w is not self.active_editor():
+                    words = " ".join(str(getattr(w, "renderable", "") or "").split())
+                self.set_timer(0.06, lambda: self._note(words))      # after the click has done its work
+            elif isinstance(event, events.Key) and event.key in ("up", "down", "left", "right", "pageup", "pagedown",
+                                                                 "home", "end", "shift+up", "shift+down", "shift+left", "shift+right"):
+                self.set_timer(0.06, self._note)
+
+    async def action_voice_cancel(self):
+        if self.core.voice.get("state") == "recording":
+            self._marks = []
+            await self.core.voice_cancel()
+            self.render_status("Recording cancelled: nothing was sent")
+
+    async def action_speech_stop(self):
+        self._speaking = False
+        await self.core.speech_stop()
+        self.render_status()
 
     async def on_key(self, ev: events.Key):
         tree = self.query_one("#tree", Tree)
@@ -1046,19 +1089,86 @@ class IdeTui(Extra, App):
             self._goto(ev.node.data)
 
     # ------------------------------------------------------------------ voice: press to talk, press again to send
-    async def action_voice(self):
-        ctx = None
+    def view_context(self) -> dict:
+        """Where the user is looking, for the agent (as the window's viewContext): the editor's place, and the part of
+        the IDE that has the focus when it is not the editor (a panel, a list, a tree, a plugin's screen)."""
+        out: dict = {}
+        ta = self.active_editor()
         h = self._here()
-        if h:
-            ta = self.active_editor()
-            ctx = {**h, "selection": {"text": ta.selected_text} if ta.selected_text else None}
+        if h and ta is not None:
+            out.update(h)
+            if ta.selected_text:
+                out["selection"] = {"text": ta.selected_text[:2000]}
+            top = int(ta.scroll_offset.y)
+            out["visible"] = [top + 1, top + ta.size.height]
+        f = self.focus_context()
+        try:                                          # text selected with the mouse outside the editor: the chat, the
+            sel = (self.screen.get_selected_text() or "").strip()    # terminal's output, a ticket (as the window sends)
+        except Exception:  # noqa: BLE001
+            sel = ""
+        if sel:
+            f = {**(f or {"panel": type(self.focused).__name__ if self.focused else "IDE"}), "selected_text": sel[:2000]}
+        if f:
+            out["focus"] = f
+        return out
+
+    def focus_context(self) -> dict | None:
+        w = self.focused
+        if w is None or w is self.active_editor():
+            return None
+        for a in w.ancestors_with_self:              # a widget or screen may describe itself: ns_context() -> dict
+            fn = getattr(a, "ns_context", None)
+            if callable(fn):
+                try:
+                    c = fn()
+                except Exception:  # noqa: BLE001
+                    c = None
+                if c:
+                    return c
+        if isinstance(w, Tree) and w.cursor_node is not None:
+            d = w.cursor_node.data
+            c = {"panel": "Project" if w.id == "tree" else (str(self.query_one("#bottom-title").render())[:80] or "tree"),
+                 "item": str(w.cursor_node.label)[:200]}
+            if isinstance(d, dict) and (d.get("rel") or d.get("path")):
+                c["path"] = d.get("rel") or d.get("path")
+                if d.get("line"):
+                    c["line"] = d["line"]
+            return c
+        from textual.widgets import OptionList
+        if isinstance(w, OptionList) and w.highlighted is not None:
+            try:
+                return {"panel": type(w.parent).__name__, "item": str(w.get_option_at_index(w.highlighted).prompt)[:200]}
+            except Exception:  # noqa: BLE001
+                return None
+        text = getattr(w, "value", None) or str(getattr(w, "renderable", "") or "")
+        return {"panel": type(w.screen).__name__ if w.screen is not self.screen_stack[0] else type(w).__name__,
+                **({"text": text[:200]} if text else {})}
+
+    # what the user points at while speaking: each click, and moves in a list, with its time (the window's pointing)
+    def _note(self, clicked: str = ""):
+        if self.core.voice.get("state") != "recording":
+            return
+        ctx = self.view_context()
+        if clicked and len(clicked) <= 160:
+            ctx["clicked"] = clicked
+        key = repr(sorted(ctx.items(), key=lambda x: x[0]))
+        if key == getattr(self, "_mark_last", ""):
+            return
+        self._mark_last = key
+        self._marks = (getattr(self, "_marks", []) + [{"at": time.time(), "context": ctx}])[-30:]
+
+    async def action_voice(self):
+        recording = self.core.voice.get("state") == "recording"
+        marks = getattr(self, "_marks", []) if recording else None
+        self._marks, self._mark_last = [], ""
         try:
-            v = await self.core.voice_toggle(ctx)
+            v = await self.core.voice_toggle(self.view_context(), marks)
         except Exception as e:  # noqa: BLE001
             self.render_status(str(e))
             if "no agent session" in str(e):
                 await self.action_voice_session()
             return
+        self.render_status()
         if v["state"] == "recording" and not self._voice_timer:
             self._voice_timer = self.set_interval(0.5, self._voice_tick)
 

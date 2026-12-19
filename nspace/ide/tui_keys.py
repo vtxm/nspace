@@ -88,7 +88,8 @@ LEADER = [
 
 # F1: the main keys (the window's, as far as a terminal passes them)
 HELP = [
-    ("F1", "These keys"), ("Ctrl+Q", "One more key (below)"), ("Ctrl+Shift+A", "Find action (every command)"),
+    ("F1", "These keys"), ("Ctrl+R", "Talk to the agent (again: send; 🎤 in the status line)"),
+    ("Ctrl+Shift+R, Esc", "Cancel the recording"), ("Ctrl+Shift+.", "Stop the agent speaking"), ("Ctrl+Q", "One more key (below)"), ("Ctrl+Shift+A", "Find action (every command)"),
     ("Ctrl+E", "Recent files and panels"), ("Ctrl+N", "Go to class"), ("Ctrl+Shift+N, Alt+N", "Go to file"),
     ("Ctrl+Shift+F", "Find in files"), ("Alt+F7", "Find usages"), ("F2", "Next error"), ("F3", "Next match"), ("Ctrl+F12, F5", "File structure"),
     ("Ctrl+B", "Go to declaration"), ("Alt+Left / Alt+Right", "Back / forward"), ("Ctrl+G", "Go to line"),
