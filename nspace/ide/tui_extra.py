@@ -21,7 +21,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import ContentSwitcher, Input, Static, TextArea, Tree
+from textual.widgets import Button, ContentSwitcher, Input, Static, TextArea, Tree
 from textual.widgets.text_area import Selection
 
 # line comments by language (Ctrl+/)
@@ -49,7 +49,7 @@ EXTRA_ACTIONS = [
     ("Save All", "", "save_all"),
     ("Toggle Bookmark", "", "bookmark"), ("Set Bookmark…", "Ctrl+Q, B", "bookmark_ask"), ("Bookmarks…", "Ctrl+E, 8", "bookmarks"),
     ("Compare with HEAD", "", "compare_head"), ("Git History of the Current File", "", "file_history"),
-    ("Annotate with Git Blame", "", "blame"), ("Branches and Worktrees…", "Ctrl+Q, C", "branches"), ("Open the Current Folder as a Project", "Ctrl+\\", "open_cwd"),
+    ("Annotate with Git Blame (on / off)", "Ctrl+Q, L", "blame_toggle"), ("Branches and Worktrees…", "Ctrl+Q, C", "branches"), ("Open the Current Folder as a Project", "Ctrl+\\", "open_cwd"),
     ("Open File or Folder…", "", "open_path"), ("Open Recent Project…", "", "recent_projects"),
     ("Close Project", "", "close_project"), ("Next Project", "", "cycle_project(1)"), ("Previous Project", "", "cycle_project(-1)"),
     ("Exit and Stop Service", "Ctrl+Q, \\", "exit_stop"), ("Keys", "F1", "keys_help"),
@@ -242,7 +242,9 @@ class Doc(ModalScreen):
     BINDINGS = [Binding("escape,q", "dismiss(None)", show=False)]
     DEFAULT_CSS = """
     Doc { align: center middle; background: $background 30%; }
-    Doc > VerticalScroll { width: 90%; max-width: 120; height: auto; max-height: 85%; border: round $accent; background: $panel; padding: 0 1; }
+    Doc > Vertical { width: 90%; max-width: 120; height: auto; max-height: 85%; border: round $accent; background: $panel; padding: 0 1; }
+    Doc VerticalScroll { height: auto; max-height: 100%; }
+    Doc .btns { height: auto; align-horizontal: right; }
     """
 
     def __init__(self, title: str, body: str):
@@ -250,9 +252,16 @@ class Doc(ModalScreen):
         self.title_, self.body = title, body
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll() as v:
+        with Vertical() as v:
             v.border_title = self.title_
-            yield Static(Markdown(self.body or "_nothing_"))
+            v.border_subtitle = "Esc close"
+            yield VerticalScroll(Static(Markdown(self.body or "_nothing_")))
+            with Horizontal(classes="btns"):
+                yield Button("Close", id="doc-close", compact=True)
+
+    @on(Button.Pressed, "#doc-close")
+    def close(self):
+        self.dismiss(None)
 
 
 class Shown(Static):
@@ -630,6 +639,24 @@ class Extra:
         # made once; opened again (another file, another project) it loads that - made anew it would meet the old
         # one, not yet gone, under the same id (it ended the IDE)
         self.show_panel("git.history", path=rel or None, select=select)
+
+    async def action_blame_toggle(self):
+        """Ctrl+Q L: blame on (its tab beside the file), again: off (the tab closes, back to the file)."""
+        t = self.tabs.get(self.active or "")
+        if t and t.kind == "blame":
+            src = t.source
+            await self.action_close_tab()
+            if src in self.tabs:
+                await self.show_tab(src)
+            return
+        if t and f"blame:{t.path}" in self.tabs:
+            cur = t.path
+            await self.show_tab(f"blame:{t.path}")
+            await self.action_close_tab()
+            if cur in self.tabs:
+                await self.show_tab(cur)
+            return
+        await self.action_blame()
 
     async def action_blame(self):
         t = self.tabs.get(self.active or "")
@@ -1075,6 +1102,7 @@ class SecretPrompt(ModalScreen):
     DEFAULT_CSS = """
     SecretPrompt { align: center top; background: $background 30%; }
     SecretPrompt > Vertical { width: 70; height: auto; margin-top: 3; border: round $accent; background: $panel; padding: 0 1; }
+    SecretPrompt .btns { height: auto; align-horizontal: right; } SecretPrompt Button { margin-left: 1; }
     """
 
     def __init__(self, title):
@@ -1085,6 +1113,13 @@ class SecretPrompt(ModalScreen):
         with Vertical():
             yield Static(self.title_)
             yield Input(password=True)
+            with Horizontal(classes="btns"):
+                yield Button("OK", id="sp-ok", variant="primary", compact=True)
+                yield Button("Cancel", id="sp-cancel", compact=True)
+
+    @on(Button.Pressed)
+    def pressed(self, ev):
+        self.dismiss(self.query_one(Input).value if ev.button.id == "sp-ok" else None)
 
     def on_mount(self):
         self.query_one(Input).focus()

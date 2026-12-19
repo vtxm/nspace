@@ -10,7 +10,7 @@ from rich.text import Text
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import OptionList, Static
+from textual.widgets import Button, OptionList, Static
 from textual.widgets.option_list import Option
 
 BAD = ("error", "interrupted", "no-handlers")
@@ -40,7 +40,9 @@ class TasksScreen(ModalScreen):
     DEFAULT_CSS = """
     TasksScreen { align: center middle; }
     TasksScreen > Vertical { width: 96%; height: 92%; border: round $accent; background: $panel; }
-    TasksScreen #tk-title { height: 1; padding: 0 1; text-style: bold; }
+    TasksScreen #tk-top { height: 1; }
+    TasksScreen #tk-title { height: 1; width: 1fr; padding: 0 1; text-style: bold; }
+    TasksScreen #tk-close { width: 5; min-width: 3; }
     TasksScreen #tk-body { height: 1fr; }
     TasksScreen #tk-tasks { width: 38; height: 1fr; border: none; border-right: solid $panel-lighten-2; }
     TasksScreen #tk-side { width: 1fr; }
@@ -58,7 +60,9 @@ class TasksScreen(ModalScreen):
 
     def compose(self):
         with Vertical():
-            yield Static("Scheduled Tasks", id="tk-title")
+            with Horizontal(id="tk-top"):
+                yield Static("Scheduled Tasks", id="tk-title")
+                yield Button("✕", id="tk-close", compact=True, tooltip="Close (Esc)")
             with Horizontal(id="tk-body"):
                 yield OptionList(id="tk-tasks")
                 with Vertical(id="tk-side"):
@@ -174,6 +178,10 @@ class TasksScreen(ModalScreen):
         nxt = {"tk-tasks": "#tk-runs", "tk-runs": "#tk-detail"}.get(ev.option_list.id or "")
         if nxt:
             self.query_one(nxt).focus()
+
+    def on_button_pressed(self, ev):
+        if ev.button.id == "tk-close":
+            self.dismiss(None)
 
     async def action_run_now(self):
         r = self.task()

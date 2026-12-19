@@ -453,13 +453,17 @@ class Board(Screen):
         f = self.focused
         return (f.t.get("key") or (f.queue or {}).get("ticket_key")) if isinstance(f, Card) else None
 
-    async def action_queue(self):
+    def action_queue(self):
         key = self._key()
-        if key:
+        if not key:
+            return
+
+        async def ask():                    # a worker: a prompt awaited in this screen's own handler would hang it
             reason = await self.tui.ui.prompt(f"Queue {key} for attention: why?", "")
             if reason is not None:
                 await self.tui.backend.call("queue_add", {"key": key, "reason": reason or "queued by you"})
                 await self.action_reload()
+        self.app.plugins.fire(ask)
 
     async def queue_new(self):
         key = await self.tui.ui.prompt("Queue a ticket: its key", "")
@@ -467,28 +471,17 @@ class Board(Screen):
             await self.tui.backend.call("queue_add", {"key": key.strip(), "reason": "queued by you"})
             await self.action_reload()
 
-    async def action_message(self):
-        key = self._key()
-        if key:
-            await message(self.tui, key)
+    def action_message(self):
+        """M: the ticket's window with the cursor in its message box (as in the window: no window of its own)."""
+        self.open_ticket(self._key(), message=True)
 
-    def open_ticket(self, key: str | None):
+    def open_ticket(self, key: str | None, message: bool = False):
         if key:
-            self.app.push_screen(TicketWindow(self.tui, key), lambda changed: changed and self.app.call_later(self.action_reload))
+            self.app.push_screen(TicketWindow(self.tui, key, message=message),
+                                 lambda changed: changed and self.app.call_later(self.action_reload))
 
     async def open_candidate(self, cid: int):
         self.app.push_screen(CandidateWindow(self.tui, cid), lambda changed: changed and self.app.call_later(self.action_reload))
-
-
-async def message(tui, key: str):
-    text = await tui.ui.prompt(f"Message to the agent of {key}", "")
-    if not text:
-        return
-    r = await tui.backend.call("send", {"key": key, "text": text})
-    if r.get("sent") or r.get("id"):
-        tui.ui.notify(f"sent to the agent of {key}")
-    else:
-        tui.ui.notify(f"{key} has no agent session: {r.get('error') or 'link one first'}", severity="warning")
 
 
 REMOVE_TEXT = ("Remove the ticket candidate \"{title}\"?\n\n"
@@ -588,155 +581,286 @@ class CandidateWindow(ModalScreen):
             self.tui.ui.notify(str(e), severity="warning")
 
 
+EVENTS = {"set": "sub-status", "renew": "renewed", "queued": "into Needs attention", "seen": "seen",
+          "left": "left Needs attention"}
+
+
+def _ago(t) -> str:
+    import time as _t
+    try:
+        d = _t.time() - float(t)
+    except (TypeError, ValueError):
+        return ""
+    return f"{max(1, int(d // 60))}m" if d < 3600 else f"{int(d // 3600)}h" if d < 86400 else f"{int(d // 86400)}d"
+
+
 class TicketWindow(ModalScreen):
-    """A ticket: double frame, the fields, sub-status, PRs, sessions, history, description, the buttons."""
-    BINDINGS = [Binding("escape", "close", show=False), Binding("m", "message", show=False), Binding("s", "substatus", show=False)]
+    """A ticket, as the window's: its key and title with ✕; tabs Overview (Needs attention, the actions, the fields,
+    the sub-status, the agent: sessions, auto-fix, a message to the agent), Description, History. Esc or ✕ closes;
+    nothing in it opens a window that cannot be closed."""
+    BINDINGS = [Binding("escape", "close", show=False), Binding("ctrl+enter", "send", show=False, priority=True)]
     DEFAULT_CSS = """
     TicketWindow { align: center middle; background: $background 50%; }
-    TicketWindow > Vertical { width: 92%; max-width: 130; height: auto; max-height: 90%; border: double $accent; background: $panel;
+    TicketWindow > Vertical { width: 94%; max-width: 140; height: 92%; border: double $accent; background: $panel;
                               border-title-style: bold; border-title-color: $text; border-subtitle-color: auto 75%; }
-    TicketWindow #head { padding: 0 1; height: auto; }
-    TicketWindow #body { height: auto; max-height: 60vh; padding: 0 1; border-top: solid $panel-lighten-2; }
-    TicketWindow #btns { height: auto; padding: 0 1; border-top: solid $panel-lighten-2; }
+    TicketWindow #tw-head { height: 1; padding: 0 0 0 1; }
+    TicketWindow #tw-title { width: 1fr; height: 1; }
+    TicketWindow #b-close { min-width: 3; width: 5; }
+    TicketWindow TabbedContent { height: 1fr; }
+    TicketWindow TabPane { padding: 0; }
+    TicketWindow .pane { height: 1fr; padding: 0 1; }
+    TicketWindow .row { height: auto; margin: 0 0 1 0; }
+    TicketWindow .row > Static { width: auto; height: auto; margin: 0 1 0 0; }
+    TicketWindow .lbl { width: 16; color: $text-muted; }
+    TicketWindow .grow { width: 1fr; }
+    TicketWindow .hd { margin: 1 0 0 0; text-style: bold; color: $accent; }
     TicketWindow Button { margin: 0 1 0 0; min-width: 6; }
+    TicketWindow Select { width: 44; }
+    TicketWindow #msg { height: 6; }
+    TicketWindow .q { color: $warning; width: 1fr; }
     """
 
-    def __init__(self, tui, key: str):
+    def __init__(self, tui, key: str, message: bool = False):
         super().__init__()
-        self.tui, self.key = tui, key
+        self.tui, self.key, self.message = tui, key, message
         self.t: dict = {}
         self.changed = False
+        self._loading = False
 
     def compose(self) -> ComposeResult:
+        from textual.widgets import TabbedContent, TabPane, TextArea
         with Vertical() as v:
             v.border_title = f" {self.key} "
-            v.border_subtitle = " Esc close · M message · S sub-status "
-            yield Static("…", id="head")
-            yield VerticalScroll(Static("", id="desc"), id="body")
-            yield Horizontal(id="btns")
+            v.border_subtitle = " Esc close · Ctrl+S send the message "
+            with Horizontal(id="tw-head"):
+                yield Static("…", id="tw-title")
+                yield Button("✕", id="b-close", compact=True, tooltip="Close (Esc)")
+            with TabbedContent(id="tw-tabs"):
+                with TabPane("Overview", id="tab-overview"):
+                    with VerticalScroll(classes="pane", id="ov"):
+                        yield Vertical(id="ov-body")
+                        yield Static("", id="msg-label", classes="hd")
+                        yield TextArea(id="msg")
+                        with Horizontal(classes="row"):
+                            yield Static("", classes="grow")
+                            yield Button("Send to agent", id="b-send", variant="primary", compact=True)
+                with TabPane("Description", id="tab-description"):
+                    yield VerticalScroll(Static("Loading…", id="desc"), classes="pane")
+                with TabPane("History", id="tab-history"):
+                    yield VerticalScroll(Static("", id="hist"), classes="pane")
 
     async def on_mount(self):
         await self.load()
+        self.query_one("#msg" if self.message else "#b-close").focus()
 
     async def load(self):
         await serial(self, self._load)                       # once at a time (Board.action_reload)
 
     async def _load(self):
+        from textual.widgets import Select, Switch
         try:
             t = self.t = await self.tui.backend.call("ticket", {"key": self.key})
         except Exception as e:  # noqa: BLE001
-            self.query_one("#head", Static).update(str(e))
+            self.query_one("#tw-title", Static).update(Text(str(e), style="red"))
             return
-        subs = {s["id"]: s for s in t.get("substatuses") or []}
-        h = Text()
-        h.append((t.get("title") or t.get("summary") or "") + "\n", style="bold")
-        h.append(f"{t.get('status') or '—'}", style="reverse")
-        h.append(f"  {t.get('assignee_name') or 'unassigned'}", style="")
-        s = subs.get(t.get("substatus") or "")
-        if s:
-            h.append(f"   ● {s.get('title') or s['id']}", style=_style(s.get("color")) or "magenta")
-        for f in t.get("fields") or []:
-            h.append(f"   {f['title']}: ", style="dim")
-            h.append(str(f.get("value")), style=_style(f.get("color")) or PRIO.get(str(f.get("value")).lower(), ""))
-        for q in t.get("queue") or []:
-            h.append(f"\n⚑ {q.get('reason') or ''}", style="bold yellow")
-        self.query_one("#head", Static).update(h)
+        self._loading = True
+        try:
+            self.query_one("#tw-title", Static).update(Text.assemble((self.key, "bold"), "  ", t.get("title") or ""))
+            subs = t.get("substatuses") or []
+            body = self.query_one("#ov-body")
+            await body.remove_children()
+            w: list = []
+            for q in t.get("queue") or []:                       # Needs attention: its reason, its buttons, Seen
+                kind = " (sub-status)" if q.get("kind") == "substatus" else ""
+                w.append(Horizontal(Static(Text.assemble(("⚑ Needs attention" + kind + ": ", "bold"), q.get("reason") or ""),
+                                           classes="q"),
+                                    *[Button(a.get("title") or "…", id=f"q-{q['id']}-{i}", compact=True)
+                                      for i, a in enumerate(q.get("actions") or [])],
+                                    Button("Seen", id=f"seen-{q['id']}", variant="success", compact=True,
+                                           tooltip="Off the attention queue"), classes="row"))
+            if t.get("actions"):
+                w.append(Horizontal(*[Button(a["title"], id=f"b-act-{i}", compact=True,
+                                             variant="warning" if a.get("kind") == "agent" else "default")
+                                      for i, a in enumerate(t["actions"])], classes="row"))
 
-        md = []
-        if t.get("prs"):
-            md += ["**PULL REQUESTS**", ""]
-            md += [f"- **{p.get('id')}** {p.get('title') or ''} — {p.get('state') or ''}, CI {p.get('ci_state') or '—'}"
-                   f", review {p.get('review_state') or '—'}" for p in t["prs"]]
-        if t.get("sessions"):
-            md += ["", "**AGENT SESSIONS**", ""]
-            md += [f"- {'● ' if x.get('active') else '○ '}**{x['name']}** {x.get('branch') or ''}" for x in t["sessions"]]
-        if t.get("autofix"):                        # the subscription: where it sends, what the collectors sent
-            sess = next((x for x in t.get("sessions") or [] if x["id"] == t.get("autofix_session")), None)
-            to = sess["name"] if sess else (f"the latest linked session ({t['sessions'][0]['name']})" if t.get("sessions")
-                                            else "no session: the events go to Needs attention")
-            md += ["", "**AUTO-FIX**", "", f"On: what the collectors find goes to **{to}**.", ""]
-            st = {"delivered": "sent to the session", "no_session": "no session: in Needs attention"}
-            md += [f"- {x.get('kind')}: {x.get('title') or ''} _({'from ' + x['source'] + ' · ' if x.get('source') else ''}"
-                   f"{st.get(x.get('status'), x.get('status'))})_" for x in t.get("autofix_log") or []] \
-                or ["_No events yet: the collectors send them as they find something._"]
-        if t.get("description"):
-            md += ["", "**DESCRIPTION**", "", t["description"]]
-        if t.get("history"):
-            md += ["", "**SUB-STATUS HISTORY**", ""]
-            md += [f"- {h_.get('event')}: {h_.get('from_sub') or '—'} → {h_.get('to_sub') or '—'} {h_.get('note') or ''}"
-                   for h_ in t["history"][:10]]
-        self.query_one("#desc", Static).update(Markdown("\n".join(md) or "_No description._"))
+            def kv(label, *value):
+                return Horizontal(Static(label, classes="lbl"), *value, classes="row")
+            w.append(kv("Tracker", Button(f"{t.get('tracker') or 'Open'} ↗", id="b-url", compact=True) if t.get("url")
+                        else Static(Text("no link", style="dim"))))
+            w.append(kv("Status", Static(t.get("status") or "—")))
+            sel = Select([(("● " if not x.get("quiet") else "") + (x.get("title") or x["id"]) + (" · quiet" if x.get("quiet") else ""),
+                           x["id"]) for x in subs], prompt="—", allow_blank=True, id="sub",
+                         value=t.get("substatus") if t.get("substatus") in {x["id"] for x in subs} else Select.NULL)
+            note = (t.get("state") or {}).get("note")
+            w.append(kv("Sub-status", sel if subs else Static(Text("none configured", style="dim")),
+                        Static(Text(note or "", style="dim"))))
+            w.append(kv("Assignee", Static(t.get("assignee_name") or t.get("assignee") or "—")))
+            prs = Text()
+            for p in t.get("prs") or []:
+                prs.append(f"{p.get('id')}", style="bold")
+                prs.append("  " + " · ".join(x for x in (p.get("state"), p.get("ci_state") and f"CI {p['ci_state']}",
+                                                         p.get("review_state")) if x) + "\n", style="dim")
+            w.append(kv("Pull requests", Static(prs if t.get("prs") else Text("none", style="dim"))))
+            src = Text()
+            for r in t.get("reasons") or []:
+                src.append(r.get("source") or "")
+                if r.get("reason") and r.get("reason") != r.get("source"):
+                    src.append(f" — {r['reason']}", style="dim")
+                src.append("\n")
+            w.append(kv("Sources", Static(src if t.get("reasons") else Text("not on the board", style="dim"))))
+            for f in t.get("fields") or []:
+                w.append(kv(f["title"], Static(Text(str(f.get("value")), style=_style(f.get("color"))
+                                                    or PRIO.get(str(f.get("value")).lower(), "")))))
+            # the agent's part, as the window's ✦ Agent block
+            w.append(Static("✦ Agent", classes="hd"))
+            sess = t.get("sessions") or []
+            for i, x in enumerate(sess):
+                w.append(kv("Session" if i == 0 else "",
+                            Static(Text.assemble(("● " if x.get("active") else "○ ", "green" if x.get("active") else "dim"),
+                                                 (x["name"], "bold"), (f"  {_ago(x.get('last_seen'))}", "dim")), classes="grow"),
+                            Button("nspace", id=f"b-chat-{i}", compact=True, tooltip="Its chat in nspace"),
+                            *([Button("Claude Code ↗", id=f"b-ext-{i}", compact=True)] if x.get("url") else [])))
+            if not sess:
+                w.append(kv("Sessions", Static(Text("none: messages go to the project's session", style="dim"))))
+            af = bool(t.get("autofix"))
+            w.append(kv("Auto-fix", Switch(value=af, id="af"),
+                        Static(Text("on: what the collectors find (a failed CI, a review, a conflict…) goes to the session to fix"
+                                    if af else "off: the collectors send nothing to the agent", style="dim"))))
+            if af:
+                first = f" ({sess[0]['name']})" if sess else ": none - the events go to Needs attention"
+                w.append(kv("Sends to", Select([(x["name"], x["id"]) for x in sess], prompt=f"the latest linked session{first}",
+                                               allow_blank=True, id="afsess",
+                                               value=t.get("autofix_session") if t.get("autofix_session") in {x["id"] for x in sess}
+                                               else Select.NULL)))
+                st = {"delivered": "sent to the session", "no_session": "no session: in Needs attention"}
+                log = Text()
+                for x in t.get("autofix_log") or []:
+                    log.append(f"{_ago(x.get('at')):>4} ", style="dim")
+                    log.append(f"{x.get('kind')} ", style="bold")
+                    log.append(f"{x.get('title') or ''} ")
+                    log.append(f"{'from ' + x['source'] + ' · ' if x.get('source') else ''}{st.get(x.get('status'), x.get('status'))}\n",
+                               style="dim")
+                w.append(kv("", Static(log if t.get("autofix_log") else
+                                       Text("No events yet: the collectors send them as they find something.", style="dim"))))
+            await body.mount_all(w)
+            target = f"the session “{sess[0]['name']}”" if sess else "the project's agent session"
+            self.query_one("#msg-label", Static).update(f"Message to {target} (Ctrl+S)")
+            # description and history: tabs of their own, as in the window
+            desc = self.query_one("#desc", Static)
+            if t.get("description"):
+                desc.update(Markdown(t["description"]))
+            else:
+                self.app.plugins.fire(self._describe)
+            hist = Text()
+            titles = {x["id"]: x.get("title") or x["id"] for x in subs}
+            for h in t.get("history") or []:
+                hist.append(f"{dt_str(h.get('at'))}  ", style="dim")
+                hist.append(EVENTS.get(h.get("event"), h.get("event") or ""), style="bold")
+                if h.get("event") == "set":
+                    hist.append(f"  {titles.get(h.get('from_sub'), h.get('from_sub') or '—')} → "
+                                f"{titles.get(h.get('to_sub'), h.get('to_sub') or '—')}")
+                if h.get("note"):
+                    hist.append(f"  — {h['note']}")
+                if h.get("source"):
+                    hist.append(f"  ({h['source']})", style="dim")
+                hist.append("\n")
+            self.query_one("#hist", Static).update(hist if t.get("history") else Text("No sub-status changes yet", style="dim"))
+            n = len(t.get("history") or [])
+            self.query_one("#tw-tabs").get_tab("tab-history").label = f"History {n}" if n else "History"
+        finally:
+            self.call_after_refresh(setattr, self, "_loading", False)
 
-        btns = self.query_one("#btns")
-        await btns.remove_children()
-        bs = [Button("Message its agent", id="b-message", variant="primary", compact=True),
-              Button("Sub-status…", id="b-substatus", compact=True)]
-        if t.get("queue"):
-            bs.append(Button("Seen", id="b-seen", variant="success", compact=True))
-        else:
-            bs.append(Button("Queue", id="b-queue", compact=True))
-        bs.append(Button(f"Auto-fix: {'on' if t.get('autofix') else 'off'}", id="b-autofix", compact=True,
-                         variant="warning" if t.get("autofix") else "default"))
-        if t.get("autofix") and t.get("sessions"):
-            bs.append(Button("Sends to…", id="b-afsess", compact=True))
-        for i, a in enumerate(t.get("actions") or []):
-            b = Button(a["title"], id=f"b-act-{i}", compact=True, variant="warning" if a.get("kind") == "agent" else "default")
-            bs.append(b)
-        for i, x in enumerate(t.get("sessions") or []):
-            bs.append(Button(f"{x['name'][:24]}: nspace", id=f"b-chat-{i}", compact=True))
-            if x.get("url"):
-                bs.append(Button("Claude Code ↗", id=f"b-ext-{i}", compact=True))
-        bs.append(Button("Close", id="b-close", variant="error", compact=True))
-        await btns.mount_all(bs)
+    async def _describe(self):
+        try:
+            d = await self.tui.backend.call("describe", {"key": self.key})
+        except Exception:  # noqa: BLE001
+            d = {}
+        if self.is_attached:
+            self.query_one("#desc", Static).update(
+                Markdown(d["markdown"]) if d.get("markdown") else
+                Text("No description: the tracker's collector puts it into tickets.data.description_md (asked now)", style="dim"))
 
-    async def _queue(self):
-        reason = await self.tui.ui.prompt(f"Queue {self.key}: why?", "")
-        if reason is not None:
-            await self.tui.backend.call("queue_add", {"key": self.key, "reason": reason or "queued by you"})
-            self.changed = True
-            await self.load()
+    async def _changed(self):
+        self.changed = True
+        await self.load()
+
+    # ------------------------------------------------------------------ what the user does
+    async def on_select_changed(self, ev):
+        from textual.widgets import Select
+        if self._loading:
+            return
+        v = None if ev.value in (Select.BLANK, Select.NULL) else ev.value
+        if ev.select.id == "afsess":
+            await self.tui.backend.call("set_state", {"key": self.key, "autofix_session": v})
+            await self._changed()
+        elif ev.select.id == "sub":
+            s = next((x for x in self.t.get("substatuses") or [] if x["id"] == v), None)
+
+            async def go():                                   # it may ask (a prompt): a worker, the window stays free
+                note = None
+                if v and not (s or {}).get("quiet"):
+                    note = await self.tui.ui.prompt(f'Why "{(s or {}).get("title") or v}"? (it goes to Needs attention)', "")
+                    if note is None:                          # Esc: the user changed their mind
+                        return await self.load()
+                await self.tui.backend.call("set_state", {"key": self.key, "substatus": v, "note": note})
+                await self._changed()
+            self.app.plugins.fire(go)
+
+    async def on_switch_changed(self, ev):
+        if self._loading or ev.switch.id != "af":
+            return
+        await self.tui.backend.call("set_state", {"key": self.key, "autofix": bool(ev.value)})
+        await self._changed()
+
+    async def on_ctrl_s(self):                           # the IDE's Ctrl+S (save) is this window's send
+        await self.action_send()
+
+    async def action_send(self):
+        from textual.widgets import TextArea
+        box = self.query_one("#msg", TextArea)
+        text = box.text.strip()
+        if not text:
+            return
+        try:
+            r = await self.tui.backend.call("send", {"key": self.key, "text": text})
+            if not r.get("sent"):
+                await self.tui.agent.send(f"{self.key}: {text}")
+            box.text = ""
+            self.tui.ui.notify("Sent to the ticket's session" if r.get("sent") else "Sent to the project's session")
+        except Exception as e:  # noqa: BLE001
+            self.tui.ui.notify(str(e), severity="warning")
 
     @on(Button.Pressed)
     async def pressed(self, ev):
         bid = ev.button.id or ""
+        t = self.t
         if bid == "b-close":
             return self.action_close()
-        if bid == "b-message":                   # it asks (a prompt): in a worker, this window's loop stays free
-            return self.app.plugins.fire(self.action_message)
-        if bid == "b-substatus":
-            return await self.action_substatus()
-        if bid == "b-queue":
-            return self.app.plugins.fire(self._queue)
-        elif bid == "b-seen":
-            await self.tui.backend.call("queue_seen", {"key": self.key})
-        elif bid.startswith("b-chat-"):
-            x = self.t["sessions"][int(bid.rsplit("-", 1)[1])]
+        if bid == "b-send":
+            return await self.action_send()
+        if bid == "b-url":
+            webbrowser.open(t["url"])
+            return
+        if bid.startswith("seen-"):
+            await self.tui.backend.call("queue_seen", {"id": int(bid[5:])})
+            return await self._changed()
+        if bid.startswith("q-"):
+            _, qid, i = bid.split("-")
+            q = next((x for x in t.get("queue") or [] if str(x["id"]) == qid), None)
+            a = ((q or {}).get("actions") or [None] * (int(i) + 1))[int(i)]
+            if a:
+                await self._run(a)
+            return
+        if bid.startswith("b-chat-"):
+            x = t["sessions"][int(bid.rsplit("-", 1)[1])]
             self.dismiss(self.changed)
             try:
                 await self.tui.commands.run("agents.open", session=x["id"], title=x["name"])
             except Exception as e:  # noqa: BLE001
                 self.tui.ui.notify(str(e), severity="warning")
             return
-        elif bid == "b-autofix":
-            await self.tui.backend.call("set_state", {"key": self.key, "autofix": not self.t.get("autofix")})
-            self.changed = True
-            await self.load()
-            return
-        elif bid == "b-afsess":                                       # the session auto-fix sends to
-            rows = [{"id": None, "name": "the latest linked session"}] + list(self.t.get("sessions") or [])
-
-            async def src(q):
-                return [r for r in rows if not q or q.lower() in r["name"].lower()]
-
-            async def take(r):
-                await self.tui.backend.call("set_state", {"key": self.key, "autofix_session": r["id"]})
-                self.changed = True
-                await self.load()
-            self.tui.ui.pick("Auto-fix sends to", src, lambda r, q: Text(("● " if r["id"] == self.t.get("autofix_session") else "  ")
-                                                                          + r["name"]), take)
-            return
-        elif bid.startswith("b-ext-"):                                 # the session in Claude Code (the desktop app)
-            x = self.t["sessions"][int(bid.rsplit("-", 1)[1])]
+        if bid.startswith("b-ext-"):                                 # the session in Claude Code (the desktop app)
+            x = t["sessions"][int(bid.rsplit("-", 1)[1])]
             try:
                 r = await self.tui.backend.call("open_session", {"id": x["id"]})
                 if not r.get("opened"):
@@ -744,41 +868,54 @@ class TicketWindow(ModalScreen):
             except Exception as e:  # noqa: BLE001
                 self.tui.ui.notify(str(e), severity="warning")
             return
-        elif bid.startswith("b-act-"):
-            a = self.t["actions"][int(bid.rsplit("-", 1)[1])]
+        if bid.startswith("b-act-"):
+            a = t["actions"][int(bid.rsplit("-", 1)[1])]
             r = await self.tui.backend.call("run_action", {"key": self.key, "id": a["id"]})
-            if r.get("kind") == "url" and r.get("url"):
-                webbrowser.open(r["url"])
-            elif r.get("kind") == "command" and r.get("command"):
-                try:
-                    await self.tui.commands.run(r["command"], **(r.get("args") or {}))
-                except Exception as e:  # noqa: BLE001
-                    self.tui.ui.notify(f"{r['command']}: {e}", severity="warning")
-            else:
-                self.tui.ui.notify(f"{a['title']}: done")
-        self.changed = True
-        await self.load()
+            await self._result(r, a)
+            await self._changed()
 
-    async def action_message(self):
-        await message(self.tui, self.key)
+    async def _run(self, a: dict):
+        """A queue item's button (the window's runInline): a url, a command or the plugin's action."""
+        if a.get("url"):
+            webbrowser.open(a["url"])
+        elif a.get("tool"):
+            await self.tui.core.tool_call(a["tool"], a.get("args") or {})
+            self.tui.ui.notify("Done")
+        elif a.get("text") or a.get("kind") == "agent":
+            r = await self.tui.backend.call("send", {"key": self.key, "text": a.get("text") or a.get("title")})
+            if not r.get("sent"):
+                await self.tui.agent.send(f"{self.key}: {a.get('text') or a.get('title')}")
+            self.tui.ui.notify("Sent to the agent")
+        elif a.get("command"):
+            try:
+                await self.tui.commands.run(a["command"], **(a.get("args") or {}))
+            except Exception as e:  # noqa: BLE001
+                self.tui.ui.notify(f"{a['command']}: {e}", severity="warning")
+        elif a.get("id"):
+            await self._result(await self.tui.backend.call("run_action", {"key": self.key, "id": a["id"]}), a)
+        await self._changed()
 
-    async def action_substatus(self):
-        subs = self.t.get("substatuses") or []
-        rows = [{"id": None, "title": "— none —"}] + subs
-
-        async def src(q):
-            return [s for s in rows if not q or q.lower() in (s.get("title") or s["id"] or "").lower()]
-
-        async def take(s):
-            note = await self.tui.ui.prompt(f"{self.key}: {s.get('title')} — a note (optional)", "")
-            await self.tui.backend.call("set_state", {"key": self.key, "substatus": s["id"], "note": note or ""})
-            self.changed = True
-            await self.load()
-        self.tui.ui.pick(f"Sub-status of {self.key}", src,
-                         lambda s, q: Text("● " + (s.get("title") or s["id"] or ""), style=_style(s.get("color"))), take)
+    async def _result(self, r: dict, a: dict):
+        if r.get("kind") == "url" and r.get("url"):
+            webbrowser.open(r["url"])
+        elif r.get("kind") == "command" and r.get("command"):
+            try:
+                await self.tui.commands.run(r["command"], **(r.get("args") or {}))
+            except Exception as e:  # noqa: BLE001
+                self.tui.ui.notify(f"{r['command']}: {e}", severity="warning")
+        else:
+            self.tui.ui.notify(f"{a.get('title') or 'done'}: done")
 
     def action_close(self):
         self.dismiss(self.changed)
+
+
+def dt_str(t) -> str:
+    import datetime as _dt
+    try:
+        return f"{_dt.datetime.fromtimestamp(float(t)):%Y-%m-%d %H:%M}"
+    except (TypeError, ValueError, OSError):
+        return ""
 
 
 def activate(tui):

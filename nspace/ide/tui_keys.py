@@ -78,6 +78,7 @@ LEADER = [
     ("t", "Terminal", "plugin('command:terminal.show')"),
     ("v", "Visualizer", "plugin('command:viz')"),
     ("c", "Branches and worktrees", "branches"),
+    ("l", "Git blame of the file: on / off", "blame_toggle"),
     ("q", "Quick documentation", "quick_doc"),
     ("a", "Find action", "find_action"),
     ("m", "The menu (File, Edit, View, …)", "menu_open(0)"),
@@ -201,6 +202,8 @@ class KeyWindow(ModalScreen):
                            border: round $accent; background: $panel; padding: 0 1; }
     KeyWindow VerticalScroll { height: auto; max-height: 40; }
     """
+
+    OWN_CLICK = True
 
     def __init__(self, title: str, rows: Text, foot: str = "Esc: nothing"):
         super().__init__()

@@ -786,16 +786,117 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.4)
             w = app.screen
             self.assertEqual(type(w).__name__, "TicketWindow")
-            md = w.query_one("#desc").content.markup
-            self.assertIn("**AUTO-FIX**", md)
-            self.assertIn("the latest linked session (fix it)", md)
-            self.assertIn("CI failed on o/r#5", md)
-            self.assertEqual(str(w.query_one("#b-autofix").label), "Auto-fix: on")
-            await pilot.click("#b-autofix")
-            await pilot.pause(0.4)
+            from textual.widgets import Select, Switch
+            self.assertTrue(w.query_one("#af", Switch).value)
+            text = " ".join(str(x.render()) for x in w.query("#ov-body Static"))
+            self.assertIn("CI failed on o/r#5", text)
+            self.assertIn("the latest linked session (fix it)", str(w.query_one("#afsess", Select).prompt))
+            await pilot.click("#af")
+            await pilot.pause(0.5)
             self.assertIn(("set_state", {"key": "A-1", "autofix": False}), calls)
-            self.assertEqual(str(w.query_one("#b-autofix").label), "Auto-fix: off")
-            self.assertNotIn("AUTO-FIX", w.query_one("#desc").content.markup)
+            self.assertFalse(w.query_one("#af", Switch).value)
+            self.assertFalse(w.query("#afsess"))
+
+    async def test_every_window_has_a_way_out(self):
+        """"окно ... не имеет кнопки закрытия и не закрывается по esc ... что если юзер передумал?": a prompt awaited
+        by a window's own handler closed on nothing (its answer went through that very window); now Esc, Cancel or a
+        click on the background close it and the caller gets None. Doc, the secret prompt, the task manager: a button."""
+        from nspace.ide.tui_extra import Doc, SecretPrompt
+        from nspace.ide.tui_tasks import TasksScreen
+        from nspace.ide.tui import Prompt
+        import asyncio
+        app = await self.app()
+        async with app.run_test(size=(120, 36)) as pilot:
+            await self.open(app, pilot)
+            # the answer reaches the one who awaits it, whatever the window below does (here: never passes it on)
+            for how in ("escape", "cancel", "outside", "enter"):
+                fut = asyncio.get_running_loop().create_future()
+                app.push_screen(Prompt("Message", "", fut), lambda v: None)
+                await pilot.pause(0.2)
+                await pilot.press(*"typed")
+                if how == "escape":
+                    await pilot.press("escape")
+                elif how == "cancel":
+                    await pilot.click("#pr-cancel")
+                elif how == "outside":
+                    await pilot.click(app.screen, offset=(1, 30))
+                else:
+                    await pilot.press("enter")
+                await pilot.pause(0.3)
+                self.assertNotIsInstance(app.screen, Prompt, how)
+                self.assertTrue(fut.done(), how)
+                self.assertEqual(fut.result(), "typed" if how == "enter" else None, how)
+            for scr, close in ((Doc("Doc", "text"), "#doc-close"), (SecretPrompt("Token"), "#sp-cancel"),
+                               (TasksScreen(app.core), "#tk-close")):
+                app.push_screen(scr)
+                await pilot.pause(0.3)
+                await pilot.click(close)
+                await pilot.pause(0.3)
+                self.assertNotIsInstance(app.screen, type(scr))
+                app.push_screen(type(scr)(*(("Doc", "t") if isinstance(scr, Doc) else ("T",) if isinstance(scr, SecretPrompt) else (app.core,))))
+                await pilot.pause(0.3)
+                await pilot.press("escape")
+                await pilot.pause(0.3)
+                self.assertNotIsInstance(app.screen, type(scr))
+
+    async def test_the_ticket_window_is_the_windows(self):
+        """"модалка тикета не соответствует": the window's layout - key, title and ✕; tabs Overview, Description,
+        History; the message to the agent inside Overview (no window of its own); M on the board puts the cursor
+        there; Esc closes from anywhere, whatever the user typed."""
+        from textual.widgets import TabbedContent, TextArea
+        sent = []
+        board = {"columns": [{"id": "todo", "title": "To do"}],
+                 "lanes": [{"id": "me", "name": "Me", "me": True, "tickets": [{"key": "A-1", "title": "first", "column": "todo"}]}],
+                 "people": [], "filters": [], "substatuses": [], "view": "board", "configured": True, "queue": [], "candidates": []}
+
+        async def rpc(plugin, method, args=None):
+            if method == "board":
+                return board
+            if method == "send":
+                sent.append(args)
+                return {"sent": True}
+            if method == "ticket":
+                return {"key": "A-1", "title": "first", "prs": [], "queue": [{"id": 4, "reason": "CI failed", "actions": []}],
+                        "actions": [], "substatuses": [{"id": "wait", "title": "Waiting"}], "substatus": "wait",
+                        "history": [{"at": 1.7e9, "event": "set", "from_sub": None, "to_sub": "wait", "note": "blocked"}],
+                        "fields": [], "sessions": [{"id": "s1", "name": "fix it"}], "autofix": False, "reasons": [],
+                        "description": "# Steps\n\nrun it", "state": {}}
+            return {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("ctrl+e", "5")
+            await pilot.pause(0.5)
+            scr = app.screen
+            await pilot.press("m")                                  # M: the ticket, the cursor in its message box
+            await pilot.pause(0.5)
+            w = app.screen
+            self.assertEqual(type(w).__name__, "TicketWindow")
+            self.assertIs(app.focused, w.query_one("#msg", TextArea))
+            tabs = w.query_one("#tw-tabs", TabbedContent)
+            self.assertEqual([str(t.label) for t in tabs.query("Tab")], ["Overview", "Description", "History 1"])
+            self.assertIn("Waiting", str(w.query_one("#hist").render()))
+            self.assertIn("Needs attention", " ".join(str(x.render()) for x in w.query("#ov-body Static")))
+            await pilot.press(*"look at it")
+            await pilot.press("ctrl+s")
+            await pilot.pause(0.3)
+            self.assertEqual(sent, [{"key": "A-1", "text": "look at it"}])
+            self.assertEqual(w.query_one("#msg", TextArea).text, "")
+            await pilot.press(*"changed my mind")                   # typed, then not sent: Esc closes all the same
+            await pilot.press("escape")
+            await pilot.pause(0.3)
+            self.assertIs(app.screen, scr)
+            self.assertEqual(len(sent), 1)
+            # the description tab, and ✕ closes
+            await pilot.press("enter")
+            await pilot.pause(0.5)
+            w = app.screen
+            w.query_one("#tw-tabs", TabbedContent).active = "tab-description"
+            await pilot.pause(0.2)
+            self.assertEqual(w.query_one("#desc").content.markup, "# Steps\n\nrun it")
+            await pilot.click("#b-close")
+            await pilot.pause(0.3)
+            self.assertIs(app.screen, scr)
 
     async def test_the_tickets_columns_have_one_fixed_width(self):
         """"столбцы ... слишком узкие ... не ресайзятся": a column per status, each of one width at any terminal's width
@@ -872,9 +973,9 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await pilot.pause(0.3)
             self.assertEqual(type(app.screen).__name__, "TicketWindow")
-            self.assertIn("the ticket", str(app.screen.query_one("#head").render()))
+            self.assertIn("the ticket", str(app.screen.query_one("#tw-title").render()))
             # its agent's session: in nspace, and in Claude Code (the desktop app)
-            self.assertEqual(str(app.screen.query_one("#b-chat-0").label), "fix it: nspace")
+            self.assertEqual(str(app.screen.query_one("#b-chat-0").label), "nspace")
             await pilot.click("#b-ext-0")
             await pilot.pause(0.2)
             self.assertIn(("tickets", "open_session", {"id": "s1"}), calls)

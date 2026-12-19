@@ -456,15 +456,31 @@ def _run_webview(webview, paths, port, timing, service) -> int:
     threading.Thread(target=watchdog, daemon=True, name="ide-watchdog").start()
     log.info("opening the webview window")
 
+    # minimized or not, as the window last said: restore() of a maximized window makes it a small one ("опять
+    # сворачивается в маленькое окошко" on opening a file with nspace) - only a minimized one is restored
+    shown = {"minimized": False}
+    try:
+        win.events.minimized += lambda *a: shown.update(minimized=True)
+        win.events.restored += lambda *a: shown.update(minimized=False)
+        win.events.maximized += lambda *a: shown.update(minimized=False)
+    except Exception:  # noqa: BLE001 - an older pywebview: no events
+        pass
+
     def on_core_event(ev, data):
         if ev == "focus":
+            if os.name == "nt":
+                try:
+                    win.show()                              # Show + Activate: its size and state stay
+                except Exception:  # noqa: BLE001
+                    pass
+                bring_to_front()                            # SW_RESTORE only when iconic: a maximized one stays so
+                return
             try:
-                win.restore()
+                if shown["minimized"]:
+                    win.restore()
                 win.show()
             except Exception:  # noqa: BLE001
                 pass
-            if os.name == "nt":
-                bring_to_front()
     box["core"].listen(on_core_event)
     if timing:
         print(f"core ready, opening the window at {(time.perf_counter() - T0) * 1000:.0f} ms", flush=True)

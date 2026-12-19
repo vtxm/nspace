@@ -282,21 +282,38 @@ class Switcher(Picker):
         self.reload()
 
 
-class Prompt(ModalScreen):
+class Answer:
+    """A dialog's answer straight to whoever awaits it (ui.prompt / ui.confirm): dismiss() hands the result to the
+    screen below, and when that screen's own handler is the one awaiting, it never comes - the dialog stayed, Esc
+    did nothing. Here the future gets it first."""
+
+    def dismiss(self, result=None):
+        fut = getattr(self, "fut", None)
+        if fut is not None and not fut.done():
+            fut.set_result(result)
+        return super().dismiss(result)
+
+
+class Prompt(Answer, ModalScreen):
+    """A line to type: Enter or OK - the answer; Esc, Cancel or ✕ - none (the user changed their mind)."""
     BINDINGS = [Binding("escape", "dismiss(None)", show=False)]
     DEFAULT_CSS = """
     Prompt { align: center top; background: $background 30%; }
     Prompt > Vertical { width: 70; height: auto; margin-top: 3; border: round $accent; background: $panel; padding: 0 1; }
+    Prompt .pr-btns { height: auto; align-horizontal: right; } Prompt Button { margin-left: 1; }
     """
 
-    def __init__(self, title, value=""):
+    def __init__(self, title, value="", fut=None):
         super().__init__()
-        self.title_, self.value = title, value
+        self.title_, self.value, self.fut = title, value, fut
 
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Static(self.title_)
             yield Input(value=self.value)
+            with Horizontal(classes="pr-btns"):
+                yield Button("OK", id="pr-ok", variant="primary", compact=True)
+                yield Button("Cancel", id="pr-cancel", compact=True)
 
     def on_mount(self):
         self.query_one(Input).focus()
@@ -305,8 +322,12 @@ class Prompt(ModalScreen):
     def done(self, ev):
         self.dismiss(ev.value)
 
+    @on(Button.Pressed)
+    def pressed(self, ev):
+        self.dismiss(self.query_one(Input).value if ev.button.id == "pr-ok" else None)
 
-class Confirm(ModalScreen):
+
+class Confirm(Answer, ModalScreen):
     """A question with two answers (the window's confirmDialog): Enter or the first button - yes; Esc, N, the other - no.
     The focus starts on "no": a stray Enter does not remove anything."""
     BINDINGS = [Binding("escape", "dismiss(False)", show=False), Binding("n", "dismiss(False)", show=False),
@@ -319,9 +340,9 @@ class Confirm(ModalScreen):
     Confirm Button { margin-left: 1; }
     """
 
-    def __init__(self, text: str, yes: str = "OK", no: str = "Cancel"):
+    def __init__(self, text: str, yes: str = "OK", no: str = "Cancel", fut=None):
         super().__init__()
-        self.text, self.yes, self.no = text, yes, no
+        self.text, self.yes, self.no, self.fut = text, yes, no, fut
 
     def compose(self) -> ComposeResult:
         with Vertical():
@@ -754,6 +775,19 @@ class IdeTui(CommitMixin, TasksMixin, Extra, App):
             out.append(" ")
         out.append(" ＋ ", style=Style.parse("bold") + click("open_path"))
         self.query_one("#top", Static).update(out)
+
+    def on_click(self, ev):
+        """A click on the dimmed background around a window closes it, as the window's overlay does: every window
+        has a way out without its keys (Esc) - nobody restarts the IDE because they changed their mind."""
+        scr = self.screen
+        if isinstance(scr, ModalScreen) and ev.widget is scr and not getattr(scr, "OWN_CLICK", False):
+            close = getattr(scr, "action_close", None)
+            if close:
+                r = close()
+                if asyncio.iscoroutine(r):
+                    self.call_later(lambda: r)
+            else:
+                scr.dismiss(False if isinstance(scr, Confirm) else None)
 
     def action_menu_open(self, index: int | str):
         from nspace.ide.tui_menu import MenuPopup, menus_of
@@ -1484,6 +1518,9 @@ class IdeTui(CommitMixin, TasksMixin, Extra, App):
 
     # ------------------------------------------------------------------ editing
     async def action_save(self):
+        own = getattr(self.screen, "on_ctrl_s", None)     # a window over the IDE with Ctrl+S of its own (send a message)
+        if own is not None:
+            return await own()
         t = self.tabs.get(self.active or "")
         if not t or not isinstance(t.widget, TextArea) or not t.dirty:
             return

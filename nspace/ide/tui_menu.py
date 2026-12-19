@@ -35,7 +35,7 @@ MENUS: list[tuple[str, list]] = [
                   ("Next Project", "cycle_project(1)"), ("Previous Project", "cycle_project(-1)")]),
     ("Git", [("Commit…", "toggle_tree('commit')"), ("Branches and Worktrees…", "branches"),
              ("Git History", "git_history"), ("Git History of the Current File", "file_history"),
-             ("Compare with HEAD", "compare_head"), ("Annotate with Git Blame", "blame"), "-",
+             ("Compare with HEAD", "compare_head"), ("Annotate with Git Blame (on / off)", "blame_toggle"), "-",
              ("Next Change", "next_change"), ("Previous Change", "prev_change"), ("Jump to Source", "diff_source")]),
     ("Tools", [("Talk to the Agent", "voice"), ("Cancel the Recording", "voice_cancel"),
                ("Choose the Voice Session…", "voice_session"), ("Stop the Agent Speaking", "speech_stop"), "-",
@@ -70,6 +70,7 @@ def key_of(app, action: str) -> str:
 
 class MenuPopup(ModalScreen):
     """One menu, under its title on the top line."""
+    OWN_CLICK = True
     BINDINGS = [Binding("escape", "dismiss(None)", show=False), Binding("left", "other(-1)", show=False),
                 Binding("right", "other(1)", show=False)]
     DEFAULT_CSS = """
