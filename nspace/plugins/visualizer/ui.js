@@ -11,7 +11,9 @@ export function activate(ide) {
   const send = (m) => { pending = m.type === 'execviz.load' ? [m] : [...pending, m]; if (ready && frame?.contentWindow) frame.contentWindow.postMessage(m, '*'); };
 
   ide.views.register('visualizer.player', {
-    title: 'Visualization', area: 'editor', description: 'exec-visualizer scenario player',
+    // not restored at the start (transient): it opens when a scenario is shown (the last one gave "Scenario is not
+    // valid" on every restart)
+    title: 'Visualization', area: 'editor', transient: true, description: 'exec-visualizer scenario player',
     create(el, view) {
       el.innerHTML = '<iframe title="Visualization"></iframe>';
       frame = el.querySelector('iframe');
@@ -32,8 +34,7 @@ export function activate(ide) {
       // the player's files from /viz/, the scenarios and their voice-over from the user's data (/viz/data/: base)
       frame.src = '/viz/index.html?messages=1&keyboard=focus&hash=0&code-panel=external&base=/viz/data/';
       handle = view;
-      const last = ide.storage.get('last', null);     // after a restart: the visualization that was open
-      if (!pending.length && last) pending = [{ type: 'execviz.load', url: `scenarios/${encodeURIComponent(last)}.json` }];
+      const last = ide.storage.get('last', null);
       if (pending.length && last) view.setTitle(`Visualization: ${last}`);
       return { dispose() { frame = null; ready = false; handle = null; }, focus() { frame?.focus(); },
         hidden() { ready = false; } };
