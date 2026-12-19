@@ -117,7 +117,8 @@ class Card(Static):
 class Board(Screen):
     BINDINGS = [Binding("escape", "back", "Back", show=False), Binding("f5,ctrl+r", "reload", "Reload", show=False),
                 Binding("p", "person", "Person", show=False), Binding("ctrl+u", "queue", "Queue", show=False),
-                Binding("m", "message", "Message", show=False), Binding("tab", "side", show=False, priority=True),
+                Binding("m", "message", "Message", show=False), Binding("g", "group_by", "Group by", show=False),
+                Binding("tab", "side", show=False, priority=True),
                 Binding("left", "move(0,-1)", show=False), Binding("right", "move(0,1)", show=False),
                 Binding("up", "move(-1,0)", show=False), Binding("down", "move(1,0)", show=False)]
     # Ctrl+Q, then: keys of this screen (they win over the IDE's own while it is shown)
@@ -150,6 +151,7 @@ class Board(Screen):
     Board .lane { height: auto; border-top: heavy $primary-darken-1; border-title-align: left; border-title-style: bold;
                   border-title-color: $text; padding: 0 0 1 0; }
     Board .lane.me { border-top: heavy $accent; }
+    Board .lane.group { margin-top: 1; border-top: heavy $secondary; }
     Board .row { height: auto; }
     Board .col { width: 30; height: auto; margin: 0 1 0 0; }
     Board .listed .col { width: 1fr; }
@@ -189,7 +191,8 @@ class Board(Screen):
                     with Vertical(id="board-in"):
                         yield Horizontal(id="cols")
                         yield VerticalScroll(id="lanes")
-        yield Static("↑↓←→ cards · Enter/click open · W menu · Q queue · P person · M message · Ctrl+U queue a ticket · F5 · Esc back",
+        yield Static("↑↓←→ cards · Enter/click open · W menu · Q queue · P person · M message · G group by (a filter) · "
+                     "Ctrl+U queue a ticket · F5 · Esc back",
                          id="keys")
 
     def _side_size(self, n: int):
@@ -295,7 +298,10 @@ class Board(Screen):
             if first and not isinstance(self.focused, Item):
                 first.first().focus()
             return
-        if listed:
+        if listed and b.get("groups"):               # the filter's groups: each under its name, a gap between
+            lanes_data = [{"name": g["title"], "group": True, "tickets": g["tickets"]} for g in b["groups"]]
+            cols = [{"id": None}]
+        elif listed:
             lanes_data = [{"name": next((f.get("title") for f in b.get("filters") or [] if f["id"] == self.filter), "List"),
                            "me": True, "tickets": b.get("list") or []}]
             cols = [{"id": None}]
@@ -306,7 +312,7 @@ class Board(Screen):
                                      "may hide them.", id="empty"))
             return
         for li, ln in enumerate(lanes_data):
-            lane = Vertical(classes="lane me" if ln.get("me") else "lane")
+            lane = Vertical(classes="lane group" if ln.get("group") else "lane me" if ln.get("me") else "lane")
             lane.border_title = f" {ln['name']} · {len(ln['tickets'])} "
             row = Horizontal(classes="row")
             g = []
@@ -470,6 +476,34 @@ class Board(Screen):
         if key:
             await self.tui.backend.call("queue_add", {"key": key.strip(), "reason": "queued by you"})
             await self.action_reload()
+
+    GROUPS = [("", "nothing (the board: by person)"), ("assignee", "Assignee"), ("status", "Status"), ("column", "Column"),
+              ("substatus", "Sub-status"), ("priority", "Priority"), ("type", "Type"), ("component", "Component"),
+              ("epic", "Epic"), ("tracker", "Tracker"), ("?", "data.… (a field of the tracker)")]
+
+    def action_group_by(self):
+        """G: how the quick filter shown groups its tickets (the board's lanes, the list's sections), as the window's
+        Group by."""
+        f = next((x for x in (self.b or {}).get("filters") or [] if x["id"] == self.filter), None) if self.filter else None
+        if not f:
+            self.tui.ui.notify("Group by belongs to a quick filter: choose one first", severity="warning")
+            return
+        rows = [{"id": k, "title": t} for k, t in self.GROUPS]
+
+        async def src(q):
+            return [r for r in rows if not q or q.lower() in r["title"].lower()]
+
+        async def take(r):
+            v = r["id"]
+            if v == "?":
+                v = await self.tui.ui.prompt("Group by a field of the tracker: data.<name>", "data.")
+                if not v:
+                    return
+            await self.tui.backend.call("filter_group", {"id": f["id"], "group_by": v or None})
+            await self.action_reload()
+        cur = f.get("group_by") or ""
+        self.tui.ui.pick(f"Group “{f.get('title')}” by", src,
+                         lambda r, q: Text(("● " if r["id"] == cur else "  ") + r["title"]), take)
 
     def action_message(self):
         """M: the ticket's window with the cursor in its message box (as in the window: no window of its own)."""

@@ -839,6 +839,40 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause(0.3)
                 self.assertNotIsInstance(app.screen, type(scr))
 
+    async def test_a_filters_groups_in_the_terminal(self):
+        """A grouped list filter: a lane per group, its name on top, a gap between; G changes the grouping."""
+        calls = []
+        f = {"id": "lst", "title": "Everything", "view": "list", "group_by": "status"}
+        t1, t2 = {"key": "A-1", "title": "one", "status": "Open"}, {"key": "A-2", "title": "two", "status": "Done"}
+        board = {"columns": [], "lanes": [], "list": [t1, t2], "view": "list", "group_by": "status",
+                 "groups": [{"id": "Open", "title": "Open", "tickets": [t1]}, {"id": "Done", "title": "Done", "tickets": [t2]}],
+                 "people": [], "filters": [f], "substatuses": [], "configured": True, "queue": [], "candidates": []}
+
+        async def rpc(plugin, method, args=None):
+            calls.append((method, args))
+            return board if method == "board" else {}
+        self.core.plugin_rpc = rpc
+        self.core.state.setdefault("settings", {})
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("ctrl+e", "5")
+            await pilot.pause(0.5)
+            scr = app.screen
+            scr.filter = "lst"
+            await scr.action_reload()
+            await pilot.pause(0.4)
+            lanes = list(scr.query(".lane"))
+            self.assertEqual([str(ln.border_title).split(" · ")[0].strip() for ln in lanes], ["Open", "Done"])
+            self.assertTrue(all(ln.has_class("group") for ln in lanes))
+            self.assertGreater(lanes[1].region.y, lanes[0].region.bottom)              # a gap between the groups
+            self.assertGreater(lanes[0].query_one(".card").region.width, 100)          # a list: the width there is
+            await pilot.press("g")
+            await pilot.pause(0.3)
+            self.assertEqual(type(app.screen).__name__, "Picker")
+            await pilot.press(*"Priority", "enter")
+            await pilot.pause(0.4)
+            self.assertIn(("filter_group", {"id": "lst", "group_by": "priority"}), calls)
+
     async def test_the_ticket_window_is_the_windows(self):
         """"модалка тикета не соответствует": the window's layout - key, title and ✕; tabs Overview, Description,
         History; the message to the agent inside Overview (no window of its own); M on the board puts the cursor

@@ -92,6 +92,32 @@ class TicketsBoardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t["substatus"], "re_review")
         self.assertEqual(t["queue"][0]["reason"], "the author fixed the comments")
 
+    async def test_a_filter_groups_its_tickets(self):
+        """"давай сделаем группировку ... над группой писала название группы": group_by - the list's sections in the
+        configuration's order (columns), the ones without a value last; on the board its groups are the lanes."""
+        await self.call("config_set", table="columns", rows=[
+            {"id": "doing", "title": "Doing", "statuses": ["In Progress"]},
+            {"id": "review", "title": "Review", "statuses": ["In Review"]}])
+        await self.call("track", key="A-2", source="review", reason="you review it")
+        await self.call("filter_save", id="lst", title="Everything", view="list", group_by="status",
+                        rules=[{"field": "key", "op": "set"}])
+        b = await self.call("board", filter="lst")
+        self.assertEqual(b["group_by"], "status")
+        self.assertEqual([g["title"] for g in b["groups"]], ["In Progress", "In Review", "Closed"])
+        self.assertEqual([[t["key"] for t in g["tickets"]] for g in b["groups"]], [["A-1"], ["A-2"], ["A-3"]])
+        self.assertEqual([t["key"] for t in b["list"]], ["A-1", "A-2", "A-3"])          # the list in the groups' order
+        await self.call("filter_group", id="lst", group_by="priority")
+        b = await self.call("board", filter="lst")
+        self.assertEqual([g["title"] for g in b["groups"]], ["High", "No priority"])
+        # on the board: the lanes are the groups (not the people)
+        await self.call("filter_save", id="brd", title="Board", rules=[{"field": "key", "op": "set"}], group_by="priority")
+        b = await self.call("board", filter="brd")
+        self.assertEqual([(ln["name"], ln.get("group")) for ln in b["lanes"]], [("High", True), ("No priority", True)])
+        await self.call("filter_group", id="brd", group_by=None)
+        b = await self.call("board", filter="brd")
+        self.assertIsNone(b["groups"])
+        self.assertEqual([ln["id"] for ln in b["lanes"]], ["me", "ann"])
+
     async def test_list_filter_and_candidates(self):
         await self.call("config_set", table="columns", rows=[{"id": "doing", "title": "Doing", "statuses": ["In Progress"]}])
         # a list filter: its tickets in one list, a status no column takes included (A-3 is Closed)

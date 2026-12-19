@@ -10,6 +10,13 @@
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const AGENT = '#8b5cf6';
 const FIELDS = ['status', 'substatus', 'sources', 'assignee', 'type', 'priority', 'component', 'epic', 'tracker', 'autofix', 'mine'];
+// what a quick filter may group by (or any data.<name>): the board's lanes, the list's sections
+const GROUPS = [['', 'nothing (the board: by person)'], ['assignee', 'Assignee'], ['status', 'Status'], ['column', 'Column'],
+  ['substatus', 'Sub-status'], ['priority', 'Priority'], ['type', 'Type'], ['component', 'Component'], ['epic', 'Epic'], ['tracker', 'Tracker']];
+const groupOptions = (cur) => {
+  const list = GROUPS.some(([k]) => k === (cur || '')) ? GROUPS : [...GROUPS, [cur, cur]];
+  return list.map(([k, t]) => `<option value="${esc(k)}" ${k === (cur || '') ? 'selected' : ''}>${esc(t)}</option>`).join('') + '<option value="?">data.… (a field of the tracker)</option>';
+};
 const EVENTS = { set: 'sub-status', renew: 'renewed', queued: 'into Needs attention', seen: 'seen', left: 'left Needs attention' };
 const subTitle = (t, id) => (id ? t.substatuses.find((x) => x.id === id)?.title || id : '—');
 const OPS = { eq: '=', ne: '≠', in: 'in', contains: 'contains', empty: 'is empty', set: 'is set' };
@@ -108,7 +115,15 @@ const CSS = `
 .tk-card { background: var(--bg2); border: 1px solid var(--line); border-left: 3px solid var(--sub, var(--line)); border-radius: 6px;
   padding: 7px 9px; cursor: pointer; line-height: 1.35; overflow-wrap: anywhere; min-width: 0; }
 .tk-card:hover { border-color: var(--acc); border-left-color: var(--sub, var(--acc)); }
-.tk-list { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 16px; max-width: 80em; }
+/* a list (a list filter, the candidates): as wide as the space it has, whatever the board's column width */
+.tk-list { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 16px; width: 100%; box-sizing: border-box; }
+.tk-group { display: flex; flex-direction: column; gap: 6px; }
+.tk-group + .tk-group { margin-top: 18px; }
+.tk-gh { display: flex; align-items: baseline; gap: 8px; color: var(--fg2); font-weight: 600; font-size: 1.05em;
+  padding: 0 2px 4px; border-bottom: 1px solid var(--line); }
+.tk-gh .c { color: var(--mut); font-weight: 400; font-size: .9em; }
+.tk-lanebox.group + .tk-lanebox.group { margin-top: 18px; }
+.tk-top select.tk-gb { font: inherit; color: var(--fg2); background: var(--bg2); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; }
 .tk-li { display: grid; grid-template-columns: 7em minmax(0, 1fr) auto; gap: 4px 14px; align-items: center; background: var(--bg2);
   border: 1px solid var(--line); border-left: 3px solid var(--sub, var(--line)); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
 .tk-li:hover { border-color: var(--acc); border-left-color: var(--sub, var(--acc)); }
@@ -401,8 +416,11 @@ export function activate(ide) {
         </div>`).join('')}</div>`
         : '<div class="tk-hint">No ticket candidates. Plugins put here what may deserve a ticket: an alert, a red nightly build, a message in a chat (<code>tickets_candidate_add</code>).</div>';
     } else if (bd.view === 'list') {
-      body = bd.list?.length ? `<div class="tk-list">${bd.list.map(listHtml).join('')}</div>`
-        : '<div class="tk-hint">No tickets for this filter.</div>';
+      // grouped: each group under its name, a gap between them
+      body = !bd.list?.length ? '<div class="tk-hint">No tickets for this filter.</div>'
+        : bd.groups ? `<div class="tk-list">${bd.groups.map((g) => `<div class="tk-group"><div class="tk-gh">${esc(g.title)}<span class="c">${g.tickets.length}</span></div>
+            ${g.tickets.map(listHtml).join('')}</div>`).join('')}</div>`
+        : `<div class="tk-list">${bd.list.map(listHtml).join('')}</div>`;
     } else if (!cols.length || !total) {
       body = `<div class="tk-hint">${st.filter || st.person ? 'No tickets for this filter.' : `
         <b>No tickets on the board yet.</b><br>
@@ -419,8 +437,8 @@ export function activate(ide) {
         <div class="tk-cols" style="${grid}">${cols.map((c) => `<div class="tk-colh" style="${c.color ? `--c:${esc(c.color)}` : ''}">${esc(c.title)}<span class="n">${count(c.id)}</span></div>`).join('')}</div>
         ${bd.lanes.map((l) => {
           const folded = st.folded.has(l.id);
-          return `<div class="tk-lanebox ${l.me ? 'me' : ''} ${folded ? 'folded' : ''}">
-            <div class="tk-lane" data-lane="${esc(l.id)}"><span class="tw">${folded ? '›' : '⌄'}</span>${avatar(l)}${esc(l.me ? `${l.name} (you)` : l.name)}<span class="c">${l.tickets.length}</span></div>
+          return `<div class="tk-lanebox ${l.me ? 'me' : ''} ${l.group ? 'group' : ''} ${folded ? 'folded' : ''}">
+            <div class="tk-lane" data-lane="${esc(l.id)}"><span class="tw">${folded ? '›' : '⌄'}</span>${l.group ? '' : avatar(l)}${esc(l.me ? `${l.name} (you)` : l.name)}<span class="c">${l.tickets.length}</span></div>
             ${folded ? '' : `<div class="tk-lanegrid" style="${grid}">${cols.map((c) => `<div class="tk-cell">${l.tickets.filter((t) => t.column === c.id).map(cardHtml).join('')}</div>`).join('')}</div>`}
           </div>`;
         }).join('')}
@@ -432,10 +450,20 @@ export function activate(ide) {
         <div class="tk-people">${st.section !== 'cands' && (bd.people.length > 1 || st.person) ? bd.people.map((p) => `
           <span class="tk-person ${st.person === p.id ? 'on' : ''}" data-person="${esc(p.id)}" title="Only ${esc(p.name)}'s tickets">${avatar(p)}${esc(p.me ? 'Me' : p.name)}<span class="c">${p.count}</span></span>`).join('') : ''}</div>
         <span class="grow"></span>
+        ${f && st.section !== 'cands' ? `<label class="mut">Group by <select class="tk-gb" title="The filter's groups: the board's lanes, the list's sections">${groupOptions(f.group_by)}</select></label>` : ''}
         <button class="btn" data-nav="refresh" title="Read the board again">⟳</button>
         <button class="btn" data-nav="back" title="Back to the code (Ctrl+Alt+T)">Back to code</button>
       </div>
       <div class="tk-board">${body}</div>`;
+    const gbSel = main.querySelector('.tk-gb');
+    if (gbSel) gbSel.onchange = async () => {
+      let v = gbSel.value;
+      if (v === '?') {
+        v = await ide.ui.input('Group by a field of the tracker: data.<name>', 'data.', 'e.g. data.sprint');
+        if (!v) { drawMain(); return; }
+      }
+      try { await call('filter_group', { id: f.id, group_by: v || null }); load(); } catch (e) { fail(e); }
+    };
   }
 
   // ------------------------------------------------------------------ the flyout of quick filters
@@ -528,6 +556,9 @@ export function activate(ide) {
         <label>Show as</label>
         <div class="tk-row"><label class="tk-toggle"><input type="radio" name="view" value="board" checked> The board, narrowed</label>
           <label class="tk-toggle"><input type="radio" name="view" value="list"> A list of the tickets it selects</label></div>
+        <label>Group by (the board's lanes, the list's sections)</label>
+        <input type="text" name="group_by" list="tk-groups" placeholder="nothing; or status, substatus, assignee, priority, data.sprint…">
+        <datalist id="tk-groups">${GROUPS.filter(([k]) => k).map(([k]) => `<option value="${k}">`).join('')}</datalist>
         <div data-local class="tk-form"></div>
         <div data-tracker class="tk-form" hidden>
           <label>Tracker</label><input type="text" name="tracker" placeholder="jira">
@@ -571,7 +602,8 @@ export function activate(ide) {
       const args = kind === 'tracker'
         ? { title, kind, tracker: m.querySelector('[name=tracker]').value.trim(), query: m.querySelector('[name=query]').value.trim() }
         : { title, kind, rules: rules.filter((r) => r.field).map((r) => ({ ...r, value: r.op === 'in' ? String(r.value).split(',').map((x) => x.trim()) : r.value })) };
-      try { const f = await call('filter_save', { ...args, view }); closeModal(); setFilter(f.id); } catch (e) { fail(e); }
+      const group_by = m.querySelector('[name=group_by]').value.trim() || null;
+      try { const f = await call('filter_save', { ...args, view, group_by }); closeModal(); setFilter(f.id); } catch (e) { fail(e); }
     };
     m.querySelector('[name=title]').focus();
   }

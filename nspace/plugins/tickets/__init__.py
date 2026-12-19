@@ -41,6 +41,7 @@ The attention queue is a state machine over the sub-status (see needs_reaction):
 is not quiet (ticket_substatuses.quiet is the white list) and the user has not marked it seen since the sub-status was
 set or renewed; manual items (queue_add) stay until seen. Every step is in ticket_substatus_log.
   config  config_set {table, rows, replace?}  config_delete {table, id}  filter_save {...}  filter_run {id}
+          filter_group {id, group_by}
 """
 from __future__ import annotations
 
@@ -70,7 +71,7 @@ CONFIG = {  # table -> (columns other than id/updated_at, JSON columns)
     "columns": ("ticket_columns", ("title", "statuses", "color", "sort"), ("statuses",)),
     "substatuses": ("ticket_substatuses", ("title", "color", "quiet", "description", "sort"), ()),
     "fields": ("ticket_fields", ("title", "path", "on_card", "colors", "sort"), ("colors",)),
-    "filters": ("ticket_filters", ("title", "kind", "rules", "tracker", "query", "view", "sort"), ("rules",)),
+    "filters": ("ticket_filters", ("title", "kind", "rules", "tracker", "query", "view", "group_by", "sort"), ("rules",)),
     "actions": ("ticket_actions", ("title", "kind", "target", "args", "color", "place", "rules", "sort"), ("args", "rules")),
 }
 TICKET_COLS = ("key", "tracker", "title", "status", "type", "priority", "assignee", "reporter", "component", "epic", "url",
@@ -145,6 +146,44 @@ def passes(card: dict, rules: list | None) -> bool:
         if not ok:
             return False
     return True
+
+
+GROUP_NONE = "—"
+
+
+def group_cards(cards: list[dict], by: str, columns: list[dict], substatuses: list[dict]) -> list[dict]:
+    """Cards in groups by a field, each {id, title, tickets}: in the order the configuration gives (columns, sub-statuses),
+    else by name; the cards without a value last ("No <field>")."""
+    subs = {s["id"]: s for s in substatuses}
+    colt = {c["id"]: c.get("title") or c["id"] for c in columns}
+
+    def key(c):
+        if by == "substatus":
+            v = c.get("substatus")
+            return v, (subs.get(v) or {}).get("title") or v
+        if by == "column":
+            v = c.get("column")
+            return v, colt.get(v, v)
+        v = get_path(c, by)
+        if isinstance(v, (list, tuple)):
+            v = ", ".join(str(x) for x in v)
+        return v, v
+    rank = ({s["id"]: i for i, s in enumerate(substatuses)} if by == "substatus" else
+            {c["id"]: i for i, c in enumerate(columns)} if by == "column" else
+            {st.lower(): i for i, c in enumerate(columns) for st in (c.get("statuses") or [])} if by == "status" else
+            {p: i for i, p in enumerate(("blocker", "critical", "highest", "high", "major", "medium", "normal", "minor",
+                                         "low", "lowest", "trivial"))} if by == "priority" else {})
+    out: dict = {}
+    for c in cards:
+        v, title = key(c)
+        empty = v is None or v == ""
+        gid = "" if empty else str(v)
+        g = out.setdefault(gid, {"id": gid or GROUP_NONE,
+                                 "title": f"No {by.split('.')[-1]}" if empty else str(title),
+                                 "tickets": [], "_r": (1 if empty else 0, rank.get(str(v).lower() if by in ("status", "priority") else v, 10**6),
+                                                       str(title).lower())})
+        g["tickets"].append(c)
+    return [{k: v for k, v in g.items() if k != "_r"} for g in sorted(out.values(), key=lambda g: g["_r"])]
 
 
 def fill(template: str, card: dict) -> str:
@@ -236,12 +275,21 @@ def setup(ctx):
             await reconcile_all()
         return {"deleted": args["id"]}
 
+    @ctx.rpc("filter_group")
+    async def filter_group(args, call):
+        """{id, group_by}: how a quick filter groups (the board's lanes, the list's sections); nothing else changes."""
+        await db.aexecute("UPDATE ticket_filters SET group_by = ?, updated_at = ? WHERE id = ?",
+                          (args.get("group_by") or None, time.time(), args["id"]))
+        await changed("config", {"table": "filters"})
+        return {"ok": True}
+
     @ctx.rpc("filter_save")
     async def filter_save(args, call):
         """A quick filter: {id?, title, kind: local, rules} or {title, kind: tracker, tracker, query}; view: board (the
-        board narrowed by it) | list (a list of the tickets it selects). A tracker filter is run at once: the event
+        board narrowed by it) | list (a list of the tickets it selects); group_by: a field (status, substatus, assignee,
+        priority, type, component, epic, tracker, column, data.<x>) - the board's lanes, the list's sections. A tracker filter is run at once: the event
         tickets.filter.run asks the collector of that tracker."""
-        row = {k: args[k] for k in ("id", "title", "kind", "rules", "tracker", "query", "view", "sort") if k in args}
+        row = {k: args[k] for k in ("id", "title", "kind", "rules", "tracker", "query", "view", "group_by", "sort") if k in args}
         row.setdefault("kind", "tracker" if args.get("query") else "local")
         r = await config_set({"table": "filters", "rows": [row]}, call)
         fid = r["ids"][0]
@@ -404,11 +452,26 @@ def setup(ctx):
         order = lambda x: (x["rank"], x["name"].lower())     # noqa: E731
         lanes_sorted = sorted(lanes.values(), key=order)
         listed = None
+        gb = (f or {}).get("group_by") or ""
         if as_list:           # one list: queued first, then the user's, then by person; the lane's name on each
             listed = [{**t, "assignee_name": ln["name"], "lane_me": ln["me"]} for ln in lanes_sorted for t in ln["tickets"]]
             listed.sort(key=lambda t: (not t["queued"], not t["lane_me"]))
+        groups = None
+        if gb and gb not in ("person", "assignee"):          # the filter's own groups: lanes of the board, list sections
+            src = listed if as_list else [{**t, "assignee_name": ln["name"]} for ln in lanes_sorted for t in ln["tickets"]]
+            groups = group_cards(src, gb, columns, cfg["substatuses"])
+            if not as_list:
+                lanes_sorted = [{"id": f"group:{g['id']}", "name": g["title"], "me": False, "rank": 0, "group": True,
+                                 "tickets": g["tickets"]} for g in groups]
+            else:
+                listed = [t for g in groups for t in g["tickets"]]
+        elif gb and as_list:                                  # by person: the lanes' order, a section each
+            groups = [{"id": ln["id"], "title": f"{ln['name']} (you)" if ln["me"] else ln["name"],
+                       "tickets": [t for t in listed if t.get("assignee_name") == ln["name"]]} for ln in lanes_sorted]
+            groups = [g for g in groups if g["tickets"]]
         return {"columns": [{k: c.get(k) for k in ("id", "title", "color")} for c in columns],
-                "lanes": [] if as_list else lanes_sorted, "list": listed, "view": "list" if as_list else "board",
+                "lanes": [] if as_list else lanes_sorted, "list": listed, "groups": groups, "group_by": gb or None,
+                "view": "list" if as_list else "board",
                 "people": sorted(everyone.values(), key=order),
                 "filters": cfg["filters"], "substatuses": cfg["substatuses"],
                 "queue": await queue_list(), "candidates": await candidate_list(),
