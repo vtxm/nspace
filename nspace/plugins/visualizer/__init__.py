@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import sys
+import time
 from pathlib import Path
 
 from aiohttp import web
@@ -38,15 +39,58 @@ def scenarios(viewer: Path) -> list[dict]:
     return out
 
 
+MADE = "made.json"          # the scenarios made in nspace (viz_add): {id: {ts, session}}
+
+
+def made(data: Path) -> dict | None:
+    try:
+        return json.loads((data / MADE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {}
+
+
+def remember(data: Path, sid: str, session: str | None, ts: float) -> None:
+    m = made(data) or {}
+    m[sid] = {"ts": ts, "session": session}
+    data.mkdir(parents=True, exist_ok=True)
+    tmp = data / (MADE + ".tmp")
+    tmp.write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(data / MADE)
+
+
 def setup(ctx):
     from nspace.visualizer import VIEWER, data_dir
     viewer = ctx.path(ctx.config["viewer"]) if ctx.config.get("viewer") else VIEWER
     data = data_dir(ctx.service.config)
     ok = (viewer / "index.html").exists()
 
+    async def mine() -> list[dict]:
+        """The scenarios made in nspace (viz_add), the newest first - not every file of the folder: it also holds
+        scenarios copied from elsewhere (an older exec-visualizer's). The first time: those of the viz.add jobs."""
+        m = made(data)
+        if m is None:
+            m = {}
+            for j in reversed(await ctx.service.jobs.list(limit=1000)):
+                if j.get("kind") != "viz.add" or j.get("status") != "done":
+                    continue
+                try:
+                    r = json.loads(j["result"]) if isinstance(j.get("result"), str) else (j.get("result") or {})
+                    prm = json.loads(j["params"]) if isinstance(j.get("params"), str) else (j.get("params") or {})
+                except ValueError:
+                    continue
+                if r.get("ok") and r.get("id"):
+                    m[r["id"]] = {"ts": j.get("finished_at") or j.get("created_at"), "session": prm.get("session")}
+            data.mkdir(parents=True, exist_ok=True)
+            (data / MADE).write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+        have = {s["id"]: s for s in scenarios(data)}
+        return [{**have[k], "made": v.get("ts"), "session": v.get("session")}
+                for k, v in sorted(m.items(), key=lambda kv: -(kv[1].get("ts") or 0)) if k in have]
+
     @ctx.rpc("scenarios")            # the IDE window part (ui.js) lists them for its picker
     async def rpc_scenarios(args, call):
-        return {"configured": ok, "viewer": str(viewer), "data": str(data), "scenarios": scenarios(data) if ok else []}
+        return {"configured": ok, "viewer": str(viewer), "data": str(data), "scenarios": await mine() if ok else []}
 
     if not (viewer / "tools" / "add.py").exists():
         ctx.log.info("exec-visualizer not found at %s; visualizer tools are off", viewer)
@@ -109,6 +153,9 @@ def setup(ctx):
             env["speaker"] = p["speaker"]
         await job.stage("tools/add.py started", {"voice": env["voice"]})
         res = await run([python(), "tools/add.py", "-"], env, ctx.config["add_timeout"])
+        if res.get("ok") and res.get("id"):
+            await mine()                                        # the list exists before this one joins it
+            remember(data, res["id"], p.get("session"), time.time())
         if res.get("ok") and p.get("open", True):          # the schema's default: shown as soon as it is made
             await ctx.emit("viz.open", {"id": res.get("id"), "viewer": str(viewer), "host": ctx.service.instance_id},
                            session_id=p.get("session"))
@@ -134,9 +181,9 @@ def setup(ctx):
             return {"job": job["id"], "status": done["status"], "result": done.get("result"), "error": done.get("error")}
         return {"job": job["id"], "status": "running", "hint": "the voice-over takes a while; check job_status"}
 
-    @ctx.tool("viz_list", "The user's visualizations (scenarios saved with viz_add)", {}, local=True)
+    @ctx.tool("viz_list", "The user's visualizations (scenarios saved with viz_add), the newest first", {}, local=True)
     async def viz_list(args, call):
-        return scenarios(data)
+        return await mine()
 
     @ctx.tool("viz_open", "Show a saved scenario to the user: the IDE plays it in its Visualization window; the code of a diff "
                           "scenario's steps opens in the editor's diff tabs. step: start at this step; play=false: opened, paused. After it is shown, do not explain the scenario in the chat (its steps, what it shows): the player tells it with its voice-over. Answer in one short line that it is playing.",

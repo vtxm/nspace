@@ -66,6 +66,11 @@ class VisualizerTest(unittest.IsolatedAsyncioTestCase):
         data = self.s.config.data_dir / "visualizer" / "scenarios"
         data.mkdir(parents=True)
         (data / "X-1.json").write_text(json.dumps({"id": "X-1", "title": "t", "kind": "bug", "steps": [{}]}), encoding="utf-8")
+        (data / "OLD.json").write_text(json.dumps({"id": "OLD", "title": "o", "steps": [{}]}), encoding="utf-8")
+        # "там какие-то ранее существовавшие": only those made in nspace (viz_add) are listed, the newest first
+        self.assertEqual(await self.s.tools.call("viz_list", {}, None), [])
+        from nspace.plugins.visualizer import remember
+        remember(data.parent, "X-1", "s1", 100.0)
         self.assertEqual([x["id"] for x in await self.s.tools.call("viz_list", {}, None)], ["X-1"])
         r = await self.client.get("/api/p/visualizer/data/scenarios/X-1.json")
         self.assertEqual((r.status, (await r.json())["id"]), (200, "X-1"))
