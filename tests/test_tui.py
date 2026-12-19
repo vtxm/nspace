@@ -263,6 +263,68 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.1)
             self.assertTrue(app.query_one("#bottom").has_class("hidden"))
 
+    async def test_ctrl_q_keys_any_layout_autosave_and_the_tree(self):
+        from nspace.ide.tui_keys import KeyWindow
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            ta = await self.open(app, pilot)
+            # Ctrl+Q: a window of keys; the next key in the Russian layout (т is N) runs Go to File and closes it
+            await pilot.press("ctrl+q")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, KeyWindow)
+            await pilot.press("т")
+            await pilot.pause(0.2)
+            self.assertEqual(type(app.screen).__name__, "Picker")
+            await pilot.press("escape")
+            # Esc closes it with nothing done
+            await pilot.press("ctrl+q", "escape")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, KeyWindow)
+            # Ctrl+Q, B, 3: a bookmark; Ctrl+Q, 3 goes there
+            ta.focus()
+            ta.move_cursor((2, 0))
+            await pilot.press("ctrl+q", "и", "3")          # и is B
+            await pilot.pause(0.1)
+            self.assertEqual(app._bm()["3"]["line"], 3)
+            ta.move_cursor((0, 0))
+            await pilot.press("ctrl+q", "3")
+            await pilot.pause(0.2)
+            self.assertEqual(app.active_editor().cursor_location[0], 2)
+            # Ctrl+A in the Russian layout (ф) selects all; Ctrl+Y redoes
+            ta = app.active_editor()
+            ta.focus()
+            await pilot.press("ctrl+ф")
+            self.assertEqual(ta.selected_text, ta.text)
+            ta.move_cursor((0, 0))
+            await pilot.press(*"ab")
+            await pilot.press("ctrl+z")
+            text = ta.text
+            await pilot.press("ctrl+y")
+            self.assertNotEqual(ta.text, text)
+            # autosave: a moment after the typing stops the file is on disk
+            await pilot.pause(1.6)
+            self.assertTrue((self.repo / "src/A.java").read_text().startswith("ab"))
+            self.assertFalse(app.tabs[app.active].dirty)
+            # F1: the keys; Esc closes
+            await pilot.press("f1")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, KeyWindow)
+            await pilot.press("escape")
+            # the project tree keeps its open folders and the selected row
+            app.action_toggle_tree("project")
+            await pilot.pause(0.3)
+            tree = app.query_one("#tree")
+            src = next(n for n in tree.root.children if n.data and n.data["rel"] == "src")
+            src.expand()
+            await pilot.pause(0.3)
+            tree.move_cursor(next(n for n in src.children if n.data and n.data["rel"] == "src/A.java"))
+            await pilot.pause(0.1)
+            await app.render_left()
+            await pilot.pause(0.2)
+            src = next(n for n in tree.root.children if n.data and n.data["rel"] == "src")
+            self.assertTrue(src.is_expanded)
+            self.assertEqual(tree.cursor_node.data["rel"], "src/A.java")
+
     async def test_a_plugins_tui_py(self):
         d = self.tmp / "plug"
         d.mkdir()

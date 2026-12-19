@@ -40,14 +40,14 @@ EXTRA_ACTIONS = [
     ("Find…", "Ctrl+F", "find_in_file"), ("Replace…", "Ctrl+R", "replace_in_file"),
     ("Comment with Line Comment", "Ctrl+/", "comment"), ("Basic Completion", "Ctrl+Space", "complete"),
     ("Quick Documentation", "", "quick_doc"), ("Next Highlighted Error", "", "next_error"),
-    ("Toggle Soft Wrap", "", "wrap"), ("Undo", "Ctrl+Z", "undo"), ("Redo", "", "redo"), ("Select All", "", "select_all"),
+    ("Toggle Soft Wrap", "", "wrap"), ("Undo", "Ctrl+Z", "undo"), ("Redo", "Ctrl+Y", "redo"), ("Select All", "Ctrl+A", "select_all"),
     ("Save All", "", "save_all"),
-    ("Toggle Bookmark", "", "bookmark"), ("Bookmarks…", "Ctrl+E, 8", "bookmarks"),
+    ("Toggle Bookmark", "", "bookmark"), ("Set Bookmark…", "Ctrl+Q, B", "bookmark_ask"), ("Bookmarks…", "Ctrl+E, 8", "bookmarks"),
     ("Compare with HEAD", "", "compare_head"), ("Git History of the Current File", "", "file_history"),
-    ("Annotate with Git Blame", "", "blame"), ("Branches and Worktrees…", "", "branches"),
+    ("Annotate with Git Blame", "", "blame"), ("Branches and Worktrees…", "Ctrl+Q, C", "branches"), ("Open the Current Folder as a Project", "Ctrl+\\", "open_cwd"),
     ("Open File or Folder…", "", "open_path"), ("Open Recent Project…", "", "recent_projects"),
     ("Close Project", "", "close_project"), ("Next Project", "", "cycle_project(1)"), ("Previous Project", "", "cycle_project(-1)"),
-    ("Exit and Stop Service", "", "exit_stop"),
+    ("Exit and Stop Service", "Ctrl+Q, \\", "exit_stop"), ("Keys", "F1", "keys_help"),
     ("Settings: Languages and Language Servers", "", "languages"), ("Settings: Secrets", "", "secrets"),
     ("Find Usages: Show", "Ctrl+E, 3", "show_bottom"),
 ]
@@ -274,11 +274,6 @@ class Extra:
         if ta:
             ta.redo()
 
-    def action_select_all(self):
-        ta = self.active_editor()
-        if ta:
-            ta.select_all()
-
     async def action_save_all(self):
         n = 0
         for t in list(self.tabs.values()):
@@ -287,10 +282,127 @@ class Extra:
                 if r.get("conflict"):
                     self.notify(f"{t.name}: changed on disk by another program", severity="warning")
                     continue
-                t.version, t.dirty = r["version"], False
+                t.version, t.dirty, t.conflict = r["version"], False, False
                 n += 1
         self.render_tabs()
         self.render_status(f"saved {n}")
+
+    # ---------------------------------------------------------------- autosave, as in IDEA and the window
+    # A file of an open project that exists on disk is saved a moment after the typing stops, when another tab is
+    # shown, before a tab closes, before a commit, when the terminal loses the focus and at the exit. A file changed
+    # on disk by another program is not overwritten: its autosave stops, Ctrl+S asks.
+    def autosaves(self, t) -> bool:
+        return (t is not None and t.kind == "file" and isinstance(t.widget, TextArea) and not t.widget.read_only
+                and t.version is not None and not t.conflict and self.core.project_for(t.path) is not None)
+
+    def autosave_soon(self, t):
+        old = getattr(t, "_as", None)
+        if old:
+            old.stop()
+        t._as = self.set_timer(1.0, lambda: self.call_later(self.autosave, t))
+
+    async def autosave(self, t):
+        if not t.dirty or not self.autosaves(t) or t.path not in self.tabs:
+            return
+        if t.saving:
+            return self.autosave_soon(t)
+        t.saving = True
+        try:
+            text = t.widget.text
+            r = await self.core.save_file(t.path, text, t.version, t.eol)
+            if r.get("conflict"):
+                t.conflict = True
+                self.notify(f"{t.name}: changed on disk by another program; autosave stopped (Ctrl+S overwrites)", severity="warning", timeout=10)
+                return
+            t.version = r["version"]
+            if t.widget.text == text:
+                t.dirty = False
+                self.render_tabs()
+        except Exception as e:  # noqa: BLE001
+            self.render_status(f"{t.name}: autosave failed: {e}")
+        finally:
+            t.saving = False
+
+    async def autosave_all(self):
+        for t in list(self.tabs.values()):
+            if t.dirty and self.autosaves(t):
+                await self.autosave(t)
+
+    def on_app_blur(self, _ev):
+        self.call_later(self.autosave_all)
+
+    # ---------------------------------------------------------------- Ctrl+Q, F1 and the keys of any layout
+    def action_leader(self):
+        from nspace.ide.tui_keys import LEADER, leader_window
+
+        def chosen(k):
+            if not k:
+                return
+            if k in "123456789":
+                return self.call_later(self.action_goto_bookmark, k)
+            act = next((a for key, _, a in LEADER if key == k), None)
+            if act:
+                self.call_later(self.run_action, act)
+        self.push_screen(leader_window(), chosen)
+
+    def action_keys_help(self):
+        from nspace.ide.tui_keys import help_window
+        self.push_screen(help_window(), lambda k: k == "a" and self.call_later(self.action_find_action))
+
+    def action_bookmark_ask(self):
+        from nspace.ide.tui_keys import bookmark_window
+        if not self.active_editor():
+            return self.notify("Bookmarks are set in an editor")
+        self.push_screen(bookmark_window(), lambda k: k and k in "123456789" and self.action_bookmark(k))
+
+    async def action_goto_bookmark(self, digit: str):
+        b = self._bm().get(digit)
+        if not b:
+            return self.notify(f"No bookmark {digit} (Ctrl+Q, B sets it)")
+        await self.core.open_tab(b["path"], b["line"], 1)
+
+    def action_history_here(self):
+        """Ctrl+Q, J: the history of the selected file or folder in the project tree, else of the file in the editor."""
+        tree = self.query_one("#tree", Tree)
+        if self.focused is tree and self.left_mode == "project" and tree.cursor_node is not None:
+            d = tree.cursor_node.data
+            p = self.core.projects.get(self.project or "")
+            if isinstance(d, dict) and p:
+                return self.action_file_history(p.abs(d["rel"]))
+        t = self.tabs.get(self.active or "")
+        if t and t.kind == "file":
+            return self.action_file_history(t.path)
+        return self.action_git_history()
+
+    async def action_open_cwd(self):
+        """Ctrl+\\: the folder the IDE was started in, as a project."""
+        await self._open_project(os.getcwd())
+
+    def action_select_all(self):
+        w = self.focused
+        if isinstance(w, TextArea):
+            return w.select_all()
+        if isinstance(w, Input):
+            return w.select_all() if hasattr(w, "select_all") else w.action_select_all()
+        ta = self.active_editor()
+        if ta:
+            ta.select_all()
+
+    def action_help_quit(self):
+        """Ctrl+C where nothing takes it (the tree, a list): copies what is selected there, never quits."""
+        w = self.focused
+        tree = w if isinstance(w, Tree) else None
+        if tree is not None and tree.cursor_node is not None:
+            d = tree.cursor_node.data
+            text = (d.get("path") or d.get("rel") or d.get("name")) if isinstance(d, dict) else str(tree.cursor_node.label)
+            if text:
+                self.copy_to_clipboard(str(text))
+                self.render_status(f"copied {text}")
+            return
+        try:
+            self.screen.action_copy_text()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------------------------------------------------------------- the language server
     async def action_quick_doc(self):

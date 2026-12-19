@@ -564,3 +564,13 @@ body.dragging iframe { pointer-events: none; }
 .sec-item { display: grid; grid-template-columns: minmax(120px, 220px) 1fr auto auto; gap: 8px; align-items: center; padding: 6px 0;
   border-bottom: 1px solid var(--border); }
 .sec-item .mut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Ctrl+Q and F1: a small window of keys */
+.popup.leader { width: min(560px, 92vw); }
+.popup.leader.help { width: min(980px, 96vw); max-height: 86vh; }
+.popup.leader .leader-rows { overflow: auto; padding: 6px 4px; display: grid; grid-template-columns: 1fr; }
+.popup.leader.help .leader-rows { grid-template-columns: 1fr 1fr; column-gap: 12px; }
+.popup.leader .leader-rows > div:not(.sec) { display: grid; grid-template-columns: 3.2em 1fr; gap: 10px; padding: 2px 8px; align-items: baseline; }
+.popup.leader.help .leader-rows > div:not(.sec) { grid-template-columns: 13em 1fr; }
+.popup.leader .leader-rows b { color: var(--fg2); font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+.popup.leader .leader-rows .sec { grid-column: 1 / -1; color: var(--mut); font-weight: 600; padding: 8px 8px 2px; }

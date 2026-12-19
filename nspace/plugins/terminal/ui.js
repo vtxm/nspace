@@ -2,7 +2,7 @@
 // carries over), the output streams in; Ctrl+C stops the running command, ↑/↓ walk the history, Ctrl+L clears.
 // Several lines (pasted, or Shift+Enter) run as one script; the field grows with them.
 // Every project has its own session (output, folder, running command); the panel shows the active project's.
-// In the switcher (Ctrl+Tab or Ctrl+E): Ctrl+T.
+// Ctrl+Q, T opens it (it is not in the switcher).
 export function activate(ide) {
   const st = { history: ide.storage.get('history', []), hi: -1, el: null, input: null, prompt: null,
                sessions: new Map() };       // project root -> {out: <pre>, cwd, running}
@@ -76,7 +76,6 @@ export function activate(ide) {
 
   ide.views.register('terminal', {
     title: 'Terminal', area: 'bottom', description: 'run commands in the project folder',
-    switcher: 'T',
     keys: {
       'Ctrl+C': () => {
         const sel = String(window.getSelection() || '');

@@ -30,6 +30,7 @@ from textual.widgets.text_area import Selection
 
 from nspace.ide.core import IdeCore
 from nspace.ide.tui_host import TuiPlugins
+from nspace.ide.tui_keys import remap
 from nspace.ide.tui_split import Splitter
 from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
 
@@ -92,6 +93,8 @@ class TabView:
     dirty: bool = False
     hunks: list[int] = field(default_factory=list)
     source: str | None = None
+    conflict: bool = False          # changed on disk by another program: no autosave until Ctrl+S
+    saving: bool = False
 
 
 # ------------------------------------------------------------------------------------------- screens
@@ -276,8 +279,11 @@ class IdeTui(Extra, App):
     #welcome { padding: 2 4; color: $text-muted; }
     """
     BINDINGS = [
-        Binding("ctrl+q", "quit", "Quit", priority=True),
-        Binding("f1,ctrl+shift+a", "find_action", "Actions", priority=True),
+        Binding("ctrl+q", "leader", "Ctrl+Q…", priority=True),
+        Binding("ctrl+backslash", "open_cwd", show=False, priority=True),
+        Binding("ctrl+a", "select_all", show=False, priority=True),
+        Binding("f1", "keys_help", "Keys", priority=True),
+        Binding("ctrl+shift+a", "find_action", "Actions", priority=True),
         Binding("ctrl+n", "classes", "Class", priority=True),
         Binding("ctrl+shift+n,alt+n", "files", "File", priority=True),
         Binding("ctrl+alt+shift+n,alt+s", "symbols", "Symbol", priority=True, show=False),
@@ -311,7 +317,7 @@ class IdeTui(Extra, App):
         Binding("alt+shift+a", "voice_session", show=False, priority=True),
         Binding("escape", "hide_bottom", show=False),
         Binding("ctrl+d", "duplicate_line", show=False, priority=True),
-        Binding("ctrl+y", "delete_line", show=False, priority=True),
+        Binding("ctrl+y", "redo", show=False, priority=True),
         *EXTRA_BINDINGS,
     ]
 
@@ -441,6 +447,9 @@ class IdeTui(Extra, App):
                 self.set_language(ta, f["language"])
                 t.widget = ta
             await sw.mount(t.widget)
+        prev = self.tabs.get(self.active or "")
+        if prev is not None and prev is not t and prev.dirty:
+            self.call_later(self.autosave, prev)
         sw.current = t.widget.id
         self.active = path
         p = self.core.project_for(path) if t.kind == "file" else None
@@ -515,6 +524,7 @@ class IdeTui(Extra, App):
                     t.dirty = True
                     self.render_tabs()
                 self._overlay(t)
+                self.autosave_soon(t)
 
     def _overlay(self, t):
         """The unsaved text goes to the service (its index and the language server see it), as the window does."""
@@ -601,10 +611,74 @@ class IdeTui(Extra, App):
             tree.cursor_line = 0
             return
         self.query_one("#left-title", Static).update(p.name)
-        await self._fill(tree.root, "")
-        tree.cursor_line = 0
+        self._restoring = True
+        try:
+            await self._fill(tree.root, "")
+            await self._restore_tree(tree)
+        finally:
+            self.call_after_refresh(setattr, self, "_restoring", False)
         st = await self.core.tree_status(self.project)
         self._paint(tree.root, st["status"])
+
+    # the project tree keeps its state (open folders, the selected row) per project, across hiding, switching and
+    # restarts, as the window's does
+    def _tree_state(self) -> dict:
+        p = self.core.projects.get(self.project or "")
+        all_ = self.core.state.setdefault("settings", {}).setdefault("tui_tree", {})
+        return all_.setdefault(p.root if p else "*", {"open": [], "sel": None})
+
+    async def _restore_tree(self, tree):
+        st = self._tree_state()
+        byrel = {}
+
+        def index(node):
+            for ch in node.children:
+                if isinstance(ch.data, dict):
+                    byrel[ch.data["rel"]] = ch
+        index(tree.root)
+        for rel in sorted(st.get("open") or [], key=lambda r: r.count("/")):
+            n = byrel.get(rel)
+            if n is None or not n.allow_expand:
+                continue
+            await self._fill(n, rel)
+            n.expand()
+            index(n)
+        sel = byrel.get(st.get("sel") or "")
+        tree.cursor_line = 0
+
+        def to_sel():                   # once the tree has laid out the opened folders' lines
+            if sel is not None and sel.tree is tree:
+                tree.move_cursor(sel)
+                tree.scroll_to_node(sel, animate=False)
+        self.call_after_refresh(to_sel)
+
+    def _keep_tree(self, rel: str | None = None, opened: bool | None = None, sel: str | None = None):
+        if getattr(self, "_restoring", False) or self.left_mode != "project":
+            return
+        st = self._tree_state()
+        if rel is not None and opened is not None:
+            s = set(st.get("open") or [])
+            if opened:
+                s.add(rel)
+            else:
+                s = {r for r in s if r != rel and not r.startswith(rel + "/")}
+            st["open"] = sorted(s)
+        if sel is not None:
+            st["sel"] = sel
+        self.core.save_soon()
+
+    @on(Tree.NodeCollapsed, "#tree")
+    def collapsed(self, ev):
+        d = ev.node.data
+        if isinstance(d, dict) and d.get("dir"):
+            self._keep_tree(d["rel"], False)
+
+    @on(Tree.NodeHighlighted, "#tree")
+    def highlighted_row(self, ev):
+        n = self.query_one("#tree", Tree).cursor_node          # the row now (the event may be an older one)
+        d = n.data if n is not None else None
+        if isinstance(d, dict):
+            self._keep_tree(sel=d["rel"])
 
     async def _fill(self, node, rel):
         node.remove_children()
@@ -631,6 +705,8 @@ class IdeTui(Extra, App):
     @on(Tree.NodeExpanded, "#tree")
     async def expanded(self, ev):
         d = ev.node.data
+        if self.left_mode == "project" and isinstance(d, dict) and d["dir"]:
+            self._keep_tree(d["rel"], True)
         if self.left_mode == "project" and isinstance(d, dict) and d["dir"] and ev.node.children and ev.node.children[0].data is None:
             await self._fill(ev.node, d["rel"])
             p = self.core.project(self.project)
@@ -647,6 +723,11 @@ class IdeTui(Extra, App):
             await self.open_diff(d["rel"])
         else:
             await self.core.open_tab(p.abs(d["rel"]))
+
+    async def on_event(self, event):
+        if isinstance(event, events.Key):
+            remap(event)                 # Ctrl+С in the Russian layout is Ctrl+C: the key's place, not its letter
+        await super().on_event(event)
 
     async def on_key(self, ev: events.Key):
         tree = self.query_one("#tree", Tree)
@@ -681,6 +762,7 @@ class IdeTui(Extra, App):
     async def _commit(self, msg):
         if not msg:
             return
+        await self.autosave_all()
         try:
             await self.core.git_commit(self.project, msg)
             self.notify("Committed")
@@ -804,7 +886,7 @@ class IdeTui(Extra, App):
         acts = [(names.get(b.action, b.description or b.action), b.key.replace(",", " · "), b.action)
                 for b in self.BINDINGS if b.action not in ("quit",) and b.action not in extra]
         acts += list(EXTRA_ACTIONS) + [(t, k, f"plugin('{w}')") for t, k, w in self.plugins.actions()]
-        acts += [("Exit", "Ctrl+Q", "quit")]
+        acts += [("Exit", "Ctrl+Q, X", "quit")]
         acts += [(f"Theme: {t}", "", f"theme('{t}')") for t in ("textual-dark", "nord", "gruvbox", "monokai", "dracula", "tokyo-night", "textual-light")]
 
         async def src(q):
@@ -1059,7 +1141,7 @@ class IdeTui(Extra, App):
             self.notify("Changed on disk by another program: Ctrl+S again to overwrite", severity="warning")
             t.version = r["version"]
             return
-        t.version, t.dirty = r["version"], False
+        t.version, t.dirty, t.conflict = r["version"], False, False
         self.render_tabs()
         self.render_status("saved")
 
@@ -1067,7 +1149,10 @@ class IdeTui(Extra, App):
         if not self.active:
             return
         path = self.active
-        if self.tabs[path].kind == "file":
+        t = self.tabs[path]
+        if t.dirty:
+            await self.autosave(t)
+        if t.kind == "file":
             self.core.close_tab(path)
         i = self.order.index(path)
         self.drop_tab(path)
@@ -1124,10 +1209,11 @@ class IdeTui(Extra, App):
         self.core.view_result(d["id"], result)
 
     async def action_quit(self):
+        await self.autosave_all()
         dirty = [t.name for t in self.tabs.values() if t.dirty]
         if dirty and not getattr(self, "_quit_confirmed", False):
             self._quit_confirmed = True
-            self.notify(f"Unsaved: {', '.join(dirty)}. Ctrl+Q again to quit without saving", severity="warning")
+            self.notify(f"Unsaved: {', '.join(dirty)}. Ctrl+Q, X again to quit without saving", severity="warning")
             return
         await self.core.close()
         self.exit()

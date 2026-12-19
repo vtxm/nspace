@@ -390,7 +390,7 @@ export class Editor {
       return { pos, above: true, create: () => { const d = document.createElement('div'); d.className = 'cm-doc'; d.innerHTML = renderDoc(md); return { dom: d }; } };
     }, { hoverTime: 500 }) : [];
     const ideKeys = [
-      { key: 'Mod-d', run: copyLineDown }, { key: 'Mod-y', run: deleteLine }, { key: 'Mod-/', run: toggleComment },
+      { key: 'Mod-d', run: copyLineDown }, { key: 'Mod-y', run: redo }, { key: 'Mod-/', run: toggleComment },
       { key: 'Alt-Shift-ArrowUp', run: moveLineUp }, { key: 'Alt-Shift-ArrowDown', run: moveLineDown },
       { key: 'Mod-w', run: selectParentSyntax }, { key: 'Mod-Shift-z', run: redo }, { key: 'Mod-z', run: undo },
     ];

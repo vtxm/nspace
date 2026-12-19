@@ -2585,7 +2585,7 @@ const ACTIONS = [
     const w = await call('window', { cmd: 'close' }); if (!w.native) window.close();
   } },
   { id: 'undo', title: 'Undo', keys: [], run: () => edCmd('undo') },
-  { id: 'redo', title: 'Redo', keys: [], run: () => edCmd('redo') },
+  { id: 'redo', title: 'Redo', keys: ['Ctrl+Y'], run: () => edCmd('redo') },
   { id: 'cut', title: 'Cut', keys: [], run: () => edCmd('cut') },
   { id: 'copy', title: 'Copy', keys: [], run: () => edCmd('copy') },
   { id: 'paste', title: 'Paste', keys: [], run: () => edCmd('paste') },
@@ -2606,7 +2606,10 @@ const ACTIONS = [
   { id: 'voice', title: 'Talk to the Agent (press again to send)', keys: ['Ctrl+R', 'Ctrl+Alt+Space', 'Ctrl+Shift+Space'], run: voiceToggle },
   { id: 'voice-cancel', title: 'Cancel the Recording (nothing is sent)', keys: ['Ctrl+Shift+R'], run: voiceCancel },
   { id: 'voice-session', title: 'Choose the Agent Session for Voice', keys: ['Alt+Shift+A'], run: chooseSession },
-  { id: 'hover', title: 'Quick Documentation', keys: ['Ctrl+Q'], run: () => S.tabs.get(S.active)?.editor?.showHover() },
+  { id: 'hover', title: 'Quick Documentation', keys: [], run: () => S.tabs.get(S.active)?.editor?.showHover() },
+  { id: 'leader', title: 'Ctrl+Q: one more key (a window lists them)', keys: ['Ctrl+Q'], run: () => leader() },
+  { id: 'help', title: 'Help: the Main Keys', keys: ['F1'], run: () => keysHelp() },
+  { id: 'open-cwd', title: 'Open the Current Folder as a Project', keys: ['Ctrl+\\', 'Ctrl+Shift+\\'], run: () => openPaths(['.']) },
   { id: 'complete', title: 'Basic Completion', keys: ['Ctrl+Space'], run: () => S.tabs.get(S.active)?.editor?.complete() },
   { id: 'hide-panels', title: 'Hide Active Panel', keys: ['Shift+Escape'], run: hideBottom },
   { id: 'views', title: 'Windows…', keys: ['Alt+Shift+W'], run: () => chooseView() },
@@ -2634,6 +2637,83 @@ const KEYMAP = new Map();
 for (const a of ACTIONS) for (const k of a.keys) KEYMAP.set(k, a);
 
 // keys by their physical position (e.code): the same shortcuts in any keyboard layout (Russian included)
+
+// Ctrl+Q, then one key: a window lists them; that key (or Esc) closes it and runs its action. The key is taken by its
+// place on the keyboard (e.code), so any layout (Russian, Greek...) and Caps Lock give the same.
+const LEADER = [
+  ['1…9', 'Go to bookmark', null],
+  ['B', 'Set a bookmark (then a digit)', () => bookmarkAsk()],
+  ['H', 'Git history of the project', () => gitHistory()],
+  ['J', 'Git history of the file (editor) or of the selected folder (project tree)', () => historyHereOrFile()],
+  ['F', 'Find in files', () => runAction('find')],
+  ['G', 'Find usages', () => runAction('usages')],
+  ['N', 'Go to file', () => runAction('file')],
+  ['S', 'File structure', () => runAction('structure')],
+  ['T', 'Terminal', () => runAction('terminal.show')],
+  ['V', 'Visualizer', () => runAction('viz')],
+  ['C', 'Branches and worktrees', () => runAction('git-branches')],
+  ['Q', 'Quick documentation', () => runAction('hover')],
+  ['A', 'Find action', () => runAction('find-action')],
+  [']', 'Next project', () => cycleProject(1)],
+  ['[', 'Previous project', () => cycleProject(-1)],
+  ['X', 'Exit', () => runAction('exit')],
+  ['\\', 'Exit and stop the service', () => runAction('exit-stop')],
+];
+function runAction(id, args) { return actionsApi.run(id, args); }
+function historyHereOrFile() {
+  const a = document.activeElement;
+  if ($('#left-body').contains(a) && S.leftMode === 'project') return historyHere();
+  const t = S.tabs.get(S.active);
+  return t?.kind === 'file' ? gitHistory(t.path) : gitHistory();
+}
+function leaderKey(e) {
+  const c = e.code || '';
+  if (/^(Digit|Numpad)[1-9]$/.test(c)) return c.slice(-1);
+  return c.startsWith('Key') ? c.slice(3) : ({ BracketLeft: '[', BracketRight: ']', Backslash: '\\', IntlBackslash: '\\' }[c] || null);
+}
+/** A small window that takes the next key (whatever the layout): run(key) gets 'A'..'Z', '1'..'9', '[' ']' '\\'. */
+function keyWindow(title, rows, run) {
+  const el = document.createElement('div');
+  el.className = 'popup leader';
+  el.innerHTML = `<div class="head"><span class="title">${esc(title)}</span><span class="mut">Esc: nothing</span></div>
+    <div class="leader-rows">${rows.map(([k, t]) => `<div><b>${esc(k)}</b><span>${esc(t)}</span></div>`).join('')}</div>`;
+  overlay(el, () => { S.leader = null; });
+  S.leader = (e) => {
+    if (/^(Control|Shift|Alt|Meta|CapsLock)/.test(e.key) || /^(Control|Shift|Alt|Meta|CapsLock)/.test(e.code)) return;
+    e.preventDefault(); e.stopPropagation();
+    S.leader = null;
+    closePopup();
+    if (e.key === 'Escape') return;
+    const k = leaderKey(e);
+    if (k) { try { const r = run(k); if (r?.catch) r.catch(fail); } catch (err) { fail(err); } }
+  };
+}
+function leader() {
+  keyWindow('Ctrl+Q', LEADER.map(([k, t]) => [k, t]), (k) => {
+    if (/^[1-9]$/.test(k)) return gotoBookmark(k);
+    const row = LEADER.find(([key]) => key === k);
+    return row?.[2]?.();
+  });
+}
+function bookmarkAsk() {
+  keyWindow('Set a bookmark: press its digit', [['1…9', 'the bookmark on the caret\'s line (the same digit again: removed)']],
+    (k) => (/^[1-9]$/.test(k) ? setBookmarkHere(k) : null));
+}
+function keysHelp() {
+  const pick = ['find-action', 'recent', 'class', 'file', 'find', 'usages', 'structure', 'definition', 'back', 'forward', 'line',
+    'project-view', 'commit', 'git-log', 'git-branches', 'save', 'close-tab', 'next-tab', 'projects', 'open-cwd', 'voice', 'redo', 'settings'];
+  const rows = pick.map((id) => ACTIONS.find((a) => a.id === id)).filter((a) => a && a.keys.length)
+    .map((a) => [a.keys.slice(0, 2).join(', '), a.title.split(' (')[0]]);
+  const el = document.createElement('div');
+  el.className = 'popup leader help';
+  el.innerHTML = `<div class="head"><span class="title">Keys</span><span class="mut">Esc close · Ctrl+Shift+A every action</span></div>
+    <div class="leader-rows">${rows.map(([k, t]) => `<div><b>${esc(k)}</b><span>${esc(t)}</span></div>`).join('')}
+    <div class="sec">Ctrl+Q, then:</div>${LEADER.map(([k, t]) => `<div><b>${esc(k)}</b><span>${esc(t)}</span></div>`).join('')}
+    <div class="sec">Editor</div>${[['Ctrl+Z / Ctrl+Y', 'Undo / Redo'], ['Ctrl+A', 'Select all'], ['Ctrl+F', 'Find and replace in the file'],
+      ['Ctrl+D', 'Duplicate line'], ['Ctrl+/', 'Comment'], ['Ctrl+Space', 'Completion'], ['Alt+Up / Alt+Down', 'Previous / next method'],
+      ['Ctrl+Shift+1…9, Ctrl+1…9', 'Set / go to a bookmark']].map(([k, t]) => `<div><b>${esc(k)}</b><span>${esc(t)}</span></div>`).join('')}</div>`;
+  overlay(el);
+}
 // Help -> Show Pressed Keys: every key the window gets, and the action it runs. A shortcut that does not show up here
 // is taken before the window (another program's global hotkey, a keyboard tool).
 function keyLog() {
@@ -2677,6 +2757,7 @@ function panelKeys(e, k) {
   return false;
 }
 window.addEventListener('keydown', (e) => {
+  if (S.leader) { S.leader(e); return; }
   const k = keyName(e);
   if (!k) return;
   // Ctrl+Tab: the switcher. Hold Ctrl, press Tab to move, release Ctrl to open.
