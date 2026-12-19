@@ -1,8 +1,8 @@
-"""Agents in the terminal IDE: the project's agent sessions and the chosen one's chat (Ctrl+E, 2; Ctrl+E, 4 puts the
-caret in the input). A box per part: the sessions on the left, the chat on the right, the agent's activity and the
-input under it. Enter sends (no session: starts one, nspace runs it); Ctrl+O the session's visualizations (they play
-in this terminal); Ctrl+N a new session; Ctrl+A the archived ones; Esc back. The mouse chooses a session, the wheel
-scrolls the chat. While the screen is shown the chat is read again every 1.5 s, as the window's chat does.
+"""Agents in the terminal IDE, as in the window: the Chat of the chosen session and its Files as tabs of the IDE's
+right area (Ctrl+E, 4), beside the editor; the project's sessions on a screen of their own (Ctrl+E, 2), each one's
+chat beside the list. Enter sends (no session: starts one, nspace runs it); Ctrl+O the session's visualizations
+(they play in this terminal); the chat's header (a click) chooses its session. The chat is read again every 1.5 s
+while it is on screen, as the window's chat does.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import datetime as dt
 import os
 import time
 
+from rich.style import Style
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
@@ -59,123 +60,108 @@ def render_chat(msgs: list[dict]) -> Text:
     return out
 
 
-class AgentsScreen(Screen):
-    BINDINGS = [Binding("escape", "back", show=False), Binding("tab", "focus_next", show=False),
-                Binding("shift+tab", "focus_previous", show=False),
-                Binding("ctrl+o", "files", "Visualizations", priority=True),
-                Binding("ctrl+n", "new", "New session", priority=True),
-                Binding("ctrl+a", "archived", "Archived", priority=True)]
+class ChatView(Vertical):
+    """The chat of one agent session: what was said, what the agent does now, the input. In the IDE's right area (a
+    tab, as the window's Chat) and in the Agents screen. It follows the session chosen in Agents; the header (a
+    click) chooses another. Read again every 1.5 s while it is on screen."""
     DEFAULT_CSS = """
-    AgentsScreen { background: $background; }
-    AgentsScreen #ag-main { height: 1fr; }
-    AgentsScreen #ag-list { width: 40; border: round $primary; border-title-style: bold; border-title-color: $text; }
-    AgentsScreen #ag-list:focus { border: heavy $accent; }
-    AgentsScreen #ag-right { width: 1fr; }
-    AgentsScreen #ag-chat { height: 1fr; border: round $primary; padding: 0 1; border-title-style: bold; border-title-color: $text; }
-    AgentsScreen #ag-chat:focus { border: heavy $accent; }
-    AgentsScreen #ag-act { height: auto; max-height: 6; border: round $panel-lighten-2; padding: 0 1; color: $text-muted; }
-    AgentsScreen #ag-input { height: 3; border: round $primary; }
-    AgentsScreen #ag-input:focus { border: heavy $accent; }
-    AgentsScreen #ag-keys { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
+    ChatView { height: 1fr; }
+    ChatView #cv-head { height: 1; background: $panel; padding: 0 1; link-style: none; link-color: $text;
+                        link-background: transparent; link-style-hover: bold; link-background-hover: $panel-lighten-2; }
+    ChatView #cv-chat { height: 1fr; padding: 0 1; }
+    ChatView #cv-act { height: auto; max-height: 6; padding: 0 1; color: $text-muted; border-top: solid $panel-lighten-2; }
+    ChatView #cv-input { height: 3; border: round $primary; }
+    ChatView #cv-input:focus { border: heavy $accent; }
     """
+    BINDINGS = [Binding("escape", "leave", show=False), Binding("ctrl+o", "files", show=False)]
 
-    def __init__(self, tui, chat: bool = False, session: str | None = None, title: str | None = None):
+    def __init__(self, tui, session: str | None = None, title: str | None = None, head: bool = True):
         super().__init__()
-        self.tui, self.focus_chat = tui, chat
-        self.rows: list[dict] = []
+        self.tui, self.head = tui, head
         self.sel: dict | None = {"id": session, "title": title or session} if session else None
-        self.archived = False
+        self.pinned = bool(session)            # chosen here (agents.open): it does not follow the Agents choice
+        self.new = False                       # a new session: the first message starts it
         self.count = -1
 
     def compose(self) -> ComposeResult:
-        with Horizontal(id="ag-main"):
-            yield OptionList(id="ag-list")
-            yield Splitter("#ag-list", dock=False, min_size=16, initial=self.tui.storage.get("list"), on_change=self._list_size)
-            with Vertical(id="ag-right"):
-                yield VerticalScroll(Static("", id="ag-log"), id="ag-chat")
-                yield Static("", id="ag-act")
-                yield Input(placeholder="message to the agent (Enter: send; /skill args)", id="ag-input")
-        yield Static("Enter/click choose · Tab list / chat / input · Ctrl+O visualizations · Ctrl+N new · Ctrl+A archived · Esc back",
-                     id="ag-keys")
+        yield Static("", id="cv-head")
+        yield VerticalScroll(Static("", id="cv-log"), id="cv-chat")
+        yield Static("", id="cv-act")
+        yield Input(placeholder="message to the agent (Enter: send; /skill args)", id="cv-input")
 
-    def _list_size(self, n: int):
-        self.tui.storage["list"] = n
-        self.tui.save()
+    def on_mount(self):
+        self.query_one("#cv-head").display = self.head
+        self.query_one("#cv-chat").can_focus = True
+        self.set_interval(1.5, self.tick)
+        self.app.call_later(self.pull)
 
-    async def on_mount(self):
-        self.query_one("#ag-list").border_title = "Agent sessions"
-        self.query_one("#ag-chat").can_focus = True
-        self.tui.backend.on("changed", self._changed)
-        await self.load()
-        if not self.sel:
-            sid = self.tui.storage.get("sel", {}).get(self.tui.project())
-            self.sel = next((r for r in self.rows if r["id"] == sid), self.rows[0] if self.rows else None)
-        await self.pull()
-        (self.query_one("#ag-input") if self.focus_chat else self.query_one("#ag-list")).focus()
-        self.set_interval(1.5, self.pull)      # the chat grows while the screen is shown (stops with it)
+    def focus_target(self):
+        return self.query_one("#cv-input")
+
+    def shown(self):
+        self.count = -1
+        self.app.call_later(self.pull)
 
     def update_args(self, session: str | None = None, title: str | None = None, **_):
         if session:
-            self.sel = {"id": session, "title": title or session}
-            self.count = -1
-            self.app.call_later(self.pull)
+            self.choose({"id": session, "title": title or session}, pin=True)
 
-    def _changed(self, d):
-        if self.is_attached and (d or {}).get("root") in (None, self.tui.project()):
-            self.app.call_later(self.load)
+    def choose(self, sel: dict | None, pin: bool = False):
+        self.sel, self.pinned, self.count, self.new = sel, pin, -1, sel is None and pin
+        self.app.call_later(self.pull)
 
-    async def load(self):
-        try:
-            r = await self.tui.backend.call("sessions", {"root": self.tui.project(), "archived": self.archived})
-        except Exception as e:  # noqa: BLE001
-            self.query_one("#ag-log", Static).update(f"Agents: {e}")
-            return
-        flat = []
+    def _chosen_in_agents(self) -> str | None:
+        return self.tui.storage.get("sel", {}).get(self.tui.project())
 
-        def add(xs, depth):
-            for x in xs:
-                flat.append({**x, "depth": depth})
-                add(x.get("sessions") or [], depth + 1)
-        add(r.get("sessions") or [], 0)
-        self.rows = flat
-        ol = self.query_one("#ag-list", OptionList)
-        ol.border_title = "Archived sessions" if self.archived else "Agent sessions"
-        ol.clear_options()
-        ol.add_options([Option(Text.assemble(("  " * x["depth"] + ("└ " if x["depth"] else ""), "dim"),
-                                             ("● " if x.get("active") else "○ ", "green" if x.get("active") else "dim"),
-                                             (x["title"], "bold"), (f"\n  {_when(x.get('last_seen'))}", "dim"))) for x in flat])
-        if self.sel:
-            i = next((k for k, x in enumerate(flat) if x["id"] == self.sel["id"]), None)
-            if i is not None:
-                ol.highlighted = i
+    def on_screen(self) -> bool:
+        return self.is_attached and self.screen is self.app.screen and self.region.area > 0
 
-    @on(OptionList.OptionSelected, "#ag-list")
-    async def chosen(self, ev):
-        self.sel = self.rows[ev.option_index]
-        self.tui.storage.setdefault("sel", {})[self.tui.project()] = self.sel["id"]
-        self.tui.save()
-        self.tui.core.set_agent_session(self.sel["id"])
-        self.count = -1
-        await self.pull()
-        self.query_one("#ag-input").focus()
+    async def tick(self):
+        if self.on_screen():
+            await self.pull()
+
+    def _head(self):
+        t = Text()
+        t.append("▾ ", style=Style(meta={"@click": "app.plugin('command:agents.choose')"}))
+        t.append(self.sel.get("title") or self.sel["id"][:8] if self.sel else "no session", style=Style(bold=True)
+                 + Style(meta={"@click": "app.plugin('command:agents.choose')"}))
+        self.query_one("#cv-head", Static).update(t)
 
     async def pull(self):
-        chat = self.query_one("#ag-chat")
-        if not self.sel:
-            chat.border_title = "Chat"
-            self.query_one("#ag-log", Static).update("No agent sessions in this project. Write a message: nspace starts one.")
+        if not self.is_attached:
             return
-        chat.border_title = self.sel.get("title") or self.sel["id"][:8]
+        if not self.pinned:                     # the session chosen in Agents (as the window's Chat follows it)
+            sid = self._chosen_in_agents()
+            if sid and (not self.sel or self.sel["id"] != sid):
+                self.sel, self.count = {"id": sid, "title": sid[:8]}, -1
+        if not self.sel and not self.new:
+            try:
+                r = await self.tui.backend.call("sessions", {"root": self.tui.project()})
+                xs = r.get("sessions") or []
+                if xs:
+                    self.sel = {"id": xs[0]["id"], "title": xs[0].get("title")}
+            except Exception:  # noqa: BLE001
+                pass
+        self._head()
+        log = self.query_one("#cv-log", Static)
+        if not self.sel:
+            log.update("A new session: write the first message (nspace runs it)." if self.new
+                       else "No agent sessions in this project. Write a message: nspace starts one.")
+            self.query_one("#cv-act", Static).update("")
+            return
         try:
             r = await self.tui.backend.call("chat", {"id": self.sel["id"]})
         except Exception as e:  # noqa: BLE001
-            self.query_one("#ag-log", Static).update(str(e))
+            log.update(str(e))
             return
+        if r.get("title") and self.sel.get("title") != r["title"]:
+            self.sel["title"] = r["title"]
+            self._head()
         msgs = (r.get("messages") or []) + [{"role": "queued", "text": q["text"], "ts": q.get("ts")} for q in r.get("queued") or []]
         if len(msgs) != self.count:
             self.count = len(msgs)
-            self.query_one("#ag-log", Static).update(render_chat(msgs))
-            chat.scroll_end(animate=False)
+            log.update(render_chat(msgs))
+            self.query_one("#cv-chat").scroll_end(animate=False)
         pr = r.get("progress") or {}
         act = Text()
         if pr.get("working"):
@@ -191,9 +177,9 @@ class AgentsScreen(Screen):
         if d in ("restart", "none"):
             act.append("\n  delivery: restart — the session gets messages after a restart" if d == "restart"
                        else "\n  nothing of nspace runs in this session: messages wait", style="yellow")
-        self.query_one("#ag-act", Static).update(act)
+        self.query_one("#cv-act", Static).update(act)
 
-    @on(Input.Submitted, "#ag-input")
+    @on(Input.Submitted, "#cv-input")
     async def send(self, ev):
         text = ev.value.strip()
         if not text:
@@ -203,8 +189,7 @@ class AgentsScreen(Screen):
                 await self.tui.backend.call("send", {"id": self.sel["id"], "text": text})
             else:
                 r = await self.tui.backend.call("start", {"root": self.tui.project(), "text": text})
-                self.sel = {"id": r["id"], "title": r.get("title") or r["id"][:8]}
-                await self.load()
+                self.sel, self.new = {"id": r["id"], "title": r.get("title") or r["id"][:8]}, False
         except Exception as e:  # noqa: BLE001
             self.tui.ui.notify(str(e), severity="error")
             return
@@ -212,45 +197,250 @@ class AgentsScreen(Screen):
         self.count = -1
         await self.pull()
 
+    def action_leave(self):
+        if isinstance(self.screen, AgentsScreen):
+            return self.screen.action_back()
+        ed = self.app.active_editor()
+        if ed:
+            ed.focus()
+
+    async def action_files(self):
+        await self.tui.commands.run("agents.files.pick", session=self.sel["id"] if self.sel else None)
+
+
+class FilesView(Vertical):
+    """Files: what the chosen session's agent sent (now its visualizations), a tab beside Chat as in the window.
+    Enter or a click plays one in this terminal."""
+    DEFAULT_CSS = """
+    FilesView { height: 1fr; }
+    FilesView #fv-head { height: 1; background: $panel; padding: 0 1; color: $text-muted; }
+    FilesView OptionList, FilesView OptionList:focus { height: 1fr; border: none; }
+    """
+    BINDINGS = [Binding("escape", "leave", show=False)]
+
+    def __init__(self, tui):
+        super().__init__()
+        self.tui, self.rows = tui, []
+
+    def compose(self) -> ComposeResult:
+        yield Static("Visualizations", id="fv-head")
+        yield OptionList(id="fv-list")
+
+    def focus_target(self):
+        return self.query_one("#fv-list")
+
+    def shown(self):
+        self.app.call_later(self.load)
+
+    def on_mount(self):
+        self.app.call_later(self.load)
+
+    def _session(self) -> str | None:
+        for cv in self.app.query(ChatView):            # the session the Chat shows, else the one chosen in Agents
+            if cv.sel:
+                return cv.sel["id"]
+        return self.tui.storage.get("sel", {}).get(self.tui.project())
+
+    async def load(self):
+        sid = self._session()
+        ol = self.query_one("#fv-list", OptionList)
+        ol.clear_options()
+        self.rows = []
+        if not sid:
+            self.query_one("#fv-head", Static).update("Visualizations: choose a session in Agents (Ctrl+E, 2)")
+            return
+        try:
+            r = await self.tui.backend.call("files", {"id": sid})
+        except Exception as e:  # noqa: BLE001
+            self.query_one("#fv-head", Static).update(str(e))
+            return
+        self.rows = r.get("visualizations") or []
+        self.query_one("#fv-head", Static).update(f"Visualizations of the session · {len(self.rows)}")
+        ol.add_options([Option(Text.assemble(("▶ " + (v.get("title") or v["id"]), "bold" if v.get("exists") else "dim"),
+                                             (f"\n  {v['id']}{'' if v.get('exists') else ' · not saved'}", "dim"))) for v in self.rows])
+
+    @on(OptionList.OptionSelected, "#fv-list")
+    async def play(self, ev):
+        v = self.rows[ev.option_index]
+        await self.tui.commands.run("visualizer.play", id=v["id"])
+
+    def action_leave(self):
+        ed = self.app.active_editor()
+        if ed:
+            ed.focus()
+
+
+class AgentsScreen(Screen):
+    """The project's agent sessions (Ctrl+E, 2) with the chosen one's chat beside them. Choosing a session here
+    sets it for the Chat tab of the IDE's right area too."""
+    BINDINGS = [Binding("escape", "back", show=False), Binding("tab", "focus_next", show=False),
+                Binding("shift+tab", "focus_previous", show=False),
+                Binding("ctrl+o", "files", "Visualizations", priority=True),
+                Binding("ctrl+n", "new", "New session", priority=True),
+                Binding("ctrl+a", "archived", "Archived", priority=True)]
+    DEFAULT_CSS = """
+    AgentsScreen { background: $background; }
+    AgentsScreen #ag-main { height: 1fr; }
+    AgentsScreen #ag-list { width: 40; border: round $primary; border-title-style: bold; border-title-color: $text; }
+    AgentsScreen #ag-list:focus { border: heavy $accent; }
+    AgentsScreen #ag-right { width: 1fr; border: round $primary; border-title-style: bold; border-title-color: $text; }
+    AgentsScreen #ag-keys { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
+    """
+
+    def __init__(self, tui, chat: bool = False, session: str | None = None, title: str | None = None):
+        super().__init__()
+        self.tui, self.focus_chat = tui, chat
+        self.rows: list[dict] = []
+        self.first = {"id": session, "title": title or session} if session else None
+        self.archived = False
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="ag-main"):
+            yield OptionList(id="ag-list")
+            yield Splitter("#ag-list", dock=False, min_size=16, initial=self.tui.storage.get("list"), on_change=self._list_size)
+            with Vertical(id="ag-right"):
+                yield ChatView(self.tui, head=False)
+        yield Static("Enter/click choose · Tab list / chat / input · Ctrl+O visualizations · Ctrl+N new · Ctrl+A archived · Esc back",
+                     id="ag-keys")
+
+    @property
+    def chat(self) -> ChatView:
+        return self.query_one(ChatView)
+
+    def _list_size(self, n: int):
+        self.tui.storage["list"] = n
+        self.tui.save()
+
+    async def on_mount(self):
+        self.query_one("#ag-list").border_title = "Agent sessions"
+        self.tui.backend.on("changed", self._changed)
+        await self.load()
+        sel = self.first
+        if not sel:
+            sid = self.tui.storage.get("sel", {}).get(self.tui.project())
+            sel = next((r for r in self.rows if r["id"] == sid), self.rows[0] if self.rows else None)
+        self._remember(sel)
+        self.chat.choose(sel, pin=bool(self.first))
+        self._title(sel)
+        (self.chat.focus_target() if self.focus_chat else self.query_one("#ag-list")).focus()
+
+    def update_args(self, session: str | None = None, title: str | None = None, **_):
+        if session:
+            sel = {"id": session, "title": title or session}
+            self.chat.choose(sel, pin=True)
+            self._title(sel)
+
+    def _title(self, sel):
+        self.query_one("#ag-right").border_title = (sel or {}).get("title") or "Chat"
+
+    def _remember(self, sel):
+        if sel:
+            self.tui.storage.setdefault("sel", {})[self.tui.project()] = sel["id"]
+            self.tui.save()
+
+    def _changed(self, d):
+        if self.is_attached and (d or {}).get("root") in (None, self.tui.project()):
+            self.app.call_later(self.load)
+
+    async def load(self):
+        try:
+            r = await self.tui.backend.call("sessions", {"root": self.tui.project(), "archived": self.archived})
+        except Exception as e:  # noqa: BLE001
+            self.tui.ui.notify(f"Agents: {e}", severity="error")
+            return
+        flat = []
+
+        def add(xs, depth):
+            for x in xs:
+                flat.append({**x, "depth": depth})
+                add(x.get("sessions") or [], depth + 1)
+        add(r.get("sessions") or [], 0)
+        self.rows = flat
+        ol = self.query_one("#ag-list", OptionList)
+        ol.border_title = "Archived sessions" if self.archived else "Agent sessions"
+        ol.clear_options()
+        ol.add_options([Option(Text.assemble(("  " * x["depth"] + ("└ " if x["depth"] else ""), "dim"),
+                                             ("● " if x.get("active") else "○ ", "green" if x.get("active") else "dim"),
+                                             (x["title"], "bold"), (f"\n  {_when(x.get('last_seen'))}", "dim"))) for x in flat])
+        cur = self.chat.sel if self.is_mounted else None
+        if cur:
+            i = next((k for k, x in enumerate(flat) if x["id"] == cur["id"]), None)
+            if i is not None:
+                ol.highlighted = i
+
+    @on(OptionList.OptionSelected, "#ag-list")
+    async def chosen(self, ev):
+        sel = self.rows[ev.option_index]
+        self._remember(sel)
+        self.tui.core.set_agent_session(sel["id"])
+        self.chat.choose(sel)
+        self._title(sel)
+        self.chat.focus_target().focus()
+
     def action_back(self):
         self.tui.screens.hide()
 
     async def action_new(self):
-        self.sel = None
-        await self.pull()
-        self.query_one("#ag-log", Static).update("A new session: write the first message (nspace runs it).")
-        self.query_one("#ag-input").focus()
+        self.chat.choose(None, pin=True)
+        self._title(None)
+        self.chat.focus_target().focus()
 
     async def action_archived(self):
         self.archived = not self.archived
         await self.load()
 
     async def action_files(self):
-        if not self.sel:
+        await self.chat.action_files()
+
+
+def activate(tui):
+    tui.screens.register("agents", title="Agents", key="2", create=lambda api, **a: AgentsScreen(api, **a))
+    tui.panels.register("agents.chat", title="Chat", key="4", create=lambda api, **a: ChatView(api, **a))
+    tui.panels.register("agents.files", title="Files", create=lambda api, **a: FilesView(api))
+    tui.commands.register("agents.show", title="Agents: Sessions", keys="Ctrl+E, 2", run=lambda **a: tui.screens.show("agents"))
+    tui.commands.register("agents.chat.show", title="Agents: Chat", keys="Ctrl+E, 4", run=lambda **a: tui.panels.show("agents.chat"))
+    tui.commands.register("agents.files.show", title="Agents: Files", run=lambda **a: tui.panels.show("agents.files"))
+    tui.commands.register("agents.open", title="Agents: Open a Session", description="args {session, title?}",
+                          run=lambda session=None, title=None, **a: tui.panels.show("agents.chat", session=session, title=title))
+
+    async def choose(**a):
+        r = await tui.backend.call("sessions", {"root": tui.project()})
+        flat = []
+
+        def add(xs, depth):
+            for x in xs:
+                flat.append({**x, "depth": depth})
+                add(x.get("sessions") or [], depth + 1)
+        add(r.get("sessions") or [], 0)
+
+        async def src(q):
+            return [x for x in flat if not q or q.lower() in (x.get("title") or "").lower()]
+
+        def take(x):
+            tui.storage.setdefault("sel", {})[tui.project()] = x["id"]
+            tui.save()
+            tui.core.set_agent_session(x["id"])
+            tui.panels.show("agents.chat", session=x["id"], title=x.get("title"))
+        tui.ui.pick("Agent session for the chat", src,
+                    lambda x, q: Text.assemble(("  " * x["depth"], ""), ("● " if x.get("active") else "○ ", "green" if x.get("active") else "dim"),
+                                               (x.get("title") or x["id"][:8], "bold"), (f"  {_when(x.get('last_seen'))}", "dim")), take)
+    tui.commands.register("agents.choose", title="Agents: Choose the Chat's Session", run=choose)
+
+    async def files_pick(session=None, **a):
+        if not session:
             return
-        try:
-            r = await self.tui.backend.call("files", {"id": self.sel["id"]})
-        except Exception as e:  # noqa: BLE001
-            return self.tui.ui.notify(str(e), severity="error")
+        r = await tui.backend.call("files", {"id": session})
         rows = r.get("visualizations") or []
 
         async def src(q):
             return [v for v in rows if not q or q.lower() in f"{v.get('title')} {v['id']}".lower()]
 
         async def take(v):
-            await self.tui.commands.run("visualizer.play", id=v["id"])
-        self.tui.ui.pick("Visualizations of the session (play in this terminal; Q returns)", src,
-                         lambda v, q: Text.assemble(("▶ " + (v.get("title") or v["id"]), "bold" if v.get("exists") else "dim"),
-                                                    (f"  {v['id']}{'' if v.get('exists') else ' · not saved'}", "dim")), take)
-
-
-def activate(tui):
-    tui.screens.register("agents", title="Agents", key="2", create=lambda api, **a: AgentsScreen(api, **a))
-    tui.screens.register("agents.chat", title="Chat", key="4", create=lambda api, **a: AgentsScreen(api, chat=True, **a))
-    tui.commands.register("agents.show", title="Agents: Sessions", keys="Ctrl+E, 2", run=lambda **a: tui.screens.show("agents"))
-    tui.commands.register("agents.chat.show", title="Agents: Chat", keys="Ctrl+E, 4", run=lambda **a: tui.screens.show("agents.chat"))
-    tui.commands.register("agents.open", title="Agents: Open a Session", description="args {session, title?}",
-                          run=lambda session=None, title=None, **a: tui.screens.show("agents.chat", session=session, title=title))
+            await tui.commands.run("visualizer.play", id=v["id"])
+        tui.ui.pick("Visualizations of the session (play in this terminal; Q returns)", src,
+                    lambda v, q: Text.assemble(("▶ " + (v.get("title") or v["id"]), "bold" if v.get("exists") else "dim"),
+                                               (f"  {v['id']}{'' if v.get('exists') else ' · not saved'}", "dim")), take)
+    tui.commands.register("agents.files.pick", title="Agents: Visualizations of the Session", description="args {session}", run=files_pick)
 
     async def send(text=None, session=None, **a):
         text = text or await tui.ui.prompt("Message to the session", "")

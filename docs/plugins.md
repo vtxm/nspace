@@ -92,6 +92,7 @@ Textual (рамки, мышь, клавиши); хост — `nspace/ide/tui_hos
 | `tui.screens` | `register(id, title=, create=, key=)` — свой экран вместо IDE (как `ide.screens` окна); `key` — цифра в Ctrl+E; `show(id, **args)`, `hide()` |
 | `tui.commands` | `register(id, title=, run=, panel=, keys=, description=)` — в F1, агенту (`ide_command`), с `panel` — цифра в Ctrl+E; `run(id, **args)` |
 | `tui.backend` | `call(method, args)` → `@ctx.rpc`; `on(topic, fn)` ← `ctx.ui.emit` |
+| `tui.panels` | `register(id, title=, create=, key=)` — панель правой области IDE, вкладкой рядом с другими (как area 'right' окна: Chat, Files); `show(id, **args)`, `hide()` |
 | `tui.ui` | `notify`, `pick` (быстрый picker), `prompt`, `doc` (markdown), `tree` (дерево в нижней панели, Enter/клик открывает код) |
 | `tui.editor`, `tui.agent`, `tui.rpc`, `tool` | открыть файл, место каретки; сообщение агенту; чужой rpc, MCP-инструмент |
 | `tui.run_external` | программа в этом же терминале (IDE приостанавливается): оболочка, плеер визуализатора; Ctrl+C там — программы, а уходит IDE — уходит и программа |
@@ -102,7 +103,8 @@ Textual (рамки, мышь, клавиши); хост — `nspace/ide/tui_hos
 лету вместе с бэкендом. Ошибка в `tui.py` — ошибка плагина: уведомление и `plugin_logs`, IDE работает дальше (и при загрузке, и в
 командах, событиях, picker'ах: они идут в отдельных workers).
 Цифры Ctrl+E: свои у IDE (1, 3, 8, 9, 0), остальные — плагинам в порядке загрузки; кому цифры не хватило — в F1.
-Сейчас: tickets (5, доска), agents (2 сессии, 4 чат), visualizer (6), terminal (7), analysis (граф деревом).
+Сейчас: tickets (5, доска), agents (2 сессии; 4 — Chat и Files справа), visualizer (6), terminal (Ctrl+Q, T, не в
+переключателе), analysis (граф деревом).
 `plugin_scaffold(parts=[..., "tui"])` — шаблон экрана. Окна только для браузера (WebGL и т.п.) в терминале скрыты.
 
 ## Этапы

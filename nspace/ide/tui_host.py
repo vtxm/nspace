@@ -17,6 +17,10 @@ what the window's `ide` gives a ui.js, as far as a terminal has it:
   tui.editor.open(path, line=None) / here()         open a file; the caret's file and line
   tui.project()                                     the active project's root
   tui.run_external(argv, cwd=, env=, banner=)       a program in this terminal (the IDE suspends: a shell, a player)
+  tui.panels.register(id, title=, create=, key=)    a panel in the IDE's right area, a tab beside the others (the
+                                                    window's area 'right'): create(tui, **args) -> a widget; it may
+                                                    have update_args(**args) and shown(); key: its Ctrl+E digit
+  tui.panels.show(id, focus=True, **args) / hide()
   tui.storage                                       the plugin's own settings dict (saved with the IDE's state)
   tui.app / tui.core                                the Textual app and the IDE core, for what the API does not cover
 
@@ -84,6 +88,38 @@ class _Screens:
 
     def hide(self):
         self.api.host.hide_screen()
+
+
+@dataclass
+class PanelSpec:
+    id: str
+    title: str
+    create: Callable
+    plugin: str
+    key: str | None = None
+
+
+class _Panels:
+    """Panels of the IDE's right area (the window's area 'right'): tabs side by side, beside the editor."""
+
+    def __init__(self, api):
+        self.api = api
+
+    def register(self, id: str, *, title: str, create: Callable, key: str | None = None):
+        h = self.api.host
+        h.panels_[id] = PanelSpec(id, title, self.api._guard(create), self.api.name, key)
+
+        def undo():
+            h.panels_.pop(id, None)
+            if hasattr(h.app, "drop_panel"):
+                h.app.drop_panel(id)
+        self.api._own(undo)
+
+    def show(self, id: str, focus: bool = True, **args):
+        self.api.app.show_panel(id, focus=focus, **args)
+
+    def hide(self):
+        self.api.app.hide_right()
 
 
 class _Commands:
@@ -166,6 +202,7 @@ class TuiApi:
         self.host, self.loaded, self.name = host, loaded, loaded.name
         self.app, self.core = host.app, host.app.core
         self.screens, self.commands, self.backend = _Screens(self), _Commands(self), _Backend(self)
+        self.panels = _Panels(self)
         self.agent, self.ui, self.editor = _Agent(self), _Ui(self), _Editor(self)
 
     def _own(self, undo: Callable):
@@ -232,6 +269,7 @@ class TuiPlugins:
         self.loaded: dict[str, Loaded] = {}
         self.commands: dict[str, Command] = {}
         self.screens: dict[str, ScreenSpec] = {}
+        self.panels_: dict[str, PanelSpec] = {}
         self.handlers: dict[tuple[str, str], list[Callable]] = {}
         self.errors: list[tuple[str, str]] = []
         self.external: set[subprocess.Popen] = set()
@@ -437,6 +475,7 @@ class TuiPlugins:
         for name in self.loaded:
             out += [(s.key, s.title, f"screen:{s.id}") for s in self.screens.values() if s.key and s.plugin == name]
             out += [(c.panel, c.title, f"command:{c.id}") for c in self.commands.values() if c.panel and c.plugin == name]
+            out += [(x.key, x.title, f"panel:{x.id}") for x in self.panels_.values() if x.key and x.plugin == name]
         return out
 
     def actions(self) -> list[tuple[str, str, str]]:
@@ -448,6 +487,8 @@ class TuiPlugins:
         have = {c.id for c in self.commands.values()}
         out += [(s.title, dig(f"screen:{s.id}"), f"screen:{s.id}") for s in self.screens.values()
                 if not ({f"{s.id}.show", f"{s.id}.toggle"} & have)]
+        out += [(x.title, dig(f"panel:{x.id}"), f"panel:{x.id}") for x in self.panels_.values()
+                if not ({f"{x.id}.show", f"{x.id}.toggle"} & have)]
         return out
 
     async def do(self, what: str):
@@ -455,5 +496,7 @@ class TuiPlugins:
         kind, _, id = what.partition(":")
         if kind == "screen":
             self.toggle_screen(id)
+        elif kind == "panel":
+            self.app.toggle_panel(id)
         else:
             await self.run_command(id)

@@ -165,16 +165,29 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.plugin_rpc = rpc
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.press("ctrl+e", "4")                       # the agents plugin's tui.py: its Chat screen
+            await pilot.press("ctrl+e", "4")                       # the Chat tab of the right area, beside the editor
             await pilot.pause(0.4)
-            log = str(app.screen.query_one("#ag-log").render())
+            self.assertFalse(app.query_one("#right").has_class("hidden"))
+            self.assertIsNone(getattr(app.screen, "plugin_screen", None))   # not a screen of its own: the IDE stays
+            log = str(app.query_one("#cv-log").render())
             self.assertIn("because", log)
+            self.assertIn("fix the race", str(app.query_one("#cv-head").render()))
+            self.assertIs(app.focused, app.query_one("#cv-input"))
             await pilot.press(*"go on", "enter")
             await pilot.pause(0.2)
             self.assertIn(("agents", "send", {"id": "s1", "text": "go on"}), calls)
-            await pilot.press("escape")
+            # Files: a tab beside Chat; the tab strip is clickable
+            app.show_panel("agents.files")
+            await pilot.pause(0.3)
+            self.assertIn("Files", str(app.query_one("#right-tabs").render()))
+            await pilot.click("#right-tabs", offset=(2, 0))         # the first tab: Chat
+            await pilot.pause(0.2)
+            self.assertEqual(app._right_current, "agents.chat")
+            await pilot.press("escape")                             # Esc: back to the editor, the panel stays
             await pilot.pause(0.1)
-            self.assertIsNone(getattr(app.screen, "plugin_screen", None))
+            self.assertFalse(app.query_one("#right").has_class("hidden"))
+            app.hide_right()
+            self.assertTrue(app.query_one("#right").has_class("hidden"))
 
     async def test_the_tickets_board_by_keys_and_mouse(self):
         calls = []

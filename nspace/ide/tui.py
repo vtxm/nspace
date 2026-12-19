@@ -2,9 +2,10 @@
 terminal (Windows Terminal, SSH). `nspace ide --tui [paths]`.
 
 Terminals do not deliver every key combination (Ctrl+Shift+letter usually arrives as Ctrl+letter, Ctrl+H as
-Backspace, Ctrl+Tab as Tab). Every action therefore also has a function-key fallback, the same as in vimconf:
-F1 actions, F2 find in files, F3 usages, F4 jump to source, F5 structure, F6/F7 differences, F8 select in the tree,
-F9/F10 previous/next method, F11 tree, F12 commit view, Alt+F2 hierarchy.
+Backspace, Ctrl+Tab as Tab). What a terminal may lose is also under Ctrl+Q with one more key (tui_keys.py: the same
+in the window), and some function keys the window does not use stay as fallbacks: F5 structure, F8 select in the
+tree, F9/F10 previous/next method, F12 commit view, Alt+F2 hierarchy. The keys the window has mean the same here
+(F1 the keys, F2 next error, F3 next match, F4 jump to source, F6/F7 differences).
 
 The rest of the window's features (find and replace, bookmarks, git, projects, settings, the plugins' panels: agents,
 tickets, the execution graph, the terminal, the visualizer) are in tui_extra.py; Ctrl+E opens the panels by digit.
@@ -265,13 +266,17 @@ class IdeTui(Extra, App):
     #left-title { height: 1; background: $panel; padding: 0 1; text-style: bold; }
     #tree { height: 1fr; }
     #center { width: 1fr; }
+    #right { width: 56; }
+    #right.hidden { display: none; }
+    #right-tabs { height: 1; background: $panel; }
+    #right-views { height: 1fr; }
     #tabs { height: 1; background: $panel; }
     #editors { height: 1fr; }
     #bottom { height: 14; }
     #bottom-bar { height: 1; }
     #bottom-title { height: 1; width: 1fr; background: $panel; padding: 0 1; text-style: bold; }
     #bottom-close { height: 1; width: 3; background: $panel; }
-    #top, #tabs, #status, #bottom-close { link-style: none; link-style-hover: bold; link-background-hover: $panel-lighten-2;
+    #top, #tabs, #status, #bottom-close, #right-tabs { link-style: none; link-style-hover: bold; link-background-hover: $panel-lighten-2;
                                           link-color: $text; link-color-hover: $text; link-background: transparent; }
     #bottom-tree { height: 1fr; }
     #status { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
@@ -288,14 +293,16 @@ class IdeTui(Extra, App):
         Binding("ctrl+n", "classes", "Class", priority=True),
         Binding("ctrl+shift+n,alt+n", "files", "File", priority=True),
         Binding("ctrl+alt+shift+n,alt+s", "symbols", "Symbol", priority=True, show=False),
-        Binding("ctrl+shift+f,f2", "find_text", "Find", priority=True),
+        Binding("ctrl+shift+f", "find_text", "Find", priority=True),
         Binding("ctrl+e", "recent", "Recent", priority=True),
         Binding("ctrl+b", "definition", "Declaration", priority=True),
         Binding("ctrl+alt+b", "implementation", show=False, priority=True),
         Binding("ctrl+u", "super", show=False, priority=True),
         Binding("ctrl+h,alt+f2", "hierarchy", show=False, priority=True),
-        Binding("ctrl+alt+h", "calls", show=False, priority=True),
-        Binding("alt+f7,f3", "usages", "Usages", priority=True),
+        Binding("ctrl+alt+shift+h", "calls", show=False, priority=True),
+        Binding("alt+f7", "usages", "Usages", priority=True),
+        Binding("f2", "next_error", show=False, priority=True),
+        Binding("f3", "find_next", show=False, priority=True),
         Binding("ctrl+f12,f5", "structure", "Structure", priority=True),
         Binding("alt+up,f9", "adjacent('previous')", show=False, priority=True),
         Binding("alt+down,f10", "adjacent('next')", show=False, priority=True),
@@ -303,9 +310,10 @@ class IdeTui(Extra, App):
         Binding("alt+right", "navigate(1)", show=False, priority=True),
         Binding("ctrl+g", "goto_line", show=False, priority=True),
         Binding("alt+f1,f8", "reveal", show=False, priority=True),
-        Binding("alt+1,f11", "toggle_tree('project')", show=False, priority=True),
+        Binding("alt+1", "toggle_tree('project')", show=False, priority=True),
         Binding("ctrl+k,f12", "toggle_tree('commit')", show=False, priority=True),
-        Binding("ctrl+shift+h,alt+h", "git_history", "History", priority=True),
+        Binding("ctrl+alt+h", "history_here", "History", priority=True),
+        Binding("ctrl+shift+h,alt+h", "git_history", show=False, priority=True),
         Binding("ctrl+s", "save", "Save", priority=True),
         Binding("ctrl+f4", "close_tab", show=False, priority=True),
         Binding("alt+shift+right,ctrl+pagedown", "cycle_tab(1)", show=False, priority=True),
@@ -352,8 +360,12 @@ class IdeTui(Extra, App):
             with Vertical(id="center"):
                 yield Static("", id="tabs")
                 with ContentSwitcher(id="editors", initial="welcome"):
-                    yield Static("nspace — F1 actions · Ctrl+N class · Alt+N file · F2 find · Ctrl+E recent and panels · Alt+H history", id="welcome")
+                    yield Static("nspace — F1 keys · Ctrl+Q one more key · Ctrl+N class · Alt+N file · Ctrl+Shift+F find · Ctrl+E recent and panels", id="welcome")
                 yield FindBar(self)
+            with Vertical(id="right", classes="hidden"):
+                yield Splitter("#right", side="left", min_size=24, on_change=lambda n: self.keep_size("right", n))
+                yield Static("", id="right-tabs")
+                yield ContentSwitcher(id="right-views")
         with Vertical(id="bottom", classes="hidden"):
             yield Splitter("#bottom", side="top", min_size=4, on_change=lambda n: self.keep_size("bottom", n))
             with Horizontal(id="bottom-bar"):
@@ -369,6 +381,8 @@ class IdeTui(Extra, App):
             self.query_one("#left").styles.width = int(sizes["left"])
         if sizes.get("bottom"):
             self.query_one("#bottom").styles.height = int(sizes["bottom"])
+        if sizes.get("right"):
+            self.query_one("#right").styles.width = int(sizes["right"])
         self.core.listen(self.on_core)
         snap = self.core.restore()
         if self.paths:

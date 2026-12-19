@@ -21,7 +21,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Input, Static, TextArea, Tree
+from textual.widgets import ContentSwitcher, Input, Static, TextArea, Tree
 from textual.widgets.text_area import Selection
 
 # line comments by language (Ctrl+/)
@@ -269,6 +269,14 @@ class Extra:
 
     def action_replace_in_file(self):
         self.action_find_in_file(True)
+
+    def action_find_next(self):
+        """F3: the next match of the find bar's text (as in the window)."""
+        fb = self.query_one(FindBar)
+        if fb.query_one("#fb-find", Input).value:
+            fb.action_step(1)
+        else:
+            self.action_find_in_file()
 
     def action_findbar(self, what: str):
         """The find bar's buttons (a click)."""
@@ -787,13 +795,94 @@ class Extra:
 
     def action_show_bottom(self):
         if not self.query_one("#bottom-tree", Tree).root.children:
-            return self.notify("No Find Usages yet (Alt+F7 / F3)")
+            return self.notify("No Find Usages yet (Alt+F7 / Ctrl+Q, G)")
         self.query_one("#bottom").remove_class("hidden")
         self.query_one("#bottom-tree", Tree).focus()
 
     # ---------------------------------------------------------------- the plugins (tui_host.py)
     def action_plugin(self, what: str):
         self.plugins.fire(self.plugins.do, what)
+
+    # ---------------------------------------------------------------- the right area: the plugins' panels as tabs
+    def _right_panels(self) -> dict:
+        if not hasattr(self, "_rpanels"):
+            self._rpanels = {}
+        return self._rpanels
+
+    def show_panel(self, id: str, focus: bool = True, **args):
+        """Shows a plugin's panel in the right area (made on first use; its tab stays while the area is open)."""
+        spec = self.plugins.panels_.get(id)
+        if not spec:
+            raise KeyError(f"no panel {id}")
+        sw = self.query_one("#right-views", ContentSwitcher)
+        w = self._right_panels().get(id)
+        if w is None:
+            w = spec.create(self.plugins.loaded[spec.plugin].api, **args)
+            w.id = "rp-" + id.replace(".", "-")
+            self._right_panels()[id] = w
+            sw.mount(w)
+            args = {}
+        elif args and hasattr(w, "update_args"):
+            w.update_args(**args)
+        self.query_one("#right").remove_class("hidden")
+        self.call_after_refresh(self._front_panel, id, focus)
+
+    def _front_panel(self, id: str, focus: bool):
+        w = self._right_panels().get(id)
+        if w is None or not w.is_attached:
+            return
+        self.query_one("#right-views", ContentSwitcher).current = w.id
+        self._right_current = id
+        self.render_right_tabs()
+        if hasattr(w, "shown"):
+            w.shown()
+        if focus:
+            target = getattr(w, "focus_target", None)
+            (target() if callable(target) else w).focus()
+
+    def toggle_panel(self, id: str):
+        right = self.query_one("#right")
+        if not right.has_class("hidden") and getattr(self, "_right_current", None) == id and self.focused is not None \
+                and right in self.focused.ancestors_with_self:
+            return self.hide_right()
+        self.show_panel(id)
+
+    def hide_right(self):
+        right = self.query_one("#right")
+        if self.focused is not None and right in self.focused.ancestors_with_self:
+            ed = self.active_editor()
+            if ed:
+                ed.focus()
+        right.add_class("hidden")
+
+    def drop_panel(self, id: str):
+        w = self._right_panels().pop(id, None)
+        if w is not None:
+            w.remove()
+        if getattr(self, "_right_current", None) == id:
+            self._right_current = None
+            if not self._right_panels():
+                self.query_one("#right").add_class("hidden")
+        self.render_right_tabs()
+
+    def render_right_tabs(self):
+        out = Text()
+        cur = getattr(self, "_right_current", None)
+        for id, spec in self.plugins.panels_.items():          # every panel of the area: a tab (made when chosen)
+            on = id == cur
+            out.append(f" {spec.title} ", style=Style.parse("reverse bold" if on else "none")
+                       + Style(meta={"@click": f"app.right_tab({id!r})"}))
+            out.append("│", style="dim")
+        pad = max(0, self.query_one("#right").size.width - out.cell_len - 3)
+        out.append(" " * pad)
+        out.append(" × ", style=Style(meta={"@click": "app.hide_right"}))
+        self.query_one("#right-tabs", Static).update(out)
+
+    def action_right_tab(self, id: str):
+        self.show_panel(id)
+
+    def action_hide_right(self):
+        self.hide_right()
 
     def show_tree(self, title: str, roots: list[dict]):
         """A plugin's tree in the bottom panel: {label, path, line, children, expand}; Enter on a node with a path opens it."""

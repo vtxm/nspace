@@ -87,9 +87,9 @@ LEADER = [
 HELP = [
     ("F1", "These keys"), ("Ctrl+Q", "One more key (below)"), ("Ctrl+Shift+A", "Find action (every command)"),
     ("Ctrl+E", "Recent files and panels"), ("Ctrl+N", "Go to class"), ("Ctrl+Shift+N, Alt+N", "Go to file"),
-    ("Ctrl+Shift+F, F2", "Find in files"), ("Alt+F7, F3", "Find usages"), ("Ctrl+F12, F5", "File structure"),
+    ("Ctrl+Shift+F", "Find in files"), ("Alt+F7", "Find usages"), ("F2", "Next error"), ("F3", "Next match"), ("Ctrl+F12, F5", "File structure"),
     ("Ctrl+B", "Go to declaration"), ("Alt+Left / Alt+Right", "Back / forward"), ("Ctrl+G", "Go to line"),
-    ("Alt+1, F11", "Project view"), ("Ctrl+K, F12", "Commit"), ("Ctrl+S", "Save (autosave is on)"),
+    ("Alt+1", "Project view"), ("Ctrl+Alt+H", "Git history (file or folder)"), ("Ctrl+K, F12", "Commit"), ("Ctrl+S", "Save (autosave is on)"),
     ("Ctrl+F4", "Close tab"), ("Ctrl+PageUp / PageDown", "Previous / next tab"), ("Ctrl+\\", "Open the current folder as a project"),
     ("Ctrl+F", "Find and replace in the file"), ("Ctrl+Z / Ctrl+Y", "Undo / redo"), ("Ctrl+A", "Select all"),
     ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste"), ("Ctrl+D", "Duplicate line"), ("Ctrl+/", "Comment"),
