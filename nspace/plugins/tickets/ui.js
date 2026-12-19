@@ -180,6 +180,8 @@ const CSS = `
 .tk-form label { color: var(--mut); font-size: .92em; }
 .tk-form input[type=text] { width: 100%; box-sizing: border-box; }
 .tk-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); }
+.tk-foot .btn.danger { color: #e5534b; }
+.tk-foot .btn.danger:hover { border-color: #e5534b; }
 .tk-rule { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 6px; align-items: center; }
 .tk-desc { border: 1px solid var(--border); border-radius: 8px; }
 .tk-desc > summary { padding: 6px 10px; cursor: pointer; color: var(--fg2); }
@@ -391,7 +393,7 @@ export function activate(ide) {
     const cands = bd.candidates || [];
     if (st.section === 'cands') {
       body = cands.length ? `<div class="tk-list">${cands.map((c) => `<div class="tk-li cand" data-cand="${c.id}">
-          <span class="t"><b>${esc(c.title)}</b></span><button class="more" data-cmore="${c.id}" title="Open, dismiss">⋯</button>
+          <span class="t"><b>${esc(c.title)}</b></span><button class="more" data-cmore="${c.id}" title="Open, remove">⋯</button>
           <span class="meta">${esc([c.source && `from ${c.source}`, c.project, `${ago(c.updated_at)} ago`].filter(Boolean).join(' · '))}</span>
         </div>`).join('')}</div>`
         : '<div class="tk-hint">No ticket candidates. Plugins put here what may deserve a ticket: an alert, a red nightly build, a message in a chat (<code>tickets_candidate_add</code>).</div>';
@@ -691,7 +693,7 @@ export function activate(ide) {
   }
 
   // a ticket candidate: where it came from, what happened (markdown); our buttons: Ask the agent to investigate (violet),
-  // Dismiss; between them the buttons of the plugin that found it
+  // then the buttons of the plugin that found it, Remove… (asked first) and Close - where Close is in every window
   async function openCandidate(id, refresh = false) {
     if (refresh && st.open !== `cand:${id}`) return;
     let c;
@@ -706,14 +708,17 @@ export function activate(ide) {
       </div>
       <div class="tk-foot">
         <button class="tk-agent-btn" data-investigate title="The agent gets what happened and looks into it">Ask the agent to investigate</button>
-        ${c.actions.map((a, i) => actBtn(a, `data-ca="${i}"`)).join('')}<span class="grow" style="flex:1"></span>
-        ${c.status === 'open' ? '<button class="btn" data-dismiss>Dismiss</button>' : '<button class="btn" data-reopen>Back to the list</button>'}
+        ${c.actions.map((a, i) => actBtn(a, `data-ca="${i}"`)).join('')}
+        ${c.status === 'open' ? '<button class="btn danger" data-remove title="Off the list for good: its plugin does not bring it back">Remove…</button>'
+          : '<button class="btn" data-reopen>Back to the list</button>'}
+        <span class="grow" style="flex:1"></span>
+        <button class="btn" data-x>Close</button>
       </div>`, 'big');
     st.open = `cand:${id}`;
-    m.querySelector('[data-x]').onclick = closeModal;
+    m.querySelectorAll('[data-x]').forEach((b) => { b.onclick = closeModal; });
     const setStatus = (status, ticket_key) => call('candidate_set', { id, status, ticket_key }).then(() => { closeModal(); load(); }, fail);
     m.onclick = async (e) => {
-      if (e.target.closest('[data-dismiss]')) { setStatus('dismissed'); return; }
+      if (e.target.closest('[data-remove]')) { if (await confirmRemove(c.title)) setStatus('dismissed'); return; }
       if (e.target.closest('[data-reopen]')) { setStatus('open'); return; }
       if (e.target.closest('[data-investigate]')) {
         const text = `Investigate a ticket candidate (#${c.id}${c.source ? `, from ${c.source}` : ''}): ${c.title}${c.url ? `\n${c.url}` : ''}${c.body ? `\n\n${c.body}` : ''}`;
@@ -726,6 +731,10 @@ export function activate(ide) {
       if (link?.dataset.url) openUrl(link.dataset.url);
     };
   }
+  // removing a candidate is asked first: it leaves the list for good (the same finding again does not bring it back)
+  const confirmRemove = (title) => ide.ui.confirm(
+    `Remove the ticket candidate "${title}"?\n\nIt leaves the list; its plugin does not bring it back when it finds the same again.`,
+    'Remove', 'Keep');
   async function runCandidate(c, i) {
     try {
       const r = await call('candidate_action', { id: c.id, index: i });
@@ -807,7 +816,10 @@ export function activate(ide) {
           const id = +cmore.dataset.cmore;
           ide.ui.menu([
             { title: 'Open', run: () => openCandidate(id) },
-            { title: 'Dismiss', run: () => call('candidate_set', { id, status: 'dismissed' }).then(load, fail) },
+            { title: 'Remove…', run: async () => {
+              const title = (st.board?.candidates || []).find((x) => x.id === id)?.title || `#${id}`;
+              if (await confirmRemove(title)) call('candidate_set', { id, status: 'dismissed' }).then(load, fail);
+            } },
           ], cmore);
           return;
         }

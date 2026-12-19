@@ -539,6 +539,70 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(app.screen, scr)
             self.assertEqual(side(), ["A-1", "A-2"])
 
+    async def test_a_ticket_candidate_closes_and_is_removed_only_when_asked(self):
+        """"Dismiss ... уничтожает кандидата": Close only closes; Remove… asks first (Keep, Esc: nothing removed); the
+        candidate window has the window's buttons (Ask the agent to investigate, the plugin's own)."""
+        calls = []
+        cand = {"id": 7, "title": "nightly red", "source": "ci", "body": "**3** tests failed", "status": "open", "url": None,
+                "actions": [{"title": "Rerun", "kind": "tool"}]}
+        board = {"columns": [], "lanes": [], "people": [], "filters": [], "substatuses": [], "view": "board",
+                 "configured": True, "queue": [], "candidates": [cand]}
+
+        async def rpc(plugin, method, args=None):
+            calls.append((method, args))
+            if method == "board":
+                return board
+            if method == "candidate":
+                return cand
+            if method == "candidate_action":
+                return {"kind": "tool"}
+            return {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("ctrl+e", "5")
+            await pilot.pause(0.5)
+            scr = app.screen
+            scr.section = "cands"
+            await scr.action_reload()
+            await pilot.pause(0.3)
+            sets = lambda: [a for m, a in calls if m == "candidate_set"]  # noqa: E731
+
+            async def open_it():
+                scr.query_one("#lanes .cand").focus()
+                await pilot.press("enter")
+                await pilot.pause(0.4)
+                self.assertEqual(type(app.screen).__name__, "CandidateWindow")
+            await open_it()
+            labels = [str(b.label) for b in app.screen.query("#cd-btns Button")]
+            self.assertEqual(labels, ["Ask the agent to investigate", "Rerun", "Remove…", "Close"])
+            self.assertIn("**3** tests failed", app.screen.query_one("#cd-desc").content.markup)
+            await pilot.press("enter")                                        # the focus is on Close
+            await pilot.pause(0.3)
+            self.assertIs(app.screen, scr)
+            self.assertEqual(sets(), [])
+            # Remove…: asked; Enter on the question's first focus (Keep), Esc - nothing removed
+            await open_it()
+            await pilot.click("#cd-remove")
+            await pilot.pause(0.3)
+            self.assertEqual(type(app.screen).__name__, "Confirm")
+            self.assertIn("nightly red", str(app.screen.query_one("#cf-text").render()))
+            await pilot.press("enter")
+            await pilot.pause(0.3)
+            await pilot.click("#cd-remove")
+            await pilot.pause(0.3)
+            await pilot.press("escape")
+            await pilot.pause(0.3)
+            self.assertEqual(type(app.screen).__name__, "CandidateWindow")
+            self.assertEqual(sets(), [])
+            # and yes: removed, back to the board
+            await pilot.click("#cd-remove")
+            await pilot.pause(0.3)
+            await pilot.press("y")
+            await pilot.pause(0.4)
+            self.assertIs(app.screen, scr)
+            self.assertEqual(sets(), [{"id": 7, "status": "dismissed"}])
+
     async def test_the_tickets_columns_have_one_fixed_width(self):
         """"столбцы ... слишком узкие ... не ресайзятся": a column per status, each of one width at any terminal's width
         and any card's text; more than fit - the board scrolls sideways, the titles with the cards."""

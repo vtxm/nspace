@@ -189,6 +189,16 @@ class _Ui:
         app.push_screen(Prompt(title, value), lambda v: fut.done() or fut.set_result(v))
         return await fut
 
+    async def confirm(self, text: str, yes: str = "OK", no: str = "Cancel") -> bool:
+        """The user's yes or no (the window's ide.ui.confirm); the same rule as prompt: not in the IDE's own loop."""
+        from nspace.ide.tui import Confirm
+        app = self.api.app
+        if app._task is not None and asyncio.current_task() is app._task:
+            raise RuntimeError(f"confirm {text[:40]!r} awaited in the IDE's own loop: it would freeze the IDE")
+        fut = asyncio.get_running_loop().create_future()
+        app.push_screen(Confirm(text, yes, no), lambda v: fut.done() or fut.set_result(bool(v)))
+        return await fut
+
     def doc(self, title: str, markdown: str):
         from nspace.ide.tui_extra import Doc
         self.api.app.push_screen(Doc(title, markdown))

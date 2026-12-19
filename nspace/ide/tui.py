@@ -282,6 +282,41 @@ class Prompt(ModalScreen):
         self.dismiss(ev.value)
 
 
+class Confirm(ModalScreen):
+    """A question with two answers (the window's confirmDialog): Enter or the first button - yes; Esc, N, the other - no.
+    The focus starts on "no": a stray Enter does not remove anything."""
+    BINDINGS = [Binding("escape", "dismiss(False)", show=False), Binding("n", "dismiss(False)", show=False),
+                Binding("y", "dismiss(True)", show=False), Binding("left,right,tab", "other", show=False)]
+    DEFAULT_CSS = """
+    Confirm { align: center top; background: $background 30%; }
+    Confirm > Vertical { width: 70; height: auto; margin-top: 3; border: round $warning; background: $panel; padding: 0 1; }
+    Confirm #cf-text { margin: 0 0 1 0; }
+    Confirm Horizontal { height: auto; align-horizontal: right; }
+    Confirm Button { margin-left: 1; }
+    """
+
+    def __init__(self, text: str, yes: str = "OK", no: str = "Cancel"):
+        super().__init__()
+        self.text, self.yes, self.no = text, yes, no
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static(self.text, id="cf-text")
+            with Horizontal():
+                yield Button(self.yes, id="cf-yes", variant="error", compact=True)
+                yield Button(self.no, id="cf-no", compact=True)
+
+    def on_mount(self):
+        self.query_one("#cf-no").focus()
+
+    def action_other(self):
+        self.query_one("#cf-yes" if self.focused is self.query_one("#cf-no") else "#cf-no").focus()
+
+    @on(Button.Pressed)
+    def pressed(self, ev):
+        self.dismiss(ev.button.id == "cf-yes")
+
+
 # ------------------------------------------------------------------------------------------- the app
 class IdeTui(CommitMixin, Extra, App):
     TITLE = "nspace"

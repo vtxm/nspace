@@ -477,9 +477,7 @@ class Board(Screen):
             self.app.push_screen(TicketWindow(self.tui, key), lambda changed: changed and self.app.call_later(self.action_reload))
 
     async def open_candidate(self, cid: int):
-        c = await self.tui.backend.call("candidate", {"id": cid})
-        md = [f"**{c.get('title')}**", f"_{c.get('source') or ''}_", "", c.get("body") or ""]
-        self.tui.ui.doc(f"Candidate: {c.get('title')}", "\n".join(md))
+        self.app.push_screen(CandidateWindow(self.tui, cid), lambda changed: changed and self.app.call_later(self.action_reload))
 
 
 async def message(tui, key: str):
@@ -491,6 +489,103 @@ async def message(tui, key: str):
         tui.ui.notify(f"sent to the agent of {key}")
     else:
         tui.ui.notify(f"{key} has no agent session: {r.get('error') or 'link one first'}", severity="warning")
+
+
+REMOVE_TEXT = ("Remove the ticket candidate \"{title}\"?\n\n"
+               "It leaves the list; its plugin does not bring it back when it finds the same again.")
+
+
+class CandidateWindow(ModalScreen):
+    """A ticket candidate, as the window's: where it came from, what happened, Ask the agent to investigate, the buttons
+    of the plugin that found it, Remove… (asked first), Close."""
+    BINDINGS = [Binding("escape", "close", show=False)]
+    DEFAULT_CSS = """
+    CandidateWindow { align: center middle; background: $background 50%; }
+    CandidateWindow > Vertical { width: 92%; max-width: 130; height: auto; max-height: 90%; border: double $accent;
+                                 background: $panel; border-title-style: bold; border-title-color: $text;
+                                 border-subtitle-color: auto 75%; }
+    CandidateWindow #cd-head { padding: 0 1; height: auto; color: auto 75%; }
+    CandidateWindow #cd-body { height: auto; max-height: 60vh; padding: 0 1; border-top: solid $panel-lighten-2; }
+    CandidateWindow #cd-btns { height: auto; padding: 0 1; border-top: solid $panel-lighten-2; }
+    CandidateWindow #cd-btns .grow { width: 1fr; height: 1; }
+    CandidateWindow Button { margin: 0 1 0 0; min-width: 6; }
+    """
+
+    def __init__(self, tui, cid: int):
+        super().__init__()
+        self.tui, self.cid = tui, cid
+        self.c: dict = {}
+        self.changed = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical() as v:
+            v.border_title = " Candidate "
+            v.border_subtitle = " Esc close "
+            yield Static("…", id="cd-head")
+            yield VerticalScroll(Static("", id="cd-desc"), id="cd-body")
+            yield Horizontal(id="cd-btns")
+
+    async def on_mount(self):
+        try:
+            c = self.c = await self.tui.backend.call("candidate", {"id": self.cid})
+        except Exception as e:  # noqa: BLE001
+            self.query_one("#cd-head", Static).update(str(e))
+            return
+        self.query_one(Vertical).border_title = f" Candidate: {c.get('title') or ''} "
+        meta = [c.get("source") and f"from {c['source']}", c.get("project") and f"project {c['project']}", c.get("url"),
+                c.get("status") != "open" and f"{c.get('status')}{' → ' + c['ticket_key'] if c.get('ticket_key') else ''}"]
+        self.query_one("#cd-head", Static).update(Text(" · ".join(x for x in meta if x)))
+        self.query_one("#cd-desc", Static).update(Markdown(c.get("body") or "_No details_"))
+        bs = [Button("Ask the agent to investigate", id="cd-investigate", variant="primary", compact=True)]
+        bs += [Button(a.get("title") or "…", id=f"cd-ca-{i}", compact=True) for i, a in enumerate(c.get("actions") or [])]
+        bs.append(Button("Remove…", id="cd-remove", variant="error", compact=True) if c.get("status") == "open"
+                  else Button("Back to the list", id="cd-reopen", compact=True))
+        bs += [Static("", classes="grow"), Button("Close", id="cd-close", compact=True)]
+        await self.query_one("#cd-btns").mount_all(bs)
+        self.query_one("#cd-close").focus()
+
+    def action_close(self):
+        self.dismiss(self.changed)
+
+    async def _status(self, status: str):
+        await self.tui.backend.call("candidate_set", {"id": self.cid, "status": status})
+        self.changed = True
+        self.dismiss(True)
+
+    async def _remove(self):
+        if await self.tui.ui.confirm(REMOVE_TEXT.format(title=self.c.get("title")), "Remove", "Keep"):
+            await self._status("dismissed")
+
+    @on(Button.Pressed)
+    async def pressed(self, ev):
+        bid, c = ev.button.id or "", self.c
+        try:
+            if bid == "cd-close":
+                return self.action_close()
+            if bid == "cd-remove":                  # asked in a worker: this window's loop stays free (Esc, the mouse)
+                return self.app.plugins.fire(self._remove)
+            elif bid == "cd-reopen":
+                await self._status("open")
+            elif bid == "cd-investigate":
+                text = (f"Investigate a ticket candidate (#{c['id']}{', from ' + c['source'] if c.get('source') else ''}): "
+                        f"{c.get('title')}{chr(10) + c['url'] if c.get('url') else ''}"
+                        f"{chr(10) * 2 + c['body'] if c.get('body') else ''}")
+                await self.tui.agent.send(text)
+                self.tui.ui.notify("Sent to the agent")
+            elif bid.startswith("cd-ca-"):
+                r = await self.tui.backend.call("candidate_action", {"id": self.cid, "index": int(bid.rsplit("-", 1)[1])})
+                if r.get("kind") == "agent":
+                    await self.tui.agent.send(r.get("text") or "")
+                    self.tui.ui.notify("Sent to the agent")
+                elif r.get("kind") == "url" and r.get("url"):
+                    webbrowser.open(r["url"])
+                elif r.get("kind") == "command":
+                    await self.tui.commands.run(r["command"], **(r.get("args") or {}))
+                else:
+                    self.tui.ui.notify("Done")
+                self.changed = True
+        except Exception as e:  # noqa: BLE001
+            self.tui.ui.notify(str(e), severity="warning")
 
 
 class TicketWindow(ModalScreen):
@@ -581,19 +676,24 @@ class TicketWindow(ModalScreen):
         bs.append(Button("Close", id="b-close", variant="error", compact=True))
         await btns.mount_all(bs)
 
+    async def _queue(self):
+        reason = await self.tui.ui.prompt(f"Queue {self.key}: why?", "")
+        if reason is not None:
+            await self.tui.backend.call("queue_add", {"key": self.key, "reason": reason or "queued by you"})
+            self.changed = True
+            await self.load()
+
     @on(Button.Pressed)
     async def pressed(self, ev):
         bid = ev.button.id or ""
         if bid == "b-close":
             return self.action_close()
-        if bid == "b-message":
-            return await self.action_message()
+        if bid == "b-message":                   # it asks (a prompt): in a worker, this window's loop stays free
+            return self.app.plugins.fire(self.action_message)
         if bid == "b-substatus":
             return await self.action_substatus()
         if bid == "b-queue":
-            reason = await self.tui.ui.prompt(f"Queue {self.key}: why?", "")
-            if reason is not None:
-                await self.tui.backend.call("queue_add", {"key": self.key, "reason": reason or "queued by you"})
+            return self.app.plugins.fire(self._queue)
         elif bid == "b-seen":
             await self.tui.backend.call("queue_seen", {"key": self.key})
         elif bid.startswith("b-chat-"):
