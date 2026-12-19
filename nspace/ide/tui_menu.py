@@ -16,6 +16,7 @@ MENUS: list[tuple[str, list]] = [
               ("Open the Current Folder as a Project", "open_cwd"), ("Projects…", "projects"), ("Close Project", "close_project"),
               "-", ("Save", "save"), ("Save All", "save_all"), ("Close Tab", "close_tab"),
               "-", ("Settings: Languages and Language Servers", "languages"), ("Settings: Secrets", "secrets"),
+              ("Scheduled Tasks…", "scheduled_tasks"),
               "-", ("Exit", "quit"), ("Exit and Stop Service", "exit_stop")]),
     ("Edit", [("Undo", "undo"), ("Redo", "redo"), "-", ("Select All", "select_all"),
               "-", ("Find…", "find_in_file"), ("Replace…", "replace_in_file"), ("Find in Files…", "find_text"),

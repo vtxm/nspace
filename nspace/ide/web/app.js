@@ -2276,15 +2276,19 @@ on.service = (s) => {
     host.loadAll().catch(fail);
     checkSecrets();
   }
+  refreshProblems();
 };
 // secrets the plugins declared and nobody has set yet (a new plugin, a fresh machine): ask now
 function checkSecrets() {
   call('secrets_list').then((r) => askSecrets(r.secrets.filter((x) => !x.set && !x.optional))).catch(() => {});
 }
 on['plugin.event'] = (ev) => host.onServiceEvent(ev).catch(fail);
+$('#st-problems').onclick = () => problemsList();
 on['service.event'] = (ev) => {
   if (ev.topic === 'secrets.needed') askSecrets(ev.data.secrets || [], ev.data.reason || '');
   if (ev.topic === 'code.index.idle') $('#st-index').textContent = '';
+  if (ev.topic === 'problems.changed') refreshProblems();
+  if (ev.topic === 'scheduler.run' && tasksView) tasksView.refresh(ev.data || {});
   if (ev.topic === 'code.lsp.status') $('#st-index').textContent = `${ev.data.server}: ${ev.data.state}`;
 };
 on.diagnostics = (d) => {
@@ -2702,6 +2706,125 @@ async function secretsSection(el) {
   });
 }
 
+// ------------------------------------------------------------------------------------------- scheduled tasks
+// File -> Scheduled Tasks: the service's schedules (each plugin's), their runs and what each handler said; a failed
+// run's error and traceback. The red light in the status line's corner: problems (failed / unhandled / overdue tasks).
+const fmtT = (t) => (t ? new Date(t * 1000).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '');
+const dur = (r) => (r.finished_at && r.started_at ? `${Math.max(0, r.finished_at - r.started_at).toFixed(r.finished_at - r.started_at < 10 ? 2 : 0)} s` : '');
+const runBadge = (st) => `<span class="run-st ${esc(st || '')}">${esc(st || 'never')}</span>`;
+let tasksView = null;      // the open dialog: {refresh(run)}
+async function scheduledTasks(select = {}) {
+  const el = document.createElement('div');
+  el.className = 'popup wide tasks';
+  el.innerHTML = `<div class="head"><span class="title">Scheduled Tasks</span><span class="grow"></span>
+      <button class="btn" data-a="close">Close</button></div>
+    <div class="tk-wrap"><div class="tk-list" tabindex="0"></div><div class="tk-main"></div></div>`;
+  overlay(el, () => { tasksView = null; });
+  $('[data-a=close]', el).onclick = () => closePopup();
+  const list = $('.tk-list', el), main = $('.tk-main', el);
+  let rows = [], cur = select.schedule || null, run = select.run || null;
+  const drawList = () => {
+    list.innerHTML = rows.length ? rows.map((r) => `<div class="tk-row${r.name === cur ? ' sel' : ''}${r.active ? '' : ' off'}" data-n="${esc(r.name)}">
+        <div class="tk-name">${runBadge(r.running ? 'running' : r.last_status)} ${esc(r.name)}</div>
+        <div class="mut">${esc(r.spec || '')}${r.enabled ? '' : ' · off'}${r.active ? '' : ' · its plugin is not loaded'}</div></div>`).join('')
+      : '<div class="mut" style="padding:10px">No scheduled tasks: plugins declare them (ctx.schedule)</div>';
+    list.querySelectorAll('.tk-row').forEach((x) => { x.onclick = () => { cur = x.dataset.n; run = null; drawList(); drawMain().catch(fail); }; });
+  };
+  const drawMain = async () => {
+    const r = rows.find((x) => x.name === cur);
+    if (!r) { main.innerHTML = '<div class="mut" style="padding:10px">Choose a task</div>'; return; }
+    const runs = await call('schedule_runs', { name: r.name, limit: 100 });
+    if (!run && runs[0] && ['error', 'interrupted', 'no-handlers'].includes(runs[0].status)) run = runs[0].id;
+    main.innerHTML = `<div class="tk-head"><div class="tk-title">${esc(r.name)}</div>
+        <div class="tk-props">
+          <span>Schedule</span><b>${esc(r.spec || '')}</b>
+          <span>Declared by</span><b>${esc(r.owner || '')}</b>
+          <span>Handlers</span><b>${r.handlers?.length ? esc(r.handlers.join(', ')) : '<span class="err">none: nothing runs</span>'}</b>
+          <span>Last run</span><b>${fmtT(r.last_run)} ${r.last_status ? runBadge(r.last_status) : ''}</b>
+          <span>Next run</span><b>${r.enabled ? fmtT(r.next_run) : 'off'}</b>
+          <span>Runs</span><b>${r.runs || 0}</b></div>
+        <div class="btns"><button class="btn pri" data-a="run" ${r.active ? '' : 'disabled'}>Run Now</button>
+          <button class="btn" data-a="toggle">${r.enabled ? 'Turn Off' : 'Turn On'}</button></div></div>
+      <div class="tk-runs">${runs.length ? runs.map((x) => `<div class="tk-run${x.id === run ? ' sel' : ''}" data-id="${x.id}">
+          ${runBadge(x.status)}<span>${fmtT(x.started_at)}</span><span class="mut">${dur(x)}</span>
+          <span class="mut">${x.manual ? 'by hand' : x.missed ? 'missed, run at start' : ''}</span>
+          <span class="mut grow ell">${esc((x.error || '').split('\n').filter(Boolean).pop() || '')}</span></div>`).join('')
+        : '<div class="mut" style="padding:8px">No runs yet</div>'}</div>
+      <div class="tk-detail"></div>`;
+    $('[data-a=run]', main).onclick = () => call('schedule_run_now', { name: r.name }).then(() => status(`${r.name}: started`)).catch(fail);
+    $('[data-a=toggle]', main).onclick = () => call('schedule_enable', { name: r.name, enabled: !r.enabled }).then(() => refresh()).catch(fail);
+    main.querySelectorAll('.tk-run').forEach((x) => { x.onclick = () => { run = +x.dataset.id; main.querySelectorAll('.tk-run').forEach((y) => y.classList.toggle('sel', y === x)); drawRun().catch(fail); }; });
+    await drawRun();
+  };
+  const drawRun = async () => {
+    const box = $('.tk-detail', main);
+    if (!box) return;
+    if (!run) { box.innerHTML = '<div class="mut">Choose a run: what each handler said, the error</div>'; return; }
+    const x = await call('schedule_run_get', { id: run });
+    const outs = Array.isArray(x.outcomes) ? x.outcomes : [];
+    box.innerHTML = `<div class="tk-dhead">${runBadge(x.status)} run #${x.id} · ${fmtT(x.started_at)} → ${fmtT(x.finished_at)} · ${dur(x)}
+        ${['error', 'interrupted', 'no-handlers'].includes(x.status) && !x.seen ? '<button class="btn" data-a="seen">Dismiss the Problem</button>' : ''}</div>
+      ${x.status === 'no-handlers' ? '<div class="err">Nobody handles this task: its plugin is off or failed to load (Plugins in the log).</div>' : ''}
+      ${outs.map((o) => `<div class="tk-out"><div>${o.ok ? '<span class="run-st ok">ok</span>' : '<span class="run-st error">error</span>'} <b>${esc(o.owner || '')}</b> <span class="mut">${o.ms ?? ''} ms</span></div>
+        ${o.ok ? (o.result && o.result !== 'null' ? `<pre>${esc(o.result)}</pre>` : '') : `<div class="err">${esc(o.error || '')}</div>${o.traceback ? `<pre class="tb">${esc(o.traceback)}</pre>` : ''}`}</div>`).join('')}
+      ${!outs.length && x.error ? `<pre class="tb">${esc(x.error)}</pre>` : ''}`;
+    const seen = $('[data-a=seen]', box);
+    if (seen) seen.onclick = async () => {
+      const yes = await askDismiss(x.name, x.id);
+      if (yes) await call('problem_dismiss', { id: `run:${x.id}` }).catch(fail);
+      scheduledTasks({ schedule: x.name, run: x.id }).catch(fail);
+    };
+  };
+  const refresh = async (ev) => {
+    rows = await call('schedules');
+    if (!cur && rows.length) cur = (rows.find((r) => ['error', 'no-handlers', 'interrupted'].includes(r.last_status)) || rows[0]).name;
+    drawList();
+    if (!ev || ev.name === cur) await drawMain();
+  };
+  tasksView = { refresh: (ev) => refresh(ev).catch(() => {}) };
+  await refresh();
+}
+
+// a problem is dismissed only when the user says so (the dialog closes what was open: it comes back after)
+const dismissText = (name, run) => `Dismiss the problem: the failed run #${run} of ${name}? The red light stops showing it; the run stays in the task's history, and the next failure is a problem again.`;
+async function askDismiss(name, run) {
+  return confirmDialog(dismissText(name, run), 'Dismiss', 'Keep');
+}
+let problemsNow = [];
+async function refreshProblems() {
+  try { problemsNow = await call('problems'); } catch { problemsNow = []; }
+  const st = $('#st-problems');
+  st.hidden = !problemsNow.length;
+  $('b', st).textContent = problemsNow.length > 1 ? String(problemsNow.length) : '';
+  st.title = problemsNow.length ? `${problemsNow.length} problem(s): ${problemsNow[0].title} (click: the list)` : '';
+  if ($('.popup.problems')) problemsList();
+}
+function problemsList() {
+  const el = document.createElement('div');
+  el.className = 'popup problems';
+  el.innerHTML = `<div class="head"><span class="title">Problems</span><span class="grow"></span>
+      <button class="btn" data-a="tasks">Scheduled Tasks…</button><button class="btn" data-a="close">Close</button></div>
+    <div class="pr-list">${problemsNow.length ? problemsNow.map((p, i) => `<div class="pr-row" data-i="${i}">
+        <i class="led on"></i><div class="grow"><div class="pr-title">${esc(p.title)}</div>
+        <div class="mut ell">${esc(p.detail || '')}</div><div class="mut">${fmtT(p.at)}${p.run ? ` · run #${p.run}` : ''}</div></div>
+        <button class="btn" data-a="open">Open</button>${String(p.id).startsWith('run:') ? '<button class="btn" data-a="dismiss" title="Seen: not a problem any more (the next failure is)">Dismiss</button>' : ''}</div>`).join('')
+      : '<div class="mut" style="padding:12px">No problems</div>'}</div>`;
+  overlay(el);
+  $('[data-a=close]', el).onclick = () => closePopup();
+  $('[data-a=tasks]', el).onclick = () => scheduledTasks().catch(fail);
+  el.querySelectorAll('.pr-row').forEach((row) => {
+    const p = problemsNow[+row.dataset.i];
+    $('[data-a=open]', row).onclick = () => scheduledTasks({ schedule: p.schedule, run: p.run }).catch(fail);
+    const d = $('[data-a=dismiss]', row);
+    if (d) d.onclick = async () => {
+      const yes = await askDismiss(p.schedule, p.run);
+      if (yes) await call('problem_dismiss', { id: p.id }).catch(fail);
+      await refreshProblems();
+      problemsList();
+    };
+  });
+}
+
 // File -> Settings (Ctrl+Alt+S): one dialog, its sections on the left; plugins may add their own later
 const SETTINGS = [
   { id: 'appearance', title: 'Appearance', render: appearanceSection },
@@ -2820,6 +2943,8 @@ const ACTIONS = [
   { id: 'wrap', title: 'Toggle Soft Wrap', keys: [], run: () => { const ed = S.tabs.get(S.active)?.editor; if (ed) { ed._wrap = !ed._wrap; ed.setWrap(ed._wrap); } } },
   ...THEMES.map((t) => ({ id: `theme-${t}`, title: `Color Scheme: ${t}`, keys: [], run: () => setTheme(t) })),
   { id: 'settings', title: 'Settings…', keys: ['Ctrl+Alt+S'], run: () => settingsDialog() },
+  { id: 'scheduled-tasks', title: 'Scheduled Tasks…', keys: [], run: () => scheduledTasks().catch(fail) },
+  { id: 'problems', title: 'Problems (failed scheduled tasks…)', keys: [], run: () => problemsList() },
   { id: 'settings-appearance', title: 'Settings: Color Scheme and Fonts', keys: [], run: () => settingsDialog('appearance') },
   { id: 'languages', title: 'Settings: Languages and Language Servers', keys: [], run: () => settingsDialog('languages') },
   { id: 'appearance', title: 'Set Appearance (args: theme, editorFont, editorSize, lineHeight, uiFont, uiSize)', keys: [],
@@ -3104,7 +3229,7 @@ function projectSwitcher() {
 // ------------------------------------------------------------------------------------------- main menu
 const MENUS = [
   ['File', ['open-folder', 'open-file', { sub: 'Open Recent', items: () => recentMenu() }, 'open', '-', 'projects', 'close-project', '-',
-    'save', 'save-all', 'close-tab', '-', 'settings', '-', 'exit', 'exit-stop']],
+    'save', 'save-all', 'close-tab', '-', 'settings', 'scheduled-tasks', '-', 'exit', 'exit-stop']],
   ['Edit', ['undo', 'redo', '-', 'cut', 'copy', 'paste', 'select-all', '-', 'find-in-file', 'replace-in-file', 'find', '-',
     'duplicate', 'delete-line', 'comment', 'expand-sel', '-', 'complete']],
   ['View', ['project-view', 'commit', 'hide-panels', '-', 'hover', 'structure', 'viz', '-', 'wrap',
@@ -3524,6 +3649,7 @@ async function start() {
   showService(snap.service || { state: 'off' });
   if (snap.service?.state === 'connected') checkSecrets();
   if (snap.service?.state === 'connected') host.loadAll().catch(fail);
+  if (snap.service?.state === 'connected') refreshProblems();         // the light: what is wrong already
   $('#st-voice').onclick = () => voiceToggle();
   $('#st-voice-x').onclick = (e) => { e.stopPropagation(); voiceCancel(); };
   $('#st-speak-x').onclick = (e) => { e.stopPropagation(); speechStop(); };

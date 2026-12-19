@@ -327,6 +327,19 @@ def setup(ctx):
         await s.scheduler.run_now(args["name"])
         return "started"
 
+    @ctx.tool("schedule_runs", "Runs of a scheduled task, newest first; with `run`: that run with each handler's "
+              "result, error and traceback", {"name": {"type": "string"}, "run": {"type": "integer"},
+                                              "limit": {"type": "integer"}})
+    async def schedule_runs(args, call):
+        if args.get("run"):
+            return await s.scheduler.run(int(args["run"]))
+        return await s.scheduler.runs(args.get("name"), int(args.get("limit") or 20))
+
+    @ctx.tool("problems_list", "What needs the user's attention in nspace (the IDE's red light): scheduled tasks that "
+              "failed, that nobody handles, that did not run", {})
+    async def problems_list(args, call):
+        return await s.scheduler.problems()
+
     @ctx.tool("emit_event", "Emit an event on the nspace bus (frontends and plugins may react)",
               {"topic": {"type": "string"}, "data": {"type": "object"}}, required=["topic"])
     async def emit_event(args, call):

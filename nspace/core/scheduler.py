@@ -8,14 +8,18 @@ Spec (local time):
 
 - The next run time is stored. If the service was down when a run was due, the schedule runs once right after
   the start (`data.missed = true`), then continues from now.
-- A run's outcome is stored in `schedules` (last_status / last_error); a failing handler's full traceback goes
-  to the log.
+- A run's outcome is stored in `schedules` (last_status / last_error), and every run in `schedule_runs`: each
+  handler's result, error and traceback (the task manager shows them). The last KEEP runs of a schedule are kept.
+- Problems (the status line's red light): a task whose last run failed (until the user dismisses that run or the
+  task runs fine), nobody handles it, or it is overdue (it should have run and did not). `scheduler.run` and
+  `problems.changed` tell the frontends.
 - Runs of one schedule never overlap; different schedules run concurrently.
 """
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import logging
 import re
 import time
@@ -26,6 +30,18 @@ from nspace.db import Database
 
 log = logging.getLogger("nspace.scheduler")
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+KEEP = 200
+
+
+def _short(v, n: int = 2000):
+    """A handler's result, for the run's record: JSON if it is, cut to n characters."""
+    if v is None:
+        return None
+    try:
+        s = json.dumps(v, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        s = repr(v)
+    return s if len(s) <= n else s[:n] + "…"
 
 
 @dataclass
@@ -109,6 +125,8 @@ class Scheduler:
         self._wake = asyncio.Event()
         self._stopping = False
         self._tasks: set[asyncio.Task] = set()
+        self._mem_runs: list[dict] = []
+        self._started = time.time()
 
     def add(self, name: str, spec: str, owner: str = "") -> None:
         parse(spec)
@@ -121,6 +139,10 @@ class Scheduler:
             del self.specs[n]
 
     async def start(self) -> None:
+        self._started = time.time()
+        if self.db is not None:                   # runs the last service left unfinished
+            await self.db.aexecute("UPDATE schedule_runs SET status = 'interrupted', finished_at = started_at, "
+                                   "error = 'the service stopped during the run' WHERE status = 'running'")
         for name in list(self.specs):
             await self._register(name)
         self._task = asyncio.create_task(self._loop(), name="scheduler")
@@ -164,8 +186,133 @@ class Scheduler:
 
     async def rows(self) -> list[dict]:
         if self.db is None:
-            return list(self._mem.values())
-        return await self.db.aquery("SELECT * FROM schedules ORDER BY name")
+            rows = [dict(r) for r in self._mem.values()]
+        else:
+            rows = await self.db.aquery("SELECT * FROM schedules ORDER BY name")
+        for r in rows:
+            spec, owner = self.specs.get(r["name"], (r.get("spec"), r.get("owner")))
+            r["active"] = r["name"] in self.specs      # a plugin that declared it is loaded
+            r["running"] = r["name"] in self._running
+            r["owner"] = owner or r.get("owner")
+            r["handlers"] = [s.owner for s in self.bus._subs if s.pattern != "*" and s.matches(f"schedule.{r['name']}")] \
+                if hasattr(self.bus, "_subs") else []
+        return rows
+
+    async def runs(self, name: str | None = None, limit: int = 50, before: int | None = None) -> list[dict]:
+        """The runs, newest first (without the handlers' outcomes: run() has them)."""
+        if self.db is None:
+            rs = [r for r in reversed(self._mem_runs) if (name is None or r["name"] == name)
+                  and (before is None or r["id"] < before)]
+            return [{k: v for k, v in r.items() if k != "outcomes"} for r in rs[:limit]]
+        where, args = [], []
+        if name:
+            where.append("name = ?"); args.append(name)
+        if before:
+            where.append("id < ?"); args.append(before)
+        return await self.db.aquery(
+            "SELECT id, name, started_at, finished_at, status, manual, missed, error, seen FROM schedule_runs"
+            + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?", (*args, limit))
+
+    async def run(self, run_id: int) -> dict | None:
+        """One run with what each handler said."""
+        if self.db is None:
+            r = next((dict(r) for r in self._mem_runs if r["id"] == run_id), None)
+        else:
+            r = await self.db.aone("SELECT * FROM schedule_runs WHERE id = ?", (run_id,))
+        if r and isinstance(r.get("outcomes"), str):
+            try:
+                r["outcomes"] = json.loads(r["outcomes"])
+            except ValueError:
+                pass
+        return r
+
+    async def set_enabled(self, name: str, enabled: bool) -> None:
+        if self.db is None:
+            self._mem.setdefault(name, {"name": name})["enabled"] = int(enabled)
+        else:
+            await self.db.aexecute("UPDATE schedules SET enabled = ? WHERE name = ?", (int(enabled), name))
+        self._wake.set()
+        await self._changed()
+
+    async def problems(self) -> list[dict]:
+        """What needs the user: failed tasks, tasks nobody handles, tasks that should have run and did not."""
+        out = []
+        now = time.time()
+        for r in await self.rows():
+            name = r["name"]
+            if not r["active"] or not r.get("enabled", 1):
+                continue
+            last = (await self.runs(name, limit=1) or [None])[0]
+            if last and last["status"] in ("error", "interrupted") and not last.get("seen"):
+                out.append({"id": f"run:{last['id']}", "kind": "schedule.failed", "severity": "error",
+                            "title": f"Scheduled task {name} failed" if last["status"] == "error"
+                            else f"Scheduled task {name} was interrupted",
+                            "detail": (last.get("error") or "").strip().splitlines()[-1:][0] if last.get("error") else "",
+                            "at": last.get("finished_at") or last["started_at"], "schedule": name, "run": last["id"]})
+            elif last and last["status"] == "no-handlers" and not last.get("seen"):
+                out.append({"id": f"run:{last['id']}", "kind": "schedule.no_handlers", "severity": "error",
+                            "title": f"Scheduled task {name}: nobody handles it",
+                            "detail": f"no handler of schedule.{name} is loaded (its plugin is off or failed)",
+                            "at": last["started_at"], "schedule": name, "run": last["id"]})
+            nr = r.get("next_run")
+            late = max(self.tick * 3, 120)
+            if nr and not r["running"] and now - nr > late and now - self._started > late:
+                out.append({"id": f"overdue:{name}", "kind": "schedule.overdue", "severity": "error",
+                            "title": f"Scheduled task {name} has not run",
+                            "detail": f"it was due {dt.datetime.fromtimestamp(nr):%Y-%m-%d %H:%M}",
+                            "at": nr, "schedule": name, "run": (last or {}).get("id")})
+        return sorted(out, key=lambda p: -(p.get("at") or 0))
+
+    async def dismiss(self, problem_id: str) -> bool:
+        """The user has looked at a failed run: it is no longer a problem (the next failure is)."""
+        if not problem_id.startswith("run:"):
+            return False
+        rid = int(problem_id[4:])
+        if self.db is None:
+            for r in self._mem_runs:
+                if r["id"] == rid:
+                    r["seen"] = 1
+        else:
+            await self.db.aexecute("UPDATE schedule_runs SET seen = 1 WHERE id = ?", (rid,))
+        await self._changed()
+        return True
+
+    async def _changed(self, run: dict | None = None) -> None:
+        if run is not None:
+            await self.bus.emit("scheduler.run", {k: v for k, v in run.items() if k != "outcomes"},
+                                source="scheduler", persist=False)
+        await self.bus.emit("problems.changed", {"count": len(await self.problems())}, source="scheduler",
+                            persist=False)
+
+    async def _run_start(self, name: str, started: float, manual: bool, missed: bool) -> dict:
+        row = {"name": name, "started_at": started, "finished_at": None, "status": "running", "manual": int(manual),
+               "missed": int(missed), "outcomes": None, "error": None, "seen": 0}
+        if self.db is None:
+            row["id"] = len(self._mem_runs) + 1
+            self._mem_runs.append(row)
+            del self._mem_runs[:-KEEP]
+            return row
+
+        def ins(c):
+            cur = c.execute("INSERT INTO schedule_runs (name, started_at, status, manual, missed) VALUES (?,?,?,?,?)",
+                            (name, started, "running", int(manual), int(missed)))
+            c.execute(
+                "DELETE FROM schedule_runs WHERE name = ? AND id NOT IN "
+                "(SELECT id FROM schedule_runs WHERE name = ? ORDER BY id DESC LIMIT ?)", (name, name, KEEP))
+            return cur.lastrowid
+        row["id"] = await self.db.awrite(ins)
+        return row
+
+    async def _run_end(self, row: dict, status: str, outcomes: list[dict], error: str | None) -> None:
+        row.update(finished_at=time.time(), status=status, error=error,
+                   outcomes=[{"owner": o.get("owner"), "ok": o.get("ok"), "ms": round(o.get("ms") or 0, 1),
+                              **({"result": _short(o.get("result"))} if o.get("ok") else
+                                 {"error": o.get("error"), "traceback": o.get("traceback")})} for o in outcomes])
+        if self.db is not None:
+            await self.db.aexecute("UPDATE schedule_runs SET finished_at = ?, status = ?, outcomes = ?, error = ? "
+                                   "WHERE id = ?", (row["finished_at"], status,
+                                                    json.dumps(row["outcomes"], ensure_ascii=False, default=str),
+                                                    error, row["id"]))
 
     async def run_now(self, name: str) -> None:
         if name not in self.specs:
@@ -209,15 +356,25 @@ class Scheduler:
         # move next_run first, so a crash in the handlers does not make it fire in a loop
         nr = next_run(spec, started)
         await self._store(name, next_run=nr)
+        run = None
         try:
-            _, outcomes = await self.bus.emit(f"schedule.{name}", {"name": name, "missed": missed, "manual": manual},
-                                              source="scheduler", wait=True)
-            errors = [f"{o['owner']}: {o.get('traceback') or o.get('error')}" for o in outcomes if not o["ok"]]
+            run = await self._run_start(name, started, manual, missed)
+            await self.bus.emit("scheduler.run", {k: v for k, v in run.items() if k != "outcomes"},
+                                source="scheduler", persist=False)
+            outcomes = []
+            try:
+                _, outcomes = await self.bus.emit(f"schedule.{name}", {"name": name, "missed": missed, "manual": manual},
+                                                  source="scheduler", wait=True)
+                errors = [f"{o['owner']}: {o.get('traceback') or o.get('error')}" for o in outcomes if not o["ok"]]
+            except Exception as e:  # noqa: BLE001 - the bus itself failed: still a run that failed, not a lost one
+                errors = [f"scheduler: {type(e).__name__}: {e}"]
             status = "error" if errors else ("no-handlers" if not outcomes else "ok")
             await self._store(name, last_run=started, last_status=status, last_error="\n".join(errors) or None,
                               runs_inc=True)
+            await self._run_end(run, status, outcomes, "\n".join(errors) or None)
             if errors:
                 log.error("schedule %s failed:\n%s", name, "\n".join(errors))
+            await self._changed(run)
         finally:
             self._running.discard(name)
             self._wake.set()

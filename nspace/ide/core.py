@@ -1472,6 +1472,36 @@ class IdeCore:
     async def secrets_log(self) -> dict:
         return await self._svc().get("/api/secrets/log")
 
+    # ------------------------------------------------------------------ scheduled tasks and problems (the red light)
+    async def schedules(self) -> list[dict]:
+        return await self._svc().get("/api/schedules")
+
+    async def schedule_runs(self, name: str, limit: int = 50, before: int | None = None) -> list[dict]:
+        from urllib.parse import quote
+        return await self._svc().get(f"/api/schedules/{quote(name, safe='')}/runs",
+                                     {"limit": str(limit), **({"before": str(before)} if before else {})})
+
+    async def schedule_run_get(self, id: int) -> dict:
+        return await self._svc().get(f"/api/schedule-runs/{int(id)}")
+
+    async def schedule_run_now(self, name: str) -> dict:
+        from urllib.parse import quote
+        return await self._svc().post(f"/api/schedules/{quote(name, safe='')}/run", {})
+
+    async def schedule_enable(self, name: str, enabled: bool) -> dict:
+        from urllib.parse import quote
+        return await self._svc().post(f"/api/schedules/{quote(name, safe='')}/enabled", {"enabled": bool(enabled)})
+
+    async def problems(self) -> list[dict]:
+        """What needs the user (failed scheduled tasks...); none when the service is not connected."""
+        if not self.service or not self.service.connected:
+            return []
+        return (await self.service.get("/api/problems") or {}).get("problems") or []
+
+    async def problem_dismiss(self, id: str) -> dict:
+        from urllib.parse import quote
+        return await self._svc().post(f"/api/problems/{quote(id, safe='')}/dismiss", {})
+
     async def stop_service(self) -> dict:
         """File -> Exit and Stop Service: the local nspace service stops too (and is not started again by this IDE)."""
         svc = self.service
@@ -1614,7 +1644,7 @@ class ServiceLink:
         import aiohttp
         params = {"frontend": self.frontend_id,
                   "topics": "frontend.command,thread.*,batch.*,code.index.idle,code.lsp.status,code.diagnostics,speech.*,"
-                            "plugin.*,ui.*,secrets.*"}
+                            "plugin.*,ui.*,secrets.*,scheduler.*,problems.*"}
         async with self.session.get(self.url + "/api/events", params=params,
                                     timeout=aiohttp.ClientTimeout(total=None, sock_read=60)) as r:
             r.raise_for_status()

@@ -158,3 +158,53 @@ class CoreTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.02)
         self.assertEqual(rows["t.bad"]["last_status"], "error")
         self.assertIn("KeyError", rows["t.bad"]["last_error"])
+
+    async def test_scheduler_runs_and_problems(self):
+        """The task manager's data: every run with what each handler said; a failed run is a problem until the user
+        dismisses it or the task runs fine; a task nobody handles is one too."""
+        state = {"fail": True}
+
+        def job(ev):
+            if state["fail"]:
+                raise RuntimeError("the build server said 503")
+            return {"fetched": 3}
+        self.s.bus.subscribe("schedule.t.job", job, owner="collector")
+        self.s.scheduler.add("t.job", "every 1h", owner="collector")
+        self.s.scheduler.add("t.orphan", "every 1h", owner="gone")
+        seen = []
+        self.s.bus.subscribe("problems.changed", lambda ev: seen.append(ev["data"]["count"]), owner="test")
+
+        async def runs_of(name, n):
+            for _ in range(200):
+                rs = await self.s.scheduler.runs(name)
+                if len(rs) >= n and rs[0]["status"] != "running":
+                    return rs
+                await asyncio.sleep(0.02)
+            self.fail(f"{name}: {rs}")
+        rs = await runs_of("t.job", 1)
+        self.assertEqual(rs[0]["status"], "error")
+        run = await self.s.scheduler.run(rs[0]["id"])
+        self.assertEqual(run["outcomes"][0]["owner"], "collector")
+        self.assertIn("RuntimeError: the build server said 503", run["outcomes"][0]["traceback"])
+        await runs_of("t.orphan", 1)
+        probs = {p["schedule"]: p for p in await self.s.scheduler.problems()}
+        self.assertEqual(probs["t.job"]["kind"], "schedule.failed")
+        self.assertIn("503", probs["t.job"]["detail"])
+        self.assertEqual(probs["t.job"]["run"], rs[0]["id"])
+        self.assertEqual(probs["t.orphan"]["kind"], "schedule.no_handlers")
+        self.assertTrue(seen and seen[-1] >= 1)
+        rows = {r["name"]: r for r in await self.s.scheduler.rows()}
+        self.assertEqual(rows["t.job"]["handlers"], ["collector"])
+        self.assertTrue(rows["t.job"]["active"])
+        # dismissed: no longer a problem; a run that is fine: none either
+        self.assertTrue(await self.s.scheduler.dismiss(probs["t.orphan"]["id"]))
+        self.assertNotIn("t.orphan", {p["schedule"] for p in await self.s.scheduler.problems()})
+        state["fail"] = False
+        await self.s.scheduler.run_now("t.job")
+        rs = await runs_of("t.job", 2)
+        self.assertEqual(rs[0]["status"], "ok")
+        self.assertEqual((await self.s.scheduler.run(rs[0]["id"]))["outcomes"][0]["result"], '{"fetched": 3}')
+        self.assertNotIn("t.job", {p["schedule"] for p in await self.s.scheduler.problems()})
+        # off: not a problem, and not run
+        await self.s.scheduler.set_enabled("t.job", False)
+        self.assertEqual({r["name"]: r for r in await self.s.scheduler.rows()}["t.job"]["enabled"], 0)

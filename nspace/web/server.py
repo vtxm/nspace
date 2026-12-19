@@ -198,8 +198,31 @@ def make_app(service) -> web.Application:
         return _json(await s.scheduler.rows())
 
     async def schedule_run(req):
-        await s.scheduler.run_now(req.match_info["name"])
+        try:
+            await s.scheduler.run_now(req.match_info["name"])
+        except KeyError:
+            return _json({"error": f"no active schedule {req.match_info['name']}"}, 404)
         return _json({"started": True}, 202)
+
+    async def schedule_runs(req):
+        q = req.query
+        return _json(await s.scheduler.runs(req.match_info["name"], int(q.get("limit", 50)),
+                                            int(q["before"]) if q.get("before") else None))
+
+    async def schedule_enabled(req):
+        b = await _body(req)
+        await s.scheduler.set_enabled(req.match_info["name"], bool(b.get("enabled")))
+        return _json({"ok": True})
+
+    async def schedule_run_get(req):
+        r = await s.scheduler.run(int(req.match_info["id"]))
+        return _json(r) if r else _json({"error": "no such run"}, 404)
+
+    async def problems(req):
+        return _json({"problems": await s.scheduler.problems()})
+
+    async def problem_dismiss(req):
+        return _json({"dismissed": await s.scheduler.dismiss(req.match_info["id"])})
 
     async def plugins(req):
         return _json(s.plugins.info())
@@ -229,6 +252,11 @@ def make_app(service) -> web.Application:
     r.add_get("/api/job-kinds", job_kinds)
     r.add_get("/api/schedules", schedules)
     r.add_post("/api/schedules/{name}/run", schedule_run)
+    r.add_get("/api/schedules/{name}/runs", schedule_runs)
+    r.add_post("/api/schedules/{name}/enabled", schedule_enabled)
+    r.add_get("/api/schedule-runs/{id}", schedule_run_get)
+    r.add_get("/api/problems", problems)
+    r.add_post("/api/problems/{id}/dismiss", problem_dismiss)
     r.add_get("/api/plugins", plugins)
     r.add_post("/api/plugins/{name}/reload", plugin_reload)
     # ------------------------------------------------------------------ secrets (names and status only; a value goes

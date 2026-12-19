@@ -54,6 +54,7 @@ EXTRA_ACTIONS = [
     ("Close Project", "", "close_project"), ("Next Project", "", "cycle_project(1)"), ("Previous Project", "", "cycle_project(-1)"),
     ("Exit and Stop Service", "Ctrl+Q, \\", "exit_stop"), ("Keys", "F1", "keys_help"),
     ("Settings: Languages and Language Servers", "", "languages"), ("Settings: Secrets", "", "secrets"),
+    ("Scheduled Tasks…", "", "scheduled_tasks"), ("Problems (failed scheduled tasks…)", "", "problems"),
     ("Find Usages: Show", "Ctrl+E, 3", "show_bottom"),
 ]
 

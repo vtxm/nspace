@@ -39,6 +39,7 @@ from nspace.ide.tui_split import Splitter
 from nspace.ide.tui_md import MdPreview, is_markdown
 from nspace.ide.tui_commit import COMMIT_CSS, CommitMixin, commit_box
 from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
+from nspace.ide.tui_tasks import TasksMixin
 
 
 def click(action: str) -> Style:
@@ -341,7 +342,7 @@ class Confirm(ModalScreen):
 
 
 # ------------------------------------------------------------------------------------------- the app
-class IdeTui(CommitMixin, Extra, App):
+class IdeTui(CommitMixin, TasksMixin, Extra, App):
     TITLE = "nspace"
     CSS = """
     Screen { layout: vertical; }
@@ -546,6 +547,8 @@ class IdeTui(CommitMixin, Extra, App):
                 self.cues.voice(getattr(self, "_vstate", None), now, bool((data or {}).get("heard")))
                 self._vstate = now
             self.render_status()
+            if ev == "service":
+                self.call_later(self.refresh_problems)
             if ev == "service" and (data or {}).get("state") == "connected" and not self._listed:
                 self._listed = True
                 self.call_later(self.plugins.load_listed)
@@ -557,6 +560,8 @@ class IdeTui(CommitMixin, Extra, App):
             self.call_later(self.render_left)
         elif ev == "plugin.event":
             self.call_later(self.on_plugin_event, data)
+        elif ev == "service.event":
+            self.on_tasks_event(data or {})
 
     async def _open_event(self, ev):
         info = next((t for t in ev["tabs"] if t["path"] == ev["path"]), {"language": "text"})
@@ -822,7 +827,8 @@ class IdeTui(CommitMixin, Extra, App):
             on = not it.get("blink") or getattr(self, "_blink_on", True)
             st = Style.parse(it.get("style") or "none") if on else Style.parse("dim")
             out.append("   ")
-            out.append(it["text"], style=st + (click(f"plugin('command:{it['command']}')") if it.get("command") else Style()))
+            act = it.get("action") or (f"plugin('command:{it['command']}')" if it.get("command") else None)
+            out.append(it["text"], style=st + (click(act) if act else Style()))
         self._blink(blinking)
         self._st_right.update(out)
 

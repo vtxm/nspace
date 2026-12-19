@@ -665,6 +665,98 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(app.screen, scr)
             self.assertEqual(sets(), [{"id": 7, "status": "dismissed"}])
 
+    async def test_scheduled_tasks_and_the_problems_light(self):
+        """File -> Scheduled Tasks: the tasks, a task's runs, a run's error and traceback; a red light in the corner
+        of the status line blinks while there are problems, a click lists them, one opens its run."""
+        from textual.widgets import OptionList
+        dismissed, ran = [], []
+        tasks = [{"name": "ci.poll", "spec": "every 5m", "owner": "ci", "enabled": 1, "active": True, "running": False,
+                  "handlers": ["ci"], "last_status": "error", "last_run": 1.7e9, "next_run": 1.7e9 + 300, "runs": 2},
+                 {"name": "core.cleanup", "spec": "every 1h", "owner": "core", "enabled": 1, "active": True,
+                  "running": False, "handlers": ["core"], "last_status": "ok", "runs": 5}]
+        runs = {"ci.poll": [{"id": 7, "name": "ci.poll", "started_at": 1.7e9, "finished_at": 1.7e9 + 1.5, "status": "error",
+                             "error": "ci: Traceback...\nRuntimeError: the build server said 503", "seen": 0},
+                            {"id": 3, "name": "ci.poll", "started_at": 1.7e9 - 300, "finished_at": 1.7e9 - 299, "status": "ok"}],
+                "core.cleanup": []}
+        problems = [{"id": "run:7", "kind": "schedule.failed", "title": "Scheduled task ci.poll failed",
+                     "detail": "RuntimeError: the build server said 503", "at": 1.7e9, "schedule": "ci.poll", "run": 7}]
+
+        async def run_get(id):
+            r = dict(next(x for v in runs.values() for x in v if x["id"] == id))
+            r["outcomes"] = [{"owner": "ci", "ok": False, "ms": 12.0, "error": "RuntimeError: the build server said 503",
+                              "traceback": "Traceback (most recent call last):\n  File poll.py\nRuntimeError: the build server said 503"}]
+            return r
+
+        async def schedules():
+            return tasks
+
+        async def schedule_runs(name, limit=50, before=None):
+            return runs[name]
+
+        async def probs():
+            return list(problems)
+
+        async def dismiss(id):
+            dismissed.append(id)
+            problems.clear()
+            return {"dismissed": True}
+
+        async def run_now(name):
+            ran.append(name)
+        self.core.schedules, self.core.schedule_runs, self.core.schedule_run_get = schedules, schedule_runs, run_get
+        self.core.problems, self.core.problem_dismiss, self.core.schedule_run_now = probs, dismiss, run_now
+        app = await self.app()
+        async with app.run_test(size=(150, 40)) as pilot:
+            await self.open(app, pilot)
+            await app.refresh_problems()
+            await pilot.pause(0.2)
+            right = app.query_one("#status-right")
+            self.assertTrue(str(right.render()).rstrip().endswith("●"))           # the light, in the very corner
+            self.assertIsNotNone(app._blink_timer)                                 # it blinks
+            # a click on the light: the problems; Enter: its run in the task manager
+            await pilot.click("#status-right", offset=(right.region.width - 2, 0))
+            await pilot.pause(0.3)
+            self.assertEqual(type(app.screen).__name__, "Picker")
+            await pilot.press("enter")
+            await pilot.pause(0.5)
+            t = app.screen
+            self.assertEqual(type(t).__name__, "TasksScreen")
+            self.assertEqual(t.cur, "ci.poll")
+            self.assertEqual(t.run_id, 7)
+            self.assertIn("Handlers", str(t.query_one("#tk-head").render()))
+            out = str(t.query_one("#tk-out").render())
+            self.assertIn("RuntimeError: the build server said 503", out)
+            self.assertIn("Traceback (most recent call last)", out)
+            self.assertEqual(t.query_one("#tk-runs", OptionList).option_count, 2)
+            await pilot.press("r")
+            await pilot.pause(0.2)
+            self.assertEqual(ran, ["ci.poll"])
+            await pilot.press("d")                  # asked first; Keep (the focus starts there): nothing
+            await pilot.pause(0.2)
+            self.assertEqual(type(app.screen).__name__, "Confirm")
+            await pilot.press("enter")
+            await pilot.pause(0.2)
+            self.assertEqual(dismissed, [])
+            await pilot.press("d", "y")
+            await pilot.pause(0.3)
+            self.assertEqual(dismissed, ["run:7"])
+            # the service says the problems changed: the light goes out, nothing blinks any more
+            app.on_core("service.event", {"topic": "problems.changed", "data": {"count": 0}})
+            await pilot.pause(0.3)
+            self.assertNotIn("●", str(right.render()))
+            self.assertIsNone(app._blink_timer)
+            await pilot.press("escape")
+            await pilot.pause(0.2)
+            # the menu: File -> Scheduled Tasks…
+            await pilot.press("alt+f")
+            await pilot.pause(0.2)
+            ol = app.screen.query_one(OptionList)
+            i = next(i for i in range(ol.option_count) if "Scheduled Tasks" in str(ol.get_option_at_index(i).prompt))
+            ol.highlighted = i
+            await pilot.press("enter")
+            await pilot.pause(0.4)
+            self.assertEqual(type(app.screen).__name__, "TasksScreen")
+
     async def test_a_tickets_autofix_in_the_terminal_as_in_the_window(self):
         """Auto-fix had no switch in the terminal: on/off, the session it sends to, what the collectors sent."""
         calls = []
