@@ -25,5 +25,7 @@ time.sleep(float(os.environ.get("FAKE_CLAUDE_SLEEP", "0")))
 with open(d / f"{sid}.jsonl", "a", encoding="utf-8") as f:
     f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": f"done: {prompt[:40]}"}],
                                                          "stop_reason": "end_turn"}, "timestamp": ts()}) + "\n")
+if os.environ.get("FAKE_CLAUDE_BIG"):          # one stream-json line over asyncio's 64 KiB (a long summary)
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "x" * 200_000}]}}), flush=True)
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": sid,
                   "total_cost_usd": 0}), flush=True)

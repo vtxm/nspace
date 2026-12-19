@@ -86,6 +86,9 @@ def as_instruction(text: str, known: set[str]) -> str:
 
 
 # ---------------------------------------------------------------------------------------------- the runner
+# one line of stream-json is one event: a whole tool result or a long answer (a summary) goes over asyncio's 64 KiB
+LINE_LIMIT = 64 * 1024 * 1024
+
 class Runner:
     """The turns of the sessions nspace started, one process per session at a time."""
 
@@ -120,7 +123,8 @@ class Runner:
         if os.name == "nt":
             kw["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = await asyncio.create_subprocess_exec(*args, cwd=cwd, stdin=asyncio.subprocess.PIPE,
-                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **kw)
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                                                    limit=LINE_LIMIT, **kw)
         self.procs[sid] = proc
         t = asyncio.create_task(self._wait(sid, proc, text))
         self.tasks.add(t)

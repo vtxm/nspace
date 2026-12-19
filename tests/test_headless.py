@@ -46,7 +46,7 @@ class SkillsTest(unittest.TestCase):
 class HeadlessSessionTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.s, self.tmp = make_service({"agent": {"claude_bin": [sys.executable, FAKE]}})
-        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "FAKE_CLAUDE_LOG", "FAKE_CLAUDE_SLEEP")}
+        self.env = {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "FAKE_CLAUDE_LOG", "FAKE_CLAUDE_SLEEP", "FAKE_CLAUDE_BIG")}
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.tmp / "claude")
         os.environ["FAKE_CLAUDE_LOG"] = str(self.tmp / "calls.jsonl")
         os.environ["FAKE_CLAUDE_SLEEP"] = "1.5"
@@ -103,6 +103,18 @@ class HeadlessSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat["sent"], [])                                       # shown once: from the transcript
         self.assertFalse(chat["headless"]["running"])
         self.assertEqual(chat["headless"]["last"]["exit"], 0)
+
+    async def test_an_output_line_over_64k_is_not_a_failure(self):
+        """"Separator is not found, and chunk exceed the limit": a summary's turn ended fine but looked failed."""
+        os.environ["FAKE_CLAUDE_SLEEP"] = "0"
+        os.environ["FAKE_CLAUDE_BIG"] = "1"
+        sid = (await self.ctx.call_rpc("start", {"root": str(self.proj), "text": "summarize"}))["id"]
+        await self.until(lambda: len(self.calls()) == 1)
+        await self.until(lambda: not self.s.headless_runner.running(sid))
+        await asyncio.sleep(0.2)
+        last = (await self.ctx.call_rpc("chat", {"id": sid}))["headless"]["last"]
+        self.assertEqual(last["exit"], 0, last)
+        self.assertNotIn("error", last)
 
     async def test_stop_and_mode(self):
         os.environ["FAKE_CLAUDE_SLEEP"] = "30"
