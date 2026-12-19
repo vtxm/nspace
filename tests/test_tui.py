@@ -257,7 +257,14 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             "        yield Static('mine', id='mine')\n"
             "def activate(tui):\n"
             "    tui.screens.register('mine', title='Mine', key='6', create=lambda api, **a: S())\n"
-            "    tui.commands.register('mine.hello', title='Mine: Hello', run=lambda who='you', **a: {'hello': who})\n")
+            "    tui.commands.register('mine.hello', title='Mine: Hello', run=lambda who='you', **a: {'hello': who})\n"
+            "    async def boom(**a):\n"
+            "        raise RuntimeError('boom')\n"
+            "    tui.commands.register('mine.boom', title='Mine: Boom', run=boom)\n"
+            "    tui.commands.register('mine.pick', title='Mine: Pick', run=lambda **a: tui.ui.pick('P', lambda q: _rows(), "
+            "lambda r, q: r, lambda r: boom()))\n"
+            "async def _rows():\n"
+            "    return ['one']\n")
         (d / "bad.py").write_text("def activate(tui):\n    raise ValueError('broken')\n")
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
@@ -267,6 +274,15 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await app.ide_command("ide.command", {"id": "mine.hello", "args": {"who": "agent"}}), {"hello": "agent"})
             self.assertNotIn(("6", "Mine", "plugin('screen:mine')"), app.panels())   # 6 is the visualizer's: Mine is in F1
             self.assertIn(("Mine", "", "screen:mine"), app.plugins.actions())
+            app.action_plugin("command:mine.boom")                            # a plugin's error is not the IDE's end
+            await pilot.pause(0.3)
+            self.assertTrue(app.is_running)
+            self.assertIn("boom", " ".join(str(n.message) for n in app._notifications))
+            app.action_plugin("command:mine.pick")                            # nor in what its picker runs
+            await pilot.pause(0.3)
+            await pilot.press("enter")
+            await pilot.pause(0.3)
+            self.assertTrue(app.is_running)
             await app.plugins.do("screen:mine")
             await pilot.pause(0.2)
             self.assertEqual(str(app.screen.query_one("#mine").render()), "mine")

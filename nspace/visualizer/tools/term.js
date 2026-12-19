@@ -251,7 +251,8 @@ out.on('resize', () => { out.write('\x1b[2J'); fresh = true; });
 function onKey(s) {
   const u = st.cam.user;
   touched = true;
-  if (s === 'q' || s === 'Q' || s === '\x03' || s === '\x1b') return quit();
+  // Q (й in the Russian layout), Esc, Ctrl+C; also as the kitty keyboard protocol sends them (CSI 27 u, CSI 99;5 u)
+  if (s === 'q' || s === 'Q' || s === 'й' || s === 'Й' || s === '\x03' || s === '\x1b' || /^\x1b\[(27|99;5|1081)(;\d+)?u$/.test(s)) return quit();
   if (s === ' ') { if (k >= n) goTo(0); playing = !playing; if (!playing) hush(); else { t = 0; said = -1; } }
   else if ((s === 'v' || s === 'V' || s === 'м' || s === 'М') && VOICE && PLAYER) { voiceOn = !voiceOn; if (!voiceOn) hush(); else said = -1; }
   else if (s === '\x1b[C') { goTo(k + 1); playing = false; }

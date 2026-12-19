@@ -131,7 +131,7 @@ class _Ui:
     def pick(self, title: str, source: Callable, render: Callable, take: Callable, allow_empty: bool = True):
         """The quick picker: source(query) -> rows (async), render(row, query) -> text, take(row)."""
         app = self.api.app
-        app._pick(title, source, render, lambda r: app.call_later(self.api._guard(take), r), allow_empty=allow_empty)
+        app._pick(title, source, render, lambda r: self.api.host.fire(self.api._guard(take), r), allow_empty=allow_empty)
 
     async def prompt(self, title: str, value: str = "") -> str | None:
         from nspace.ide.tui import Prompt
@@ -179,15 +179,27 @@ class TuiApi:
                     return await fn(*a, **kw)
                 except Exception as e:  # noqa: BLE001
                     host.report(name, e)
+                    e._nspace_reported = True
                     raise
             return wa
 
         def w(*a, **kw):
             try:
-                return fn(*a, **kw)
+                r = fn(*a, **kw)
             except Exception as e:  # noqa: BLE001
                 host.report(name, e)
+                e._nspace_reported = True
                 raise
+            if inspect.isawaitable(r):          # a lambda that returns a coroutine: its errors are the plugin's too
+                async def later():
+                    try:
+                        return await r
+                    except Exception as e:  # noqa: BLE001
+                        host.report(name, e)
+                        e._nspace_reported = True
+                        raise
+                return later()
+            return r
         return w
 
     async def rpc(self, plugin: str, method: str, args: dict | None = None):
@@ -209,13 +221,7 @@ class TuiApi:
         self.core.save_soon()
 
     async def run_external(self, argv: list[str], cwd: str | None = None, env: dict | None = None, banner: str = "") -> int:
-        app = self.app
-        with app.suspend():
-            if banner:
-                print(f"\n  {banner}\n", flush=True)
-            code = await asyncio.to_thread(subprocess.call, argv, cwd=cwd, env={**os.environ, **(env or {})})
-        app.refresh()
-        return code
+        return await self.host.run_external(argv, cwd=cwd, env=env, banner=banner)
 
 
 class TuiPlugins:
@@ -228,6 +234,71 @@ class TuiPlugins:
         self.screens: dict[str, ScreenSpec] = {}
         self.handlers: dict[tuple[str, str], list[Callable]] = {}
         self.errors: list[tuple[str, str]] = []
+        self.external: set[subprocess.Popen] = set()
+
+    # ---------------------------------------------------------------- running plugin code from the UI
+    def fire(self, fn: Callable, *a, **kw):
+        """Runs a plugin's callback from a key, a click or a picker: an async one in a worker of its own, so the IDE
+        keeps handling its messages, and an error in it is reported, never the IDE's end (Textual quits on an error
+        that reaches a message handler or a worker with exit_on_error)."""
+        try:
+            r = fn(*a, **kw)
+        except Exception as e:  # noqa: BLE001
+            return self._failed(e)
+        if inspect.isawaitable(r):
+            async def run():
+                try:
+                    await r
+                except Exception as e:  # noqa: BLE001
+                    self._failed(e)
+            self.app.run_worker(run(), group="plugins", exit_on_error=False)
+
+    def _failed(self, e: BaseException):
+        if not getattr(e, "_nspace_reported", False):      # _guard has shown and logged the plugin's own errors
+            self.app.notify(f"{type(e).__name__}: {e}", severity="error", timeout=10)
+
+    async def run_external(self, argv: list[str], cwd: str | None = None, env: dict | None = None, banner: str = "") -> int:
+        """A program in this terminal while the IDE steps aside. Ctrl+C there is the program's: the IDE ignores it
+        meanwhile (asyncio would cancel the IDE on it); the program goes when the IDE goes, never left behind."""
+        import signal
+        app = self.app
+        prev = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        p = None
+        try:
+            with app.suspend():
+                if banner:
+                    print(f"\n  {banner}\n", flush=True)
+                p = subprocess.Popen(argv, cwd=cwd, env={**os.environ, **(env or {})})
+                self.external.add(p)
+                try:
+                    return await asyncio.to_thread(p.wait)
+                finally:
+                    if p.poll() is None:
+                        self._stop(p)
+        finally:
+            if p is not None:
+                self.external.discard(p)
+            signal.signal(signal.SIGINT, prev)
+            app.refresh()
+
+    @staticmethod
+    def _stop(p: subprocess.Popen):
+        try:
+            p.terminate()
+            p.wait(timeout=3)
+        except Exception:  # noqa: BLE001
+            try:
+                p.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def stop_external(self):
+        """At the IDE's end, however it ends: the programs it runs in this terminal end with it."""
+        for p in list(self.external):
+            if p.poll() is None:
+                self._stop(p)
+        self.external.clear()
 
     # ---------------------------------------------------------------- loading
     def system(self) -> list[tuple[str, str]]:
@@ -318,13 +389,9 @@ class TuiPlugins:
             return
         if topic.startswith("ui."):
             plugin, sub, data = d.get("plugin"), d.get("topic"), d.get("data")
-            for fn in list(self.handlers.get((plugin, sub), [])) + list(self.handlers.get((plugin, "*"), [])):
-                try:
-                    r = fn(data) if (plugin, sub) in self.handlers and fn in self.handlers[(plugin, sub)] else fn(data, sub)
-                    if inspect.isawaitable(r):
-                        asyncio.ensure_future(r)
-                except Exception:  # noqa: BLE001
-                    pass
+            own = list(self.handlers.get((plugin, sub), []))
+            for fn in own + list(self.handlers.get((plugin, "*"), [])):
+                self.fire(fn, data) if fn in own else self.fire(fn, data, sub)
 
     # ---------------------------------------------------------------- screens and commands
     def show_screen(self, id: str, **args):

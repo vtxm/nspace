@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import os
+import sys
 from dataclasses import dataclass, field
 
 from rich.style import Style
@@ -1152,5 +1153,29 @@ def render_diff(left: str, right: str, lt: str, rt: str) -> tuple[Text, list[int
 
 def run(paths: list[str]) -> int:
     core = IdeCore()
-    IdeTui(core, paths).run()
+    app = IdeTui(core, paths)
+    try:
+        app.run()
+    finally:
+        app.plugins.stop_external()     # a player or a shell it started does not outlive it in this terminal
+    err = getattr(app, "_exception", None)
+    if err is not None:
+        _log_crash(err)
+        return 1
     return 0
+
+
+def _log_crash(err: BaseException):
+    """Textual prints the traceback into the terminal, where a program run after it may hide it: keep it in the log."""
+    import datetime
+    import traceback as tb
+    from nspace import paths as npaths
+    try:
+        d = npaths.log_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / "tui.log", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} the terminal IDE ended on an error\n")
+            f.write("".join(tb.format_exception(type(err), err, err.__traceback__)) + "\n")
+        print(f"\nThe terminal IDE ended on an error; the traceback is in {d / 'tui.log'}", file=sys.stderr)
+    except Exception:  # noqa: BLE001
+        pass

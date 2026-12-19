@@ -623,7 +623,7 @@ class Extra:
 
     # ---------------------------------------------------------------- the plugins (tui_host.py)
     def action_plugin(self, what: str):
-        self.call_later(self.plugins.do, what)
+        self.plugins.fire(self.plugins.do, what)
 
     def show_tree(self, title: str, roots: list[dict]):
         """A plugin's tree in the bottom panel: {label, path, line, children, expand}; Enter on a node with a path opens it."""
