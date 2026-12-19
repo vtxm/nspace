@@ -2324,8 +2324,10 @@ const appearance = {
     st.setProperty('--ui-size', `${c.uiSize}px`);
     let vs = document.getElementById('view-fonts');
     if (!vs) { vs = document.createElement('style'); vs.id = 'view-fonts'; document.head.appendChild(vs); }
-    vs.textContent = Object.entries(c.views).map(([id, px]) =>
-      `.view[data-view="${CSS.escape(id)}"] { font-size: ${px}px; --ed-size: ${px}px; }`).join('\n');
+    // a screen (another view of the whole window) is 'screen:<id>'
+    vs.textContent = Object.entries(c.views).map(([id, px]) => (id.startsWith('screen:')
+      ? `#screen > .screen[data-screen="${CSS.escape(id.slice(7))}"] { font-size: ${px}px; }`
+      : `.view[data-view="${CSS.escape(id)}"] { font-size: ${px}px; --ed-size: ${px}px; }`)).join('\n');
     try { localStorage.setItem('nspace-appearance', JSON.stringify(c)); } catch (e) { /* */ }
     // CodeMirror measures lines once; a new font means a new measure
     for (const t of S.tabs.values()) { try { t.editor?.view?.requestMeasure(); } catch (e) { /* */ } }
@@ -2352,8 +2354,8 @@ function viewFontSize(id, d, el) {
     views[id] = Math.min(40, Math.max(8, Math.round((now + d * 0.5) * 2) / 2));
   }
   appearance.set({ views });
-  const v = dock.views.get(id);
-  status(`${v?.title || id}: font ${views[id] ? `${views[id]}px` : 'as the interface'}`);
+  const v = id.startsWith('screen:') ? screens.list().find((x) => `screen:${x.id}` === id) : dock.views.get(id);
+  status(`${v?.title || id}: font ${views[id] ? `${views[id]}px` : v?.fontSize ? `${v.fontSize}px (the plugin's)` : 'as the interface'}`);
 }
 function fontSize(which, d) {
   const k = which === 'ui' ? 'uiSize' : 'editorSize';
@@ -2384,6 +2386,9 @@ function appearanceSection(el) {
       ${[...dock.views.values()].sort((x, y) => String(x.title).localeCompare(String(y.title))).map((v) =>
         `<label>${esc(v.title || v.id)}</label><span><input data-view="${esc(v.id)}" type="number" min="8" max="40" step="0.5"
           placeholder="${a.uiSize}" value="${a.views?.[v.id] ?? ''}"> px</span>`).join('')}
+      ${screens.list().length ? `<div class="set-sec">Screens <span class="mut">(empty: the plugin's size; Ctrl+wheel over a screen)</span></div>` : ''}
+      ${screens.list().map((v) => `<label>${esc(v.title || v.id)}</label><span><input data-view="screen:${esc(v.id)}" type="number"
+          min="8" max="40" step="0.5" placeholder="${v.fontSize || a.uiSize}" value="${a.views?.[`screen:${v.id}`] ?? ''}"> px</span>`).join('')}
     </div>
     <div class="set-prev"><div class="mut">Preview</div><pre class="set-code">public CompletableFuture&lt;Reply&gt; onPing(Ping m) {
     return CompletableFuture.supplyAsync(() -&gt; handle(m), pool); // 0O 1lI {}[]
@@ -3143,6 +3148,8 @@ window.addEventListener('wheel', (e) => {
   if (!(e.ctrlKey || e.metaKey)) return;
   const view = e.target.closest?.('.view[data-view]');
   if (view && !view.classList.contains('results')) { e.preventDefault(); viewFontSize(view.dataset.view, e.deltaY < 0 ? 1 : -1, view); return; }
+  const scr = e.target.closest?.('#screen > .screen[data-screen]');
+  if (scr) { e.preventDefault(); viewFontSize(`screen:${scr.dataset.screen}`, e.deltaY < 0 ? 1 : -1, scr); return; }
   if (!e.target.closest?.('.cm-editor')) return;
   e.preventDefault();
   fontSize('editor', e.deltaY < 0 ? 1 : -1);

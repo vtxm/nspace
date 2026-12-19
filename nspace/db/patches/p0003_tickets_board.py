@@ -94,6 +94,7 @@ CREATE TABLE ticket_filters (
     rules       TEXT,                     -- JSON [{field, op: eq|ne|in|contains|empty|set, value}], all must hold
     tracker     TEXT,                     -- jira | youtrack | github | ...
     query       TEXT,                     -- the tracker's query (JQL...)
+    view        TEXT NOT NULL DEFAULT 'board',   -- board: the board narrowed by it | list: a list of the tickets it selects
     sort        INTEGER NOT NULL DEFAULT 0,
     last_run    REAL,
     last_error  TEXT,
@@ -131,7 +132,27 @@ CREATE TABLE attention_queue (
 );
 CREATE INDEX attention_open ON attention_queue(status, pos);
 CREATE INDEX attention_ticket ON attention_queue(ticket_key, status);
-CREATE UNIQUE INDEX attention_dedupe ON attention_queue(ticket_key, dedupe) WHERE status = 'open' AND dedupe IS NOT NULL
+CREATE UNIQUE INDEX attention_dedupe ON attention_queue(ticket_key, dedupe) WHERE status = 'open' AND dedupe IS NOT NULL;
+
+-- ticket candidates: something happened somewhere (an alert, a failed nightly build, a message in a chat, a log line)
+-- and a plugin suggests a ticket for it; the user reads it and acts by the plugin's buttons, or dismisses it
+CREATE TABLE ticket_candidates (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT NOT NULL,
+    body        TEXT,                     -- what happened, markdown
+    source      TEXT,                     -- the plugin (or session) that found it
+    url         TEXT,                     -- where it happened
+    project     TEXT,                     -- a suggested tracker project / component
+    actions     TEXT,                     -- JSON [{title, kind: agent|command|tool|rpc|url, target?, text?, args?, color?}]
+    data        TEXT,                     -- JSON: anything else of the plugin's
+    dedupe      TEXT,                     -- one candidate per dedupe key: a plugin re-adding it updates it
+    status      TEXT NOT NULL DEFAULT 'open',    -- open | dismissed | done (a ticket was made: ticket_key)
+    ticket_key  TEXT,
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
+CREATE INDEX ticket_candidates_open ON ticket_candidates(status, created_at);
+CREATE UNIQUE INDEX ticket_candidates_dedupe ON ticket_candidates(dedupe) WHERE dedupe IS NOT NULL
 """
 
 

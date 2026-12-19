@@ -136,6 +136,9 @@ export function activate(ide) {
   ide.screens.register('my.screen', { title: 'My Screen', icon: '▦', keys: 'Ctrl+Alt+M',
     create(el, screen) { /* any DOM; screen.close() goes back */ return { dispose() {}, shown() {}, hidden() {}, focus() {} }; } });
   ide.screens.show('my.screen'); ide.screens.hide(); ide.screens.toggle('my.screen'); ide.screens.current();
+  // its font: fontSize (px) in the spec or later ide.screens.update(id, { fontSize }) - take it from the plugin's own
+  // setting ([plugins.<name>] font_size, read by an rpc); the user's size for the screen (Settings -> Appearance,
+  // Ctrl+wheel over it) wins. Size everything in the screen in em so it follows.
 
   ide.appearance.get();                   // {theme, editorFont, editorSize, lineHeight, uiFont, uiSize}
   ide.appearance.set({ editorSize: 15 }); ide.appearance.on((a) => {});   // changed by the user or the agent

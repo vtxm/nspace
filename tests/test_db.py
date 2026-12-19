@@ -19,7 +19,7 @@ class MigrateTest(unittest.TestCase):
         self.assertEqual(migrate(self.db), (3, 3))
         tables = {r["name"] for r in self.db.query("SELECT name FROM sqlite_master WHERE type='table'")}
         for t in ("events", "jobs", "schedules", "records", "props", "blobs", "tickets", "sessions", "inbox",
-                  "ticket_tracks", "ticket_state", "attention_queue", "ticket_actions"):
+                  "ticket_tracks", "ticket_state", "attention_queue", "ticket_actions", "ticket_candidates"):
             self.assertIn(t, tables)
 
     def test_new_patch_applies_on_old_db(self):

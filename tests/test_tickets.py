@@ -92,6 +92,45 @@ class TicketsBoardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t["substatus"], "re_review")
         self.assertEqual(t["queue"][0]["reason"], "the author fixed the comments")
 
+    async def test_list_filter_and_candidates(self):
+        await self.call("config_set", table="columns", rows=[{"id": "doing", "title": "Doing", "statuses": ["In Progress"]}])
+        # a list filter: its tickets in one list, a status no column takes included (A-3 is Closed)
+        await self.call("filter_save", id="all_mine", title="All mine", view="list",
+                        rules=[{"field": "assignee", "value": "me.j"}])
+        b = await self.call("board", filter="all_mine")
+        self.assertEqual(b["view"], "list")
+        self.assertEqual(b["lanes"], [])
+        self.assertEqual(sorted(t["key"] for t in b["list"]), ["A-1", "A-3"])
+        self.assertEqual(b["filters"][0]["view"], "list")
+        self.assertEqual((await self.call("board"))["view"], "board")
+
+        # candidates: a plugin suggests, the same dedupe updates; buttons run; dismissed / done
+        c = await self.s.tools.call("tickets_candidate_add", {
+            "title": "Nightly build red 3 times", "body": "## What\n`OrderTest` fails", "source": "ci", "dedupe": "nightly",
+            "actions": [{"title": "Ask the agent", "kind": "agent", "text": "Look at {title}"},
+                        {"title": "Open", "kind": "url", "target": "https://ci/{data.build}"}],
+            "data": {"build": 42}}, None)
+        self.assertTrue(c["added"])
+        again = await self.call("candidate_add", title="Nightly build red 4 times", dedupe="nightly", source="ci")
+        self.assertFalse(again["added"])
+        self.assertEqual(again["id"], c["id"])
+        b = await self.call("board")
+        self.assertEqual([x["title"] for x in b["candidates"]], ["Nightly build red 4 times"])
+        await self.call("candidate_add", title="Nightly build red 3 times", body="## What", dedupe="nightly",
+                        actions=[{"title": "Ask the agent", "kind": "agent", "text": "Look at {title}"},
+                                 {"title": "Open", "kind": "url", "target": "https://ci/{data.build}"}], data={"build": 42})
+        full = await self.call("candidate", id=c["id"])
+        self.assertEqual(full["actions"][0]["color"], "#8b5cf6")          # to the agent: violet
+        self.assertEqual(await self.call("candidate_action", id=c["id"], index=0),
+                         {"kind": "agent", "text": "Look at Nightly build red 3 times"})
+        self.assertEqual((await self.call("candidate_action", id=c["id"], index=1))["url"], "https://ci/42")
+        await self.call("candidate_set", id=c["id"], status="done", ticket_key="B-9")
+        b = await self.call("board")
+        self.assertEqual(b["candidates"], [])
+        self.assertIn("candidate", (await self.call("ticket", key="B-9"))["sources"])
+        await self.call("candidate_add", title="x", dedupe="nightly")      # seen again: stays done
+        self.assertEqual((await self.call("candidates"))["candidates"], [])
+
     async def test_attention_follows_the_substatus(self):
         """The state machine: loud sub-status -> queued; seen -> out until it changes or is renewed; quiet -> out."""
         await self.call("config_set", table="substatuses", rows=[

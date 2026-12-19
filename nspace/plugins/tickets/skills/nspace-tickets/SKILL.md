@@ -20,6 +20,7 @@ Change both through tools - never nspace's own code.
 | `ticket_tracks` (ticket_key, source, reason, ref, expires_at) | collectors, `tickets_track` | why a ticket is on the board besides being mine (review, watch, filter:<id>) |
 | `ticket_state` (substatus, note, autofix, hidden) | the user, `tickets_set` | the user's own state |
 | `attention_queue` | `tickets_queue_add` | "needs attention" |
+| `ticket_candidates` (title, body, source, url, project, actions, dedupe, status) | `tickets_candidate_add` | "ticket candidates": things that may deserve a ticket |
 | `ticket_columns`, `ticket_substatuses`, `ticket_fields`, `ticket_filters`, `ticket_actions` | `plugin_call('tickets', 'config_set', ...)` | the board's configuration |
 
 ## Configure (plugin_call("tickets", method, args))
@@ -34,7 +35,8 @@ Change both through tools - never nspace's own code.
 - filters: local `{title, rules: [{field, op: eq|ne|in|nin|contains|empty|set, value}]}` (fields: ticket columns,
   `sources`, `substatus`, `autofix`, `mine`, `data.<x>`), or tracker `{title, tracker: "jira", query: "JQL"}` via
   `filter_save` - it emits `tickets.filter.run {filter, source}`; the collector runs the query and tracks each hit with
-  `source = "filter:<id>"` (with a ttl so stale hits go away).
+  `source = "filter:<id>"` (with a ttl so stale hits go away). `view: "list"` makes a filter a list of the tickets it
+  selects (any status, a row per ticket) instead of the board narrowed by it.
 - actions (buttons): `{title, kind: agent | command | tool | rpc | url, target, args, color, place: card|modal|both,
   rules}`. agent: `target` is a prompt with `{key} {title} {url} {status} {substatus} {reason} {data.x}`, sent to the
   ticket's session (violet by default); command: an IDE command id; tool: an MCP tool; rpc: `plugin.method`; url: a link.
@@ -49,6 +51,16 @@ Change both through tools - never nspace's own code.
    one-off reaction with no sub-status: `tickets_queue_add(key, reason, dedupe="...", actions=[...])`.
 5. Auto-fix: `tickets.autofix.needed {key, pr, ci_state, url, sessions}` is emitted when a ticket with auto-fix on
    gets a failed CI; a plugin subscribes and acts (send the failure to the session with `ctx.agent.send`).
+
+6. Ticket candidates: when something happened that may deserve a ticket (an alert, a red nightly build, a chat
+   message, a log error), `tickets_candidate_add(title, body, url, project, dedupe, actions)`. The body is markdown:
+   what happened and why it may need a ticket. `actions` are the buttons of its window, the plugin's own: `{title,
+   kind: agent (text: a prompt, {title} {body} {data.x}) | command | tool | rpc | url, target, args, color}` - e.g.
+   "Create in Jira" (rpc of the collector), "Ask the agent to investigate" (agent: violet). After making the ticket,
+   `plugin_call('tickets', 'candidate_set', {id, status: 'done', ticket_key})`: the ticket goes onto the board.
+
+The screen's font is `[plugins.tickets] font_size` (px); the user's own size (Settings -> Appearance) wins.
+Everything that addresses the agent is violet (#8b5cf6): agent actions, "Send to agent", the auto-fix switch.
 
 Secrets (tracker tokens) are declared in the collector (`SECRETS`), never put in files or the chat.
 

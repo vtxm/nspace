@@ -23,6 +23,11 @@ rpc (the window; the agent: plugin_call('tickets', ...)):
   queue  queue_add {key, reason, actions?, source?, dedupe?}  queue_move {id, to: top|bottom}  queue_seen {id | key}
   track {key, source, reason?, ref?, ttl?}  untrack {key, source}  hide {key, hidden}
   set_state {key, substatus?, note?, renew?, autofix?}  reconcile
+  candidates  candidate {id}  candidate_add {title, body?, source?, url?, project?, actions?, data?, dedupe?}
+  candidate_set {id, status: open|dismissed|done, ticket_key?}
+
+Ticket candidates: a plugin found something that may deserve a ticket (an alert, a failed nightly build, a chat
+message); the window lists them under "Ticket candidates", shows the body and the plugin's own buttons.
 
 The attention queue is a state machine over the sub-status (see needs_reaction): a ticket is in it while its sub-status
 is not quiet (ticket_substatuses.quiet is the white list) and the user has not marked it seen since the sub-status was
@@ -46,13 +51,14 @@ DEFAULTS = {
     # a link that opens an agent session outside nspace: {id} (session id), {app_id} (the desktop app's id), {cwd}
     "session_url": "",
     "ci_failed": ["failed", "failure", "error", "red"],
+    "font_size": 14,        # the Tickets screen's font, px (Settings -> Appearance or Ctrl+wheel over it overrides it)
 }
 
 CONFIG = {  # table -> (columns other than id/updated_at, JSON columns)
     "columns": ("ticket_columns", ("title", "statuses", "color", "sort"), ("statuses",)),
     "substatuses": ("ticket_substatuses", ("title", "color", "quiet", "description", "sort"), ()),
     "fields": ("ticket_fields", ("title", "path", "on_card", "colors", "sort"), ("colors",)),
-    "filters": ("ticket_filters", ("title", "kind", "rules", "tracker", "query", "sort"), ("rules",)),
+    "filters": ("ticket_filters", ("title", "kind", "rules", "tracker", "query", "view", "sort"), ("rules",)),
     "actions": ("ticket_actions", ("title", "kind", "target", "args", "color", "place", "rules", "sort"), ("args", "rules")),
 }
 TICKET_COLS = ("key", "tracker", "title", "status", "type", "priority", "assignee", "reporter", "component", "epic", "url",
@@ -149,7 +155,8 @@ def setup(ctx):
 
     @ctx.rpc("config")
     async def config(args, call):
-        return {**await config_all(), "me": await me_ids(), "session_url": bool(ctx.config.get("session_url"))}
+        return {**await config_all(), "me": await me_ids(), "session_url": bool(ctx.config.get("session_url")),
+                "font_size": ctx.config.get("font_size")}
 
     @ctx.rpc("config_set")
     async def config_set(args, call):
@@ -203,9 +210,10 @@ def setup(ctx):
 
     @ctx.rpc("filter_save")
     async def filter_save(args, call):
-        """A quick filter: {id?, title, kind: local, rules} or {title, kind: tracker, tracker, query}. A tracker filter is
-        run at once: the event tickets.filter.run asks the collector of that tracker."""
-        row = {k: args[k] for k in ("id", "title", "kind", "rules", "tracker", "query", "sort") if k in args}
+        """A quick filter: {id?, title, kind: local, rules} or {title, kind: tracker, tracker, query}; view: board (the
+        board narrowed by it) | list (a list of the tickets it selects). A tracker filter is run at once: the event
+        tickets.filter.run asks the collector of that tracker."""
+        row = {k: args[k] for k in ("id", "title", "kind", "rules", "tracker", "query", "view", "sort") if k in args}
         row.setdefault("kind", "tracker" if args.get("query") else "local")
         r = await config_set({"table": "filters", "rows": [row]}, call)
         fid = r["ids"][0]
@@ -328,7 +336,8 @@ def setup(ctx):
     @ctx.rpc("board")
     async def board(args, call):
         """The board: columns, lanes (the user first, then the team, then others) of cards, the people on it, the
-        configuration, the attention queue. filter: a quick filter's id; person: only that person's tickets."""
+        configuration, the attention queue, the ticket candidates. filter: a quick filter's id (a list filter gives
+        `list`: its tickets in one list, whatever their status); person: only that person's tickets."""
         cfg = await config_all()
         cards = await interesting()
         pmap = await people()
@@ -341,6 +350,7 @@ def setup(ctx):
         elif f:
             cards = [c for c in cards if passes(c, f.get("rules"))]
         columns = cfg["columns"]
+        as_list = bool(f and f.get("view") == "list")
         if not columns:      # no configuration: a column per status, in the order they come
             names = []
             for c in cards:
@@ -351,7 +361,7 @@ def setup(ctx):
         everyone: dict[str, dict] = {}
         for c in cards:
             c["column"] = column_of(c["status"], columns)
-            if c["column"] is None:            # a status no column takes: not on the board (done, closed...)
+            if c["column"] is None and not as_list:   # a status no column takes: not on the board (done, closed...)
                 continue
             who = str(c["assignee"] or "").lower()
             p = pmap.get(who)
@@ -367,11 +377,17 @@ def setup(ctx):
             lane = lanes.setdefault(pid, {"id": pid, "name": name, "me": is_me, "rank": rank, "tickets": []})
             lane["tickets"].append(c)
         order = lambda x: (x["rank"], x["name"].lower())     # noqa: E731
+        lanes_sorted = sorted(lanes.values(), key=order)
+        listed = None
+        if as_list:           # one list: queued first, then the user's, then by person; the lane's name on each
+            listed = [{**t, "assignee_name": ln["name"], "lane_me": ln["me"]} for ln in lanes_sorted for t in ln["tickets"]]
+            listed.sort(key=lambda t: (not t["queued"], not t["lane_me"]))
         return {"columns": [{k: c.get(k) for k in ("id", "title", "color")} for c in columns],
-                "lanes": sorted(lanes.values(), key=order),
+                "lanes": [] if as_list else lanes_sorted, "list": listed, "view": "list" if as_list else "board",
                 "people": sorted(everyone.values(), key=order),
                 "filters": cfg["filters"], "substatuses": cfg["substatuses"],
-                "queue": await queue_list(), "filter": args.get("filter"), "person": args.get("person"),
+                "queue": await queue_list(), "candidates": await candidate_list(),
+                "filter": args.get("filter"), "person": args.get("person"),
                 "configured": bool(cfg["columns"])}
 
     @ctx.rpc("ticket")
@@ -683,6 +699,97 @@ def setup(ctx):
             return {"kind": "url", "url": fill(a.get("target") or "", card)}
         return {"kind": "command", "command": a.get("target"), "args": targs}
 
+    # ------------------------------------------------------------------ ticket candidates
+    def candidate_row(r: dict) -> dict:
+        r = dict(r)
+        r["actions"] = [{**a, "color": a.get("color") or (AGENT_COLOR if a.get("kind") == "agent" or a.get("text") else None)}
+                        for a in _j(r.get("actions"), []) or []]
+        r["data"] = _j(r.get("data"), {})
+        return r
+
+    async def candidate_list(status: str = "open") -> list[dict]:
+        rows = await db.aquery("SELECT id, title, source, url, project, status, created_at, updated_at FROM ticket_candidates"
+                               " WHERE status = ? ORDER BY updated_at DESC, id DESC", (status,))
+        return rows
+
+    @ctx.rpc("candidates")
+    async def candidates(args, call):
+        return {"candidates": await candidate_list(args.get("status") or "open")}
+
+    @ctx.rpc("candidate")
+    async def candidate(args, call):
+        r = await db.aone("SELECT * FROM ticket_candidates WHERE id = ?", (args["id"],))
+        if not r:
+            raise KeyError(f"no candidate {args['id']}")
+        return candidate_row(r)
+
+    async def candidate_add_(args: dict, source: str) -> dict:
+        title = (args.get("title") or "").strip()
+        if not title:
+            raise ValueError("a candidate needs a title")
+        now = time.time()
+        vals = {"title": title, "body": args.get("body"), "source": args.get("source") or source, "url": args.get("url"),
+                "project": args.get("project"), "actions": dumps(args.get("actions") or []),
+                "data": dumps(args.get("data") or {}), "dedupe": args.get("dedupe") or None}
+
+        def w(c):
+            old = c.execute("SELECT id, status FROM ticket_candidates WHERE dedupe = ?", (vals["dedupe"],)).fetchone() \
+                if vals["dedupe"] else None
+            if old:         # the same thing again: updated; a dismissed one stays dismissed unless reopen
+                st = "open" if args.get("reopen") else old[1]
+                c.execute(f"UPDATE ticket_candidates SET {', '.join(f'{k} = ?' for k in vals)}, status = ?, updated_at = ?"
+                          " WHERE id = ?", (*vals.values(), st, now, old[0]))
+                return old[0], False
+            cur = c.execute(f"INSERT INTO ticket_candidates ({', '.join(vals)}, created_at, updated_at)"
+                            f" VALUES ({', '.join('?' * len(vals))}, ?, ?)", (*vals.values(), now, now))
+            return cur.lastrowid, True
+        cid, new = await db.awrite(w)
+        await changed("candidates", {"id": cid, "added": new})
+        return {"id": cid, "added": new}
+
+    @ctx.rpc("candidate_add")
+    async def candidate_add(args, call):
+        """A ticket candidate from a plugin: {title, body (markdown: what happened), source?, url?, project?, actions?
+        (its buttons: [{title, kind: agent|command|tool|rpc|url, target?, text?, args?, color?}]), data?, dedupe?}."""
+        return await candidate_add_(args, call.session_id or "user")
+
+    @ctx.rpc("candidate_set")
+    async def candidate_set(args, call):
+        """dismissed: off the list; done: a ticket was made for it (ticket_key; that ticket goes onto the board);
+        open: back on the list."""
+        status = args.get("status") or "dismissed"
+        if status not in ("open", "dismissed", "done"):
+            raise ValueError("status: open | dismissed | done")
+        key = (args.get("ticket_key") or "").strip() or None
+        await db.aexecute("UPDATE ticket_candidates SET status = ?, ticket_key = COALESCE(?, ticket_key), updated_at = ?"
+                          " WHERE id = ?", (status, key, time.time(), args["id"]))
+        if key:
+            await track_(key, "candidate", f"from a candidate #{args['id']}")
+        await changed("candidates", {"id": args["id"], "status": status})
+        return {"id": args["id"], "status": status}
+
+    @ctx.rpc("candidate_action")
+    async def candidate_action(args, call):
+        """Run a candidate's button on the backend (tool / rpc / agent); command and url are the window's."""
+        c = await candidate({"id": args["id"]}, call)
+        a = (c["actions"] or [])[int(args["index"])]
+        card = {**c, "candidate": c}
+        targs = fill_args(a.get("args") or {}, card)
+        kind = a.get("kind") or ("url" if a.get("url") else "command" if a.get("command") else "tool" if a.get("tool")
+                                 else "agent" if a.get("text") else "rpc" if a.get("rpc") else "command")
+        target = a.get("target") or a.get(kind) or a.get("command") or ""
+        if kind == "agent":
+            return {"kind": "agent", "text": fill(a.get("text") or target or "{title}\n\n{body}", card)}
+        if kind == "tool":
+            return {"kind": "tool", "result": await s.tools.call(target, targs, call)}
+        if kind == "rpc":
+            plugin, _, method = target.partition(".")
+            return {"kind": "rpc", "result": await s.tools.call("plugin_call", {"plugin": plugin, "method": method,
+                                                                                "args": targs}, call)}
+        if kind == "url":
+            return {"kind": "url", "url": fill(target, card)}
+        return {"kind": "command", "command": target, "args": targs}
+
     # ------------------------------------------------------------------ auto-fix: a failed CI of a ticket that has it
     @ctx.subscribe("entity.prs.changed")
     async def on_pr(ev):
@@ -732,6 +839,18 @@ def setup(ctx):
         if args.get("remove"):
             return await untrack(args, call)
         return await track(args, call)
+
+    @ctx.tool("tickets_candidate_add", "Suggest a ticket to the user ('Ticket candidates' in the Tickets screen): something "
+                                       "happened (title; body: markdown, what happened and why it may need a ticket; url; "
+                                       "project). actions: the buttons the user gets in its window [{title, kind: "
+                                       "agent|command|tool|rpc|url, target?, text? (to the agent), args?, color?}]; "
+                                       "dedupe: the same thing again updates it",
+              {"title": {"type": "string"}, "body": {"type": "string"}, "url": {"type": "string"},
+               "project": {"type": "string"}, "source": {"type": "string"}, "dedupe": {"type": "string"},
+               "actions": {"type": "array", "items": {"type": "object"}}, "data": {"type": "object"}},
+              required=["title"])
+    async def t_candidate_add(args, call):
+        return await candidate_add_(args, getattr(call, "session_id", None) or "agent")
 
     @ctx.tool("tickets_set", "Set the user's own state of a ticket: substatus (an id from the board's sub-statuses, "
                              "'' to clear) with a note, autofix on/off. A sub-status that is not quiet puts the ticket into "

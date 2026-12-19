@@ -83,7 +83,7 @@ input:focus, textarea:focus { border-color: var(--acc); }
 /* a plugin's screen: another view of the whole window over the panels and the editors (they stay laid out) */
 #screen { grid-row: 2 / 5; grid-column: 1 / -1; z-index: 5; background: var(--bg); min-width: 0; min-height: 0; display: flex; }
 #screen.hidden { display: none; }
-#screen > .screen { display: none; flex: 1; min-width: 0; min-height: 0; }
+#screen > .screen { display: none; flex: 1; min-width: 0; min-height: 0; font-size: var(--screen-size, var(--ui-size)); }
 #screen > .screen.on { display: flex; }
 #app.screen-on > #left, #app.screen-on > #center, #app.screen-on > #right, #app.screen-on > #bottom,
 #app.screen-on > .splitter { visibility: hidden; }

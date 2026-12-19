@@ -464,6 +464,8 @@ export class Dock {
 // A screen is another view of the whole window: it takes the place of the panels and the editors (the menu bar and the
 // status line stay; the status line has a button per screen, the IDE's own first). One screen at a time; the IDE comes back with screens.hide() (or Esc on an empty spot, or
 // opening a file). Its DOM is made once and kept while hidden (state stays, like a view's).
+// Its font: spec.fontSize (px, the plugin's own setting) or the interface's; the user's size for it (Settings ->
+// Appearance, Ctrl+wheel over it: appearance.views['screen:<id>']) wins. Sizes in a screen go in em.
 export class Screens {
   constructor(deps) {
     this.d = deps;                // {app, el (the screen's container), onError(owner, e), onChange(id|null)}
@@ -492,6 +494,7 @@ export class Screens {
       s.el = document.createElement('div');
       s.el.className = 'screen';
       s.el.dataset.screen = id;
+      this._font(s);
       this.d.el.appendChild(s.el);
       try { s.inst = s.spec.create(s.el, { id, close: () => this.hide(), setTitle: (t) => { s.title = t; } }) || {}; }
       catch (e) { this.d.onError(s.owner, e); s.inst = {}; }
@@ -518,11 +521,25 @@ export class Screens {
     this.d.onChange?.(null);
     this.d.onList?.();
   }
+  // the plugin changes its screen: {fontSize, title, icon, keys}
+  update(id, patch = {}) {
+    const s = this.map.get(id);
+    if (!s) return;
+    Object.assign(s.spec, patch);
+    if (patch.title) s.title = patch.title;
+    this._font(s);
+    this.d.onList?.();
+  }
+  _font(s) {
+    const px = +s.spec.fontSize;
+    if (s.el) s.el.style.setProperty('--screen-size', px >= 8 && px <= 40 ? `${px}px` : 'var(--ui-size)');
+  }
   toggle(id) { this.cur === id ? this.hide() : this.show(id); }
   current() { return this.cur; }
   list() {
     return [...this.map.values()].map((s) => ({ id: s.id, title: s.title, owner: s.owner, icon: s.spec.icon || '',
-                                                 keys: s.spec.keys || '', open: this.cur === s.id }));
+                                                 keys: s.spec.keys || '', fontSize: +s.spec.fontSize || null,
+                                                 open: this.cur === s.id }));
   }
 }
 
@@ -693,6 +710,7 @@ export class PluginHost {
           return own(() => d.screens.unregister(id));
         },
         show: (id) => d.screens.show(id),
+        update: (id, patch) => d.screens.update(id, patch),     // {fontSize (px: its default), title, icon}
         hide: () => d.screens.hide(),
         toggle: (id) => d.screens.toggle(id),
         current: () => d.screens.current(),

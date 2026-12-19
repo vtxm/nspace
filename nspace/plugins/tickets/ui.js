@@ -1,6 +1,8 @@
 // Tickets: the user's own board as a screen of its own (Ctrl+Alt+T toggles it with the IDE).
-// Left: Tickets (the whole board), Quick filters (a flyout: choose, add, remove), Needs attention (the queue: a card
-// per item with its reason and buttons, ⋯: to the top / to the bottom / seen), "Queue a ticket" at the bottom.
+// Left: Tickets (the whole board), Quick filters (a flyout: choose, add, remove; a filter is the board narrowed or a
+// list of tickets), Needs attention (the queue: a card per item with its reason and buttons, ⋯: to the top / to the
+// bottom / seen), Ticket candidates (what plugins suggest a ticket for), "Queue a ticket" at the bottom.
+// The font: [plugins.tickets] font_size; the user's size for the screen (Settings -> Appearance, Ctrl+wheel) wins.
 // Right: the board - columns are statuses (the user's configuration), lanes are people (the user first, the team
 // next), people chips on top filter by person. A click on a card or on a queue item opens the ticket's window.
 // The data and the configuration are the backend's (nspace/plugins/tickets/__init__.py); the agent fills it.
@@ -13,9 +15,9 @@ const subTitle = (t, id) => (id ? t.substatuses.find((x) => x.id === id)?.title 
 const OPS = { eq: '=', ne: '≠', in: 'in', contains: 'contains', empty: 'is empty', set: 'is set' };
 
 const CSS = `
-.tk { display: flex; flex: 1; min-width: 0; min-height: 0; font-size: var(--ui-size); color: var(--fg); }
+.tk { display: flex; flex: 1; min-width: 0; min-height: 0; color: var(--fg); --line: color-mix(in srgb, var(--fg) 24%, var(--bg)); }
 .tk button { font: inherit; }
-.tk-side { width: calc(var(--ui-size) * 21); flex: none; display: flex; flex-direction: column; background: var(--panel);
+.tk-side { width: 21em; flex: none; display: flex; flex-direction: column; background: var(--panel);
   border-right: 1px solid var(--border); min-height: 0; }
 .tk-nav { padding: 8px 6px 4px; display: flex; flex-direction: column; gap: 2px; }
 .tk-nav .it { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; cursor: pointer; color: var(--fg2); }
@@ -30,9 +32,14 @@ const CSS = `
   font-size: .82em; letter-spacing: .04em; border-top: 1px solid var(--border); margin-top: 6px; }
 .tk-sec .n { background: var(--acc); color: #fff; border-radius: 10px; padding: 0 7px; font-size: .95em; letter-spacing: 0; }
 .tk-sec .n.zero { background: var(--bg3); color: var(--mut); }
-.tk-queue { flex: 1; overflow: auto; padding: 2px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
-.tk-q { position: relative; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 30px 8px 10px;
+.tk-sbody { flex: 1; overflow: auto; min-height: 0; }
+.tk-sec.fold { cursor: pointer; user-select: none; }
+.tk-sec .tw { width: 1em; }
+.tk-queue { padding: 2px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+.tk-q { position: relative; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 30px 8px 10px;
   cursor: pointer; line-height: 1.35; }
+.tk-q.cand { border-left: 3px solid #0ea5e9; }
+.tk-q .src { color: var(--mut); font-size: .88em; margin-top: 2px; }
 .tk-q:hover { border-color: var(--acc); }
 .tk-q .h { font-weight: 600; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
@@ -43,10 +50,25 @@ const CSS = `
 .tk-q .more:hover { background: var(--bg3); color: var(--fg2); }
 .tk-empty { color: var(--mut); padding: 8px 10px; line-height: 1.5; }
 .tk-acts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-.tk-act { border: 1px solid var(--c, var(--border)); color: var(--fg2); background: color-mix(in srgb, var(--c, var(--bg3)) 22%, transparent);
+.tk-act { border: 1px solid var(--c, var(--line)); color: var(--fg2); background: color-mix(in srgb, var(--c, var(--bg3)) 22%, transparent);
   border-radius: 5px; padding: 1px 8px; cursor: pointer; font-size: .9em; white-space: nowrap; }
 .tk-act:hover { background: color-mix(in srgb, var(--c, var(--bg3)) 45%, transparent); }
-.tk-add { margin: 8px auto 12px; border: 1px solid var(--border); background: var(--bg3); color: var(--fg2); border-radius: 999px;
+/* everything that goes to the agent is violet */
+.tk-agent-btn { background: ${AGENT}; border: 1px solid ${AGENT}; color: #fff; border-radius: 6px; padding: 4px 14px; cursor: pointer; font-weight: 600; }
+.tk-agent-btn:hover { background: color-mix(in srgb, ${AGENT} 85%, #fff); }
+.tk-agent-btn:disabled { opacity: .5; cursor: default; }
+.tk-agent { border: 1px solid color-mix(in srgb, ${AGENT} 55%, transparent); background: color-mix(in srgb, ${AGENT} 7%, transparent);
+  border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.tk-agent > .hd { color: color-mix(in srgb, ${AGENT} 70%, var(--fg2)); font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.tk-switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; }
+.tk-switch .tr { width: 2.6em; height: 1.4em; border-radius: 999px; background: var(--bg3); border: 1px solid var(--line); position: relative;
+  transition: background .15s; flex: none; }
+.tk-switch .tr::after { content: ''; position: absolute; top: .12em; left: .14em; width: 1.05em; height: 1.05em; border-radius: 50%;
+  background: var(--fg); transition: left .15s; }
+.tk-switch.on .tr { background: ${AGENT}; border-color: ${AGENT}; }
+.tk-switch.on .tr::after { left: 1.38em; background: #fff; }
+.tk-switch .sub { color: var(--mut); font-size: .92em; }
+.tk-add { margin: 8px auto 12px; border: 1px solid var(--line); background: var(--bg3); color: var(--fg2); border-radius: 999px;
   padding: 4px 16px; cursor: pointer; font-size: .9em; }
 .tk-add:hover { border-color: var(--acc); }
 
@@ -71,14 +93,23 @@ const CSS = `
   position: sticky; left: 0; cursor: pointer; user-select: none; }
 .tk-lane .c { color: var(--mut); font-weight: 400; }
 .tk-lane .tw { color: var(--mut); width: 1em; }
-.tk-cell { padding: 4px 5px; display: flex; flex-direction: column; gap: 6px; min-width: calc(var(--ui-size) * 17);
-  max-width: calc(var(--ui-size) * 22); background: color-mix(in srgb, var(--bg2) 50%, transparent); border-radius: 6px; margin: 0 3px; }
-.tk-card { background: var(--bg2); border: 1px solid var(--border); border-left: 3px solid var(--sub, var(--border)); border-radius: 6px;
+.tk-cell { padding: 4px 5px; display: flex; flex-direction: column; gap: 6px; min-width: 17em;
+  max-width: 22em; border-right: 1px dashed color-mix(in srgb, var(--fg) 8%, transparent); }
+.tk-card { background: var(--bg2); border: 1px solid var(--line); border-left: 3px solid var(--sub, var(--line)); border-radius: 6px;
   padding: 7px 9px; cursor: pointer; line-height: 1.35; }
 .tk-card:hover { border-color: var(--acc); border-left-color: var(--sub, var(--acc)); }
+.tk-list { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 16px; max-width: 80em; }
+.tk-li { display: grid; grid-template-columns: 7em minmax(0, 1fr) auto; gap: 4px 14px; align-items: center; background: var(--bg2);
+  border: 1px solid var(--line); border-left: 3px solid var(--sub, var(--line)); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+.tk-li:hover { border-color: var(--acc); border-left-color: var(--sub, var(--acc)); }
+.tk-li .k { color: var(--acc); font-weight: 600; }
+.tk-li .t { color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-li .who { display: inline-flex; align-items: center; gap: 6px; color: var(--mut); white-space: nowrap; }
+.tk-li .meta { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.tk-li .st { color: var(--fg); font-size: .9em; margin-right: 4px; }
 .tk-card .k { color: var(--acc); font-size: .9em; display: flex; gap: 6px; align-items: center; }
 .tk-card .k .grow { flex: 1; }
-.tk-card .k .fl { color: var(--mut); }
+.tk-card .k .fl { color: ${AGENT}; }
 .tk-card .k .q { color: #f59e0b; }
 .tk-card .t { color: var(--fg2); margin: 2px 0 4px; }
 .tk-chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -87,7 +118,7 @@ const CSS = `
 .tk-hint { padding: 30px; color: var(--fg); line-height: 1.6; max-width: 60em; }
 .tk-hint code { background: var(--bg3); padding: 0 4px; border-radius: 3px; }
 
-.tk-fly { position: absolute; z-index: 20; width: calc(var(--ui-size) * 22); background: var(--bg2); border: 1px solid var(--border);
+.tk-fly { position: absolute; z-index: 20; width: 22em; background: var(--bg2); border: 1px solid var(--line);
   border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.35); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .tk-fly .it { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 5px; cursor: pointer; }
 .tk-fly .it:hover { background: var(--hover); }
@@ -99,16 +130,26 @@ const CSS = `
 .tk-fly .sep { height: 1px; background: var(--border); margin: 4px 0; }
 
 .tk-modal-bg { position: absolute; inset: 0; z-index: 30; background: rgba(0,0,0,.35); display: flex; align-items: flex-start;
-  justify-content: center; padding-top: 6vh; }
-.tk-modal { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 16px 48px rgba(0,0,0,.45);
-  width: min(52em, 92%); max-height: 86vh; display: flex; flex-direction: column; min-height: 0; }
+  justify-content: center; padding: 4vh 0 3vh; box-sizing: border-box; }
+.tk-modal { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 16px 48px rgba(0,0,0,.45);
+  width: min(56em, 92%); max-height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.tk-modal.big { width: min(72em, 94%); height: 100%; }
 .tk-modal.small { width: min(30em, 92%); }
+.tk-tabs { display: flex; gap: 2px; padding: 0 16px; border-bottom: 1px solid var(--border); }
+.tk-tab { padding: 7px 14px; cursor: pointer; color: var(--mut); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tk-tab:hover { color: var(--fg2); }
+.tk-tab.on { color: var(--fg2); border-bottom-color: var(--acc); }
+.tk-tab .n { color: var(--mut); margin-left: 4px; }
+.tk-pane { display: none; }
+.tk-pane.on { display: flex; flex-direction: column; gap: 12px; }
+.tk-pane.md-pane.on { display: block; }
+.tk-mb.fill { flex: 1; }
 .tk-mh { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px 10px; border-bottom: 1px solid var(--border); }
 .tk-mh .k { color: var(--acc); font-weight: 600; white-space: nowrap; }
 .tk-mh .t { font-size: 1.15em; color: var(--fg2); font-weight: 600; flex: 1; }
 .tk-mh .x { border: 0; background: transparent; color: var(--mut); cursor: pointer; font-size: 1.2em; }
 .tk-mb { overflow: auto; padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
-.tk-kv { display: grid; grid-template-columns: calc(var(--ui-size) * 8) 1fr; gap: 7px 12px; align-items: baseline; }
+.tk-kv { display: grid; grid-template-columns: 8em 1fr; gap: 7px 12px; align-items: baseline; }
 .tk-kv > .l { color: var(--mut); }
 .tk-kv a, .tk-link { color: var(--acc); text-decoration: none; cursor: pointer; }
 .tk-kv a:hover, .tk-link:hover { text-decoration: underline; }
@@ -126,7 +167,10 @@ const CSS = `
 .tk-rule { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 6px; align-items: center; }
 .tk-desc { border: 1px solid var(--border); border-radius: 8px; }
 .tk-desc > summary { padding: 6px 10px; cursor: pointer; color: var(--fg2); }
-.tk-md { padding: 4px 14px 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.tk-md { padding: 4px 14px 10px; line-height: 1.55; overflow-wrap: anywhere; }
+.tk-pane.md-pane .tk-md { padding: 0 4px 10px; max-width: 60em; }
+.tk-md table { border-collapse: collapse; }
+.tk-md td, .tk-md th { border: 1px solid var(--line); padding: 2px 6px; }
 .tk-md pre { background: var(--bg2); padding: 8px; border-radius: 5px; overflow: auto; font: var(--ed-size)/var(--ed-lh) var(--ed-font); }
 .tk-md code { background: var(--bg3); padding: 0 3px; border-radius: 3px; font-family: var(--ed-font); }
 .tk-md pre code { background: none; padding: 0; }
@@ -136,6 +180,7 @@ const CSS = `
 .tk-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mut); flex: none; }
 .tk-dot.on { background: #22c55e; }
 .tk-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.tk-cand-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--mut); }
 `;
 
 // a small markdown: headings, lists, code, quotes, bold, italic, links (everything escaped first)
@@ -171,7 +216,8 @@ const hue = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charC
 const initials = (n) => String(n || '?').split(/[\s._@-]+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join('') || '?';
 const avatar = (p) => `<span class="tk-av" style="background:hsl(${hue(p.id || p.name)} 45% 42%)">${esc(initials(p.name))}</span>`;
 const ago = (t) => { if (!t) return ''; const s = Date.now() / 1000 - t; return s < 90 ? 'now' : s < 5400 ? `${Math.round(s / 60)}m` : s < 129600 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`; };
-const actBtn = (a, extra = '') => `<button class="tk-act" style="--c:${esc(a.color || (a.kind === 'agent' ? AGENT : 'var(--border)'))}" ${extra} title="${esc(a.kind)}">${esc(a.title)}</button>`;
+const toAgent = (a) => a.kind === 'agent' || (!a.kind && a.text && !a.url && !a.command && !a.tool);
+const actBtn = (a, extra = '') => `<button class="tk-act" style="--c:${esc(a.color || (toAgent(a) ? AGENT : 'var(--line)'))}" ${extra} title="${esc(toAgent(a) ? 'to the agent' : a.kind || '')}">${esc(a.title)}</button>`;
 
 export function activate(ide) {
   const style = document.createElement('style');
@@ -180,7 +226,8 @@ export function activate(ide) {
   ide.onDispose(() => style.remove());
 
   const st = { board: null, filter: ide.storage.get('filter', null), person: ide.storage.get('person', null),
-               folded: new Set(ide.storage.get('folded', [])), root: null, modal: null, open: null, timer: null };
+               folded: new Set(ide.storage.get('folded', [])), root: null, modal: null, open: null, timer: null,
+               tab: 'overview' };
   const call = (m, a) => ide.backend.call(m, a);
   const fail = (e) => ide.ui.toast(`Tickets: ${e?.message || e}`);
 
@@ -198,7 +245,10 @@ export function activate(ide) {
     return loading;
   }
   let soon = null;
-  const reload = () => { clearTimeout(soon); soon = setTimeout(() => { if (st.root) load(); if (st.open) openTicket(st.open, true); }, 150); };
+  const reload = () => { clearTimeout(soon); soon = setTimeout(() => {
+    if (st.root) load();
+    if (st.open?.startsWith('cand:')) openCandidate(+st.open.slice(5), true); else if (st.open) openTicket(st.open, true);
+  }, 150); };
 
   // ------------------------------------------------------------------ drawing
   function draw() {
@@ -210,21 +260,35 @@ export function activate(ide) {
   function drawSide() {
     const b = st.board, side = st.root.querySelector('.tk-side');
     const f = b.filters.find((x) => x.id === st.filter);
+    const cands = b.candidates || [];
+    const sec = (id, title, n) => `<div class="tk-sec fold" data-fold="${id}"><span class="tw">${st.folded.has(`side:${id}`) ? '›' : '⌄'}</span>${title}
+      <span class="n ${n ? '' : 'zero'}">${n}</span></div>`;
+    const keepScroll = side.querySelector('.tk-sbody')?.scrollTop || 0;
     side.innerHTML = `
       <div class="tk-nav">
         <div class="it main ${!st.filter ? 'on' : ''}" data-nav="all"><span class="ic">▦</span><span class="grow">Tickets</span></div>
         <div class="it ${st.filter ? 'on' : ''}" data-nav="filters"><span class="ic">⚲</span><span class="grow">Quick filters</span><span class="mut">›</span></div>
-        ${f ? `<div class="cur">${esc(f.title)} <span data-nav="clear" title="Show every ticket">✕</span></div>` : ''}
+        ${f ? `<div class="cur">${f.view === 'list' ? '☰ ' : ''}${esc(f.title)} <span data-nav="clear" title="Show every ticket">✕</span></div>` : ''}
       </div>
-      <div class="tk-sec">Needs attention <span class="n ${b.queue.length ? '' : 'zero'}">${b.queue.length}</span></div>
-      <div class="tk-queue">${b.queue.length ? b.queue.map((q) => `
-        <div class="tk-q" data-q="${q.id}" data-key="${esc(q.ticket_key)}">
-          <div class="h"><span class="k">${esc(q.ticket_key)}</span>${esc(q.title || '')}</div>
-          <div class="r">${q.kind === 'substatus' && q.substatus_title ? `<span class="tk-chip" style="--c:${esc(q.substatus_color || AGENT)}">${esc(q.substatus_title)}</span> ` : ''}${esc(q.reason !== q.substatus_title ? q.reason : '')}</div>
-          ${(q.actions || []).length ? `<div class="tk-acts">${q.actions.map((a, i) => actBtn(a, `data-qa="${i}"`)).join('')}</div>` : ''}
-          <button class="more" data-more="${q.id}" title="Move, mark as seen">⋯</button>
-        </div>`).join('') : '<div class="tk-empty">Nothing needs your reaction</div>'}</div>
+      <div class="tk-sbody">
+        ${sec('queue', 'Needs attention', b.queue.length)}
+        ${st.folded.has('side:queue') ? '' : `<div class="tk-queue">${b.queue.length ? b.queue.map((q) => `
+          <div class="tk-q" data-q="${q.id}" data-key="${esc(q.ticket_key)}">
+            <div class="h"><span class="k">${esc(q.ticket_key)}</span>${esc(q.title || '')}</div>
+            <div class="r">${q.kind === 'substatus' && q.substatus_title ? `<span class="tk-chip" style="--c:${esc(q.substatus_color || AGENT)}">${esc(q.substatus_title)}</span> ` : ''}${esc(q.reason !== q.substatus_title ? q.reason : '')}</div>
+            ${(q.actions || []).length ? `<div class="tk-acts">${q.actions.map((a, i) => actBtn(a, `data-qa="${i}"`)).join('')}</div>` : ''}
+            <button class="more" data-more="${q.id}" title="Move, mark as seen">⋯</button>
+          </div>`).join('') : '<div class="tk-empty">Nothing needs your reaction</div>'}</div>`}
+        ${sec('cands', 'Ticket candidates', cands.length)}
+        ${st.folded.has('side:cands') ? '' : `<div class="tk-queue">${cands.length ? cands.map((c) => `
+          <div class="tk-q cand" data-cand="${c.id}">
+            <div class="h">${esc(c.title)}</div>
+            <div class="src">${esc([c.source, c.project, ago(c.updated_at)].filter(Boolean).join(' · '))}</div>
+            <button class="more" data-cmore="${c.id}" title="Dismiss">⋯</button>
+          </div>`).join('') : '<div class="tk-empty">No suggestions: plugins put here what may deserve a ticket</div>'}</div>`}
+      </div>
       <button class="tk-add" data-nav="queue-add">＋ Queue a ticket</button>`;
+    side.querySelector('.tk-sbody').scrollTop = keepScroll;
   }
 
   function cardHtml(c) {
@@ -242,6 +306,18 @@ export function activate(ide) {
     </div>`;
   }
   const b = () => st.board;
+  // a ticket of a list filter: one row - key, title, who; the status, sub-status and the fields under it
+  function listHtml(c) {
+    const sub = b().substatuses.find((x) => x.id === c.substatus);
+    return `<div class="tk-li" data-key="${esc(c.key)}" style="${sub?.color ? `--sub:${esc(sub.color)}` : ''}" title="${esc(c.reason)}">
+      <span class="k">${esc(c.key)}</span><span class="t">${esc(c.title || '(not loaded from the tracker yet)')}</span>
+      <span class="who">${c.queued?.length ? '<span style="color:#f59e0b" title="Needs attention">●</span>' : ''}${c.autofix ? `<span style="color:${AGENT}" title="Auto-fix">⚙</span>` : ''}${avatar({ id: c.assignee, name: c.assignee_name || c.assignee || '?' })}${esc(c.lane_me ? 'You' : c.assignee_name || 'Unassigned')}</span>
+      <span class="meta"><span class="st">${esc(c.status || 'no status')}</span>
+        ${sub ? `<span class="tk-chip" style="--c:${esc(sub.color || AGENT)}">${esc(sub.title)}</span>` : ''}
+        ${(c.fields || []).map((x) => `<span class="tk-chip" style="--c:${esc(x.color || 'var(--mut)')}" title="${esc(x.title)}">${esc(x.value)}</span>`).join('')}
+        ${(c.actions || []).map((a) => actBtn(a, `data-act="${esc(a.id)}"`)).join('')}</span>
+    </div>`;
+  }
 
   function drawMain() {
     const bd = b(), main = st.root.querySelector('.tk-main');
@@ -250,7 +326,10 @@ export function activate(ide) {
     const count = (cid) => bd.lanes.reduce((n, l) => n + l.tickets.filter((t) => t.column === cid).length, 0);
     const total = bd.lanes.reduce((n, l) => n + l.tickets.length, 0);
     let body;
-    if (!cols.length || !total) {
+    if (bd.view === 'list') {
+      body = bd.list?.length ? `<div class="tk-list">${bd.list.map(listHtml).join('')}</div>`
+        : '<div class="tk-hint">No tickets for this filter.</div>';
+    } else if (!cols.length || !total) {
       body = `<div class="tk-hint">${st.filter || st.person ? 'No tickets for this filter.' : `
         <b>No tickets on the board yet.</b><br>
         The board shows the tickets that are yours: assigned to you, linked to your agent sessions (a ticket key in the
@@ -258,7 +337,7 @@ export function activate(ide) {
         <code>/nspace-tickets connect my Jira and fill the board</code>: it writes the collector, the columns, the
         sub-statuses and the card fields.`}</div>`;
     } else {
-      const grid = `grid-template-columns: repeat(${cols.length}, minmax(calc(var(--ui-size) * 17), 1fr))`;
+      const grid = `grid-template-columns: repeat(${cols.length}, minmax(17em, 1fr))`;
       body = `<div class="tk-grid" style="${grid}">
         ${cols.map((c) => `<div class="tk-colh" style="${c.color ? `--c:${esc(c.color)}` : ''}">${esc(c.title)}<span class="n">${count(c.id)}</span></div>`).join('')}
         ${bd.lanes.map((l) => {
@@ -270,7 +349,7 @@ export function activate(ide) {
     }
     main.innerHTML = `
       <div class="tk-top">
-        <h2>${esc(f ? f.title : 'Tickets')}</h2>
+        <h2>${esc(f ? f.title : 'Tickets')}</h2>${bd.view === 'list' ? `<span class="mut">${bd.list?.length || 0} tickets</span>` : ''}
         <div class="tk-people">${bd.people.length > 1 || st.person ? bd.people.map((p) => `
           <span class="tk-person ${st.person === p.id ? 'on' : ''}" data-person="${esc(p.id)}" title="Only ${esc(p.name)}'s tickets">${avatar(p)}${esc(p.me ? 'Me' : p.name)}<span class="c">${p.count}</span></span>`).join('') : ''}</div>
         <span class="grow"></span>
@@ -290,7 +369,7 @@ export function activate(ide) {
     const fs = b().filters;
     fly.innerHTML = `${fs.length ? fs.map((f) => `<div class="it ${st.filter === f.id ? 'on' : ''}" data-f="${esc(f.id)}">
         <span class="grow" title="${esc(f.kind === 'tracker' ? `${f.tracker || 'tracker'}: ${f.query || ''}` : JSON.stringify(f.rules || []))}">${esc(f.title)}</span>
-        <span class="kind">${f.kind === 'tracker' ? esc(f.tracker || 'tracker') : ''}</span><span class="x" data-del="${esc(f.id)}" title="Remove the filter">✕</span></div>`).join('')
+        <span class="kind">${f.view === 'list' ? '☰ list' : ''}${f.kind === 'tracker' ? ` ${esc(f.tracker || 'tracker')}` : ''}</span><span class="x" data-del="${esc(f.id)}" title="Remove the filter">✕</span></div>`).join('')
       : '<div class="tk-empty">No quick filters yet</div>'}
       <div class="sep"></div><div class="it" data-f-new="1">＋ Add a filter…</div>`;
     st.root.appendChild(fly);
@@ -328,8 +407,12 @@ export function activate(ide) {
     bg.innerHTML = `<div class="tk-modal ${cls}">${html}</div>`;
     bg.addEventListener('mousedown', (e) => { if (e.target === bg) closeModal(); });
     bg.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); closeModal(); } });
+    bg.tabIndex = -1;
+    bg.style.outline = 'none';
     st.root.appendChild(bg);
     st.modal = bg;
+    // Esc needs the focus inside (a refresh redraws the window)
+    setTimeout(() => { if (st.modal === bg && !bg.contains(document.activeElement)) bg.focus({ preventScroll: true }); }, 0);
     return bg.firstElementChild;
   }
   function closeModal() { st.modal?.remove(); st.modal = null; st.open = null; st.root?.focus(); }
@@ -362,6 +445,9 @@ export function activate(ide) {
         <label>Title</label><input type="text" name="title" placeholder="My reviews">
         <div class="tk-row"><label class="tk-toggle"><input type="radio" name="kind" value="local" checked> By the fields here</label>
           <label class="tk-toggle"><input type="radio" name="kind" value="tracker"> A query of the tracker</label></div>
+        <label>Show as</label>
+        <div class="tk-row"><label class="tk-toggle"><input type="radio" name="view" value="board" checked> The board, narrowed</label>
+          <label class="tk-toggle"><input type="radio" name="view" value="list"> A list of the tickets it selects</label></div>
         <div data-local class="tk-form"></div>
         <div data-tracker class="tk-form" hidden>
           <label>Tracker</label><input type="text" name="tracker" placeholder="jira">
@@ -401,71 +487,100 @@ export function activate(ide) {
       const title = m.querySelector('[name=title]').value.trim();
       if (!title) { ide.ui.toast('The filter needs a title'); return; }
       const kind = m.querySelector('[name=kind]:checked').value;
+      const view = m.querySelector('[name=view]:checked').value;
       const args = kind === 'tracker'
         ? { title, kind, tracker: m.querySelector('[name=tracker]').value.trim(), query: m.querySelector('[name=query]').value.trim() }
         : { title, kind, rules: rules.filter((r) => r.field).map((r) => ({ ...r, value: r.op === 'in' ? String(r.value).split(',').map((x) => x.trim()) : r.value })) };
-      try { const f = await call('filter_save', args); closeModal(); setFilter(f.id); } catch (e) { fail(e); }
+      try { const f = await call('filter_save', { ...args, view }); closeModal(); setFilter(f.id); } catch (e) { fail(e); }
     };
     m.querySelector('[name=title]').focus();
   }
 
+  // the ticket's window: Overview (state, links, the agent's part), Description (markdown, the whole height), History
   async function openTicket(key, refresh = false) {
     if (refresh && (!st.modal || st.open !== key)) return;
     let t;
     try { t = await call('ticket', { key }); } catch (e) { fail(e); return; }
     if (refresh && st.open !== key) return;
     const keepMsg = refresh ? st.modal?.querySelector('[name=msg]')?.value : '';
-    const descOpen = refresh && st.modal?.querySelector('.tk-desc:not(.tk-hist)')?.open;
-    const histOpen = refresh && st.modal?.querySelector('.tk-hist')?.open;
+    const typing = refresh && document.activeElement?.name === 'msg' && st.modal?.contains(document.activeElement);
+    const keepScroll = refresh ? st.modal?.querySelector('.tk-mb')?.scrollTop || 0 : 0;
+    if (!refresh) st.tab = 'overview';
     const sub = t.substatuses.find((x) => x.id === t.substatus);
+    const tab = (id, title, n) => `<div class="tk-tab ${st.tab === id ? 'on' : ''}" data-tab="${id}">${title}${n ? `<span class="n">${n}</span>` : ''}</div>`;
+    const target = t.sessions.length ? `the session “${esc(t.sessions[0].name)}”` : 'the project’s agent session';
     const m = modal(`
       <div class="tk-mh"><span class="k">${esc(t.key)}</span><span class="t">${esc(t.title || '')}</span><button class="x" data-x title="Close (Esc)">✕</button></div>
-      <div class="tk-mb">
-        ${t.queue.map((q) => `<div class="tk-qitem"><span>⚑</span><span class="r"><b>Needs attention${q.kind === 'substatus' ? ' (sub-status)' : ''}:</b> ${esc(q.reason)}</span>
-          ${(q.actions || []).map((a, i) => actBtn(a, `data-qid="${q.id}" data-qa="${i}"`)).join('')}
-          <button class="btn" data-seen="${q.id}" title="Off the attention queue">Seen</button></div>`).join('')}
-        ${t.actions.length ? `<div class="tk-acts">${t.actions.map((a) => actBtn(a, `data-act="${esc(a.id)}"`)).join('')}</div>` : ''}
-        <div class="tk-kv">
-          <span class="l">Tracker</span><span>${t.url ? `<a data-url="${esc(t.url)}">${esc(t.tracker || 'Open')} ↗</a>` : '<span class="mut">no link</span>'}</span>
-          <span class="l">Status</span><span>${esc(t.status || '—')}</span>
-          <span class="l">Sub-status</span><span class="tk-row">
-            <select name="sub"><option value="">—</option>${t.substatuses.map((x) => `<option value="${esc(x.id)}" ${x.id === t.substatus ? 'selected' : ''}>${esc(x.title)}${x.quiet ? ' · quiet' : ''}</option>`).join('')}</select>
-            ${sub ? `<span class="tk-chip" style="--c:${esc(sub.color || AGENT)}">${esc(sub.title)}</span>` : ''}
-            ${t.state.note ? `<span class="mut">${esc(t.state.note)}</span>` : ''}
-            ${!t.substatuses.length ? '<span class="mut">none configured</span>' : ''}</span>
-          <span class="l">Assignee</span><span>${esc(t.assignee_name || t.assignee || '—')}</span>
-          <span class="l">Pull requests</span><span>${t.prs.length ? t.prs.map((p) => `<div><a data-url="${esc(p.url || '')}">${esc(p.id)}</a>
-              <span class="mut">${esc([p.state, p.ci_state && `CI ${p.ci_state}`, p.review_state].filter(Boolean).join(' · '))}</span></div>`).join('') : '<span class="mut">none</span>'}</span>
-          <span class="l">Sources</span><span>${t.reasons.length ? t.reasons.map((r) => `<div>${esc(r.source)}${r.reason && r.reason !== r.source ? ` <span class="mut">— ${esc(r.reason)}</span>` : ''}</div>`).join('') : '<span class="mut">not on the board</span>'}</span>
-          <span class="l">Sessions</span><span>${t.sessions.length ? t.sessions.map((x) => `<div class="tk-sess"><span class="tk-dot ${x.active ? 'on' : ''}"></span>
-              <a data-chat="${esc(x.id)}" data-title="${esc(x.name)}" title="Open its chat in nspace">${esc(x.name)}</a>
-              ${x.url ? `<a data-ext="${esc(x.id)}" title="Open in ${esc(x.agent || 'the agent')}">↗</a>` : ''}<span class="mut">${ago(x.last_seen)}</span></div>`).join('') : '<span class="mut">none</span>'}</span>
-          <span class="l">Auto-fix</span><span><label class="tk-toggle"><input type="checkbox" name="autofix" ${t.autofix ? 'checked' : ''}>
-            fix by itself (a failed CI goes to the agent)</label></span>
-          ${t.fields.map((f) => `<span class="l">${esc(f.title)}</span><span><span class="tk-chip" style="--c:${esc(f.color || 'var(--mut)')}">${esc(f.value)}</span></span>`).join('')}
+      <div class="tk-tabs">${tab('overview', 'Overview')}${tab('description', 'Description')}${tab('history', 'History', t.history.length)}</div>
+      <div class="tk-mb fill">
+        <div class="tk-pane ${st.tab === 'overview' ? 'on' : ''}" data-pane="overview">
+          ${t.queue.map((q) => `<div class="tk-qitem"><span>⚑</span><span class="r"><b>Needs attention${q.kind === 'substatus' ? ' (sub-status)' : ''}:</b> ${esc(q.reason)}</span>
+            ${(q.actions || []).map((a, i) => actBtn(a, `data-qid="${q.id}" data-qa="${i}"`)).join('')}
+            <button class="btn" data-seen="${q.id}" title="Off the attention queue">Seen</button></div>`).join('')}
+          ${t.actions.length ? `<div class="tk-acts">${t.actions.map((a) => actBtn(a, `data-act="${esc(a.id)}"`)).join('')}</div>` : ''}
+          <div class="tk-kv">
+            <span class="l">Tracker</span><span>${t.url ? `<a data-url="${esc(t.url)}">${esc(t.tracker || 'Open')} ↗</a>` : '<span class="mut">no link</span>'}</span>
+            <span class="l">Status</span><span>${esc(t.status || '—')}</span>
+            <span class="l">Sub-status</span><span class="tk-row">
+              <select name="sub"><option value="">—</option>${t.substatuses.map((x) => `<option value="${esc(x.id)}" ${x.id === t.substatus ? 'selected' : ''}>${esc(x.title)}${x.quiet ? ' · quiet' : ''}</option>`).join('')}</select>
+              ${sub ? `<span class="tk-chip" style="--c:${esc(sub.color || AGENT)}">${esc(sub.title)}</span>` : ''}
+              ${t.state.note ? `<span class="mut">${esc(t.state.note)}</span>` : ''}
+              ${!t.substatuses.length ? '<span class="mut">none configured</span>' : ''}</span>
+            <span class="l">Assignee</span><span>${esc(t.assignee_name || t.assignee || '—')}</span>
+            <span class="l">Pull requests</span><span>${t.prs.length ? t.prs.map((p) => `<div><a data-url="${esc(p.url || '')}">${esc(p.id)}</a>
+                <span class="mut">${esc([p.state, p.ci_state && `CI ${p.ci_state}`, p.review_state].filter(Boolean).join(' · '))}</span></div>`).join('') : '<span class="mut">none</span>'}</span>
+            <span class="l">Sources</span><span>${t.reasons.length ? t.reasons.map((r) => `<div>${esc(r.source)}${r.reason && r.reason !== r.source ? ` <span class="mut">— ${esc(r.reason)}</span>` : ''}</div>`).join('') : '<span class="mut">not on the board</span>'}</span>
+            ${t.fields.map((f) => `<span class="l">${esc(f.title)}</span><span><span class="tk-chip" style="--c:${esc(f.color || 'var(--mut)')}">${esc(f.value)}</span></span>`).join('')}
+          </div>
+          <div class="tk-agent">
+            <div class="hd">✦ Agent</div>
+            <div class="tk-kv">
+              <span class="l">Sessions</span><span>${t.sessions.length ? t.sessions.map((x) => `<div class="tk-sess"><span class="tk-dot ${x.active ? 'on' : ''}"></span>
+                  <a data-chat="${esc(x.id)}" data-title="${esc(x.name)}" title="Open its chat in nspace">${esc(x.name)}</a>
+                  ${x.url ? `<a data-ext="${esc(x.id)}" title="Open in ${esc(x.agent || 'the agent')}">↗</a>` : ''}<span class="mut">${ago(x.last_seen)}</span></div>`).join('') : '<span class="mut">none: messages go to the project’s session</span>'}</span>
+            </div>
+            <span class="tk-switch ${t.autofix ? 'on' : ''}" data-autofix role="switch" aria-checked="${t.autofix}" tabindex="0">
+              <span class="tr"></span><span>Auto-fix</span><span class="sub">${t.autofix ? 'on: a failed CI goes to the agent to fix' : 'off: a failed CI only shows here'}</span></span>
+            <div class="tk-form">
+              <label>Message to ${target} (Ctrl+Enter)</label>
+              <textarea name="msg" placeholder="What should the agent do with ${esc(t.key)}?">${esc(keepMsg || '')}</textarea>
+              <div class="tk-row"><span class="grow"></span><button class="tk-agent-btn" data-send>Send to agent</button></div>
+            </div>
+          </div>
+          <div class="tk-row"><span class="grow"></span>
+            <button class="btn" data-hide title="Take it off the board until a new reason comes">${t.state.hidden ? 'Show on the board' : 'Hide from the board'}</button></div>
         </div>
-        <div class="tk-form">
-          <label>Message to ${t.sessions.length ? `the session “${esc(t.sessions[0].name)}”` : 'the project’s agent session'} (Ctrl+Enter)</label>
-          <textarea name="msg" placeholder="What should the agent do with ${esc(t.key)}?">${esc(keepMsg || '')}</textarea>
-          <div class="tk-row"><span class="grow"></span><button class="btn pri" data-send>Send</button></div>
+        <div class="tk-pane md-pane ${st.tab === 'description' ? 'on' : ''}" data-pane="description">
+          <div class="tk-md" data-desc>${t.description ? md(t.description) : '<span class="mut">Loading…</span>'}</div>
         </div>
-        ${t.history.length ? `<details class="tk-desc tk-hist" ${histOpen ? 'open' : ''}><summary>Sub-status history</summary><div class="tk-md">${t.history.map((h) => `<div class="tk-hrow">
-          <span class="mut">${esc(new Date(h.at * 1000).toLocaleString())}</span> <b>${esc(EVENTS[h.event] || h.event)}</b>
-          ${h.event === 'set' ? `${esc(subTitle(t, h.from_sub))} → ${esc(subTitle(t, h.to_sub))}` : ''}
-          ${h.note ? `<span>— ${esc(h.note)}</span>` : ''} ${h.source ? `<span class="mut">(${esc(h.source)})</span>` : ''}</div>`).join('')}</div></details>` : ''}
-        <details class="tk-desc" ${descOpen ? 'open' : ''}><summary>Description</summary><div class="tk-md">${t.description ? md(t.description) : '<span class="mut">Loading…</span>'}</div></details>
-        <div class="tk-row"><span class="grow"></span>
-          <button class="btn" data-hide title="Take it off the board until a new reason comes">${t.state.hidden ? 'Show on the board' : 'Hide from the board'}</button></div>
-      </div>`);
+        <div class="tk-pane ${st.tab === 'history' ? 'on' : ''}" data-pane="history">
+          <div class="tk-md">${t.history.length ? t.history.map((h) => `<div class="tk-hrow">
+            <span class="mut">${esc(new Date(h.at * 1000).toLocaleString())}</span> <b>${esc(EVENTS[h.event] || h.event)}</b>
+            ${h.event === 'set' ? `${esc(subTitle(t, h.from_sub))} → ${esc(subTitle(t, h.to_sub))}` : ''}
+            ${h.note ? `<span>— ${esc(h.note)}</span>` : ''} ${h.source ? `<span class="mut">(${esc(h.source)})</span>` : ''}</div>`).join('') : '<span class="mut">No sub-status changes yet</span>'}</div>
+        </div>
+      </div>`, 'big');
     st.open = key;
+    m.querySelector('.tk-mb').scrollTop = keepScroll;
+    if (typing) { const box = m.querySelector('[name=msg]'); box.focus({ preventScroll: true }); box.selectionStart = box.selectionEnd = box.value.length; }
     m.querySelector('[data-x]').onclick = closeModal;
+    m.querySelector('.tk-tabs').onclick = (e) => {
+      const x = e.target.closest('[data-tab]');
+      if (!x) return;
+      st.tab = x.dataset.tab;
+      m.querySelectorAll('[data-tab]').forEach((y) => y.classList.toggle('on', y === x));
+      m.querySelectorAll('[data-pane]').forEach((y) => y.classList.toggle('on', y.dataset.pane === st.tab));
+    };
     m.querySelector('[name=sub]').onchange = async (e) => {
       const id = e.target.value;
       const s = t.substatuses.find((x) => x.id === id);
       const note = id && !s?.quiet ? await ide.ui.input(`Why "${s?.title || id}"? (it goes to Needs attention)`, '', 'the reason in the queue') : null;
       try { await call('set_state', { key, substatus: id || null, note }); reload(); } catch (err) { fail(err); }
     };
-    m.querySelector('[name=autofix]').onchange = (e) => call('set_state', { key, autofix: e.target.checked }).then(reload, fail);
+    const sw = m.querySelector('[data-autofix]');
+    const flip = () => { const on = !sw.classList.contains('on'); sw.classList.toggle('on', on); call('set_state', { key, autofix: on }).then(reload, fail); };
+    sw.onclick = flip;
+    sw.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); flip(); } };
     const sendMsg = async () => {
       const box = m.querySelector('[name=msg]'), text = box.value.trim();
       if (!text) return;
@@ -495,10 +610,52 @@ export function activate(ide) {
     };
     if (!t.description) {
       call('describe', { key }).then((d) => {
-        const box = m.querySelector('.tk-md');
+        const box = m.querySelector('[data-desc]');
         if (box && st.open === key) box.innerHTML = d.markdown ? md(d.markdown) : '<span class="mut">No description: the tracker\'s collector puts it into tickets.data.description_md (asked now)</span>';
       }, () => {});
     }
+  }
+
+  // a ticket candidate: what happened (markdown) and the buttons of the plugin that found it; Dismiss is ours
+  async function openCandidate(id, refresh = false) {
+    if (refresh && st.open !== `cand:${id}`) return;
+    let c;
+    try { c = await call('candidate', { id }); } catch (e) { fail(e); return; }
+    const m = modal(`
+      <div class="tk-mh"><span class="k">Candidate</span><span class="t">${esc(c.title)}</span><button class="x" data-x title="Close (Esc)">✕</button></div>
+      <div class="tk-mb fill">
+        <div class="tk-cand-meta">${[c.source && `from ${esc(c.source)}`, c.project && `project ${esc(c.project)}`,
+          `seen ${ago(c.updated_at)} ago`, c.url && `<a class="tk-link" data-url="${esc(c.url)}">where it happened ↗</a>`,
+          c.status !== 'open' && `<b>${esc(c.status)}${c.ticket_key ? ` → ${esc(c.ticket_key)}` : ''}</b>`].filter(Boolean).join('<span>·</span>')}</div>
+        <div class="tk-md" style="padding:0">${c.body ? md(c.body) : '<span class="mut">No details</span>'}</div>
+      </div>
+      <div class="tk-foot">
+        ${c.actions.map((a, i) => actBtn(a, `data-ca="${i}"`)).join('')}<span class="grow" style="flex:1"></span>
+        <button class="btn" data-made title="A ticket was made for it: the ticket goes onto the board">It has a ticket…</button>
+        ${c.status === 'open' ? '<button class="btn" data-dismiss>Dismiss</button>' : '<button class="btn" data-reopen>Back to the list</button>'}
+      </div>`, 'big');
+    st.open = `cand:${id}`;
+    m.querySelector('[data-x]').onclick = closeModal;
+    const setStatus = (status, ticket_key) => call('candidate_set', { id, status, ticket_key }).then(() => { closeModal(); load(); }, fail);
+    m.onclick = async (e) => {
+      if (e.target.closest('[data-dismiss]')) { setStatus('dismissed'); return; }
+      if (e.target.closest('[data-reopen]')) { setStatus('open'); return; }
+      if (e.target.closest('[data-made]')) { const k = await ide.ui.input('The ticket made for it', '', 'PROJ-123'); if (k?.trim()) setStatus('done', k.trim()); return; }
+      const ca = e.target.closest('[data-ca]');
+      if (ca) { runCandidate(c, +ca.dataset.ca); return; }
+      const link = e.target.closest('[data-url]');
+      if (link?.dataset.url) openUrl(link.dataset.url);
+    };
+  }
+  async function runCandidate(c, i) {
+    try {
+      const r = await call('candidate_action', { id: c.id, index: i });
+      if (r.kind === 'agent') { await ide.agent.send(r.text, { candidate: c.id }); ide.ui.toast('Sent to the agent'); }
+      else if (r.kind === 'url') openUrl(r.url);
+      else if (r.kind === 'command') await ide.commands.run(r.command, r.args || {});
+      else ide.ui.toast('Done');
+      reload();
+    } catch (e) { fail(e); }
   }
 
   function openUrl(url) {
@@ -538,6 +695,7 @@ export function activate(ide) {
   // ------------------------------------------------------------------ the screen
   ide.screens.register('tickets', {
     title: 'Tickets', icon: '▦', keys: 'Ctrl+Alt+T',        // its button in the status line
+    fontSize: ide.storage.get('font_size', 14),             // [plugins.tickets] font_size: read below
     create(el) {
       el.innerHTML = '<div class="tk" tabindex="-1" style="position:relative;outline:none"><aside class="tk-side"></aside><section class="tk-main"></section></div>';
       st.root = el.firstElementChild;
@@ -555,6 +713,26 @@ export function activate(ide) {
           else if (n === 'back') ide.screens.hide();
           return;
         }
+        const fold = e.target.closest('[data-fold]');
+        if (fold) {
+          const id = `side:${fold.dataset.fold}`;
+          st.folded.has(id) ? st.folded.delete(id) : st.folded.add(id);
+          ide.storage.set('folded', [...st.folded]);
+          drawSide();
+          return;
+        }
+        const cmore = e.target.closest('[data-cmore]');
+        if (cmore) {
+          e.stopPropagation();
+          const id = +cmore.dataset.cmore;
+          ide.ui.menu([
+            { title: 'Open', run: () => openCandidate(id) },
+            { title: 'Dismiss', run: () => call('candidate_set', { id, status: 'dismissed' }).then(load, fail) },
+          ], cmore);
+          return;
+        }
+        const cand = e.target.closest('[data-cand]');
+        if (cand && !st.root.querySelector('.tk-modal-bg')?.contains(cand)) { openCandidate(+cand.dataset.cand); return; }
         const more = e.target.closest('[data-more]');
         if (more) {
           e.stopPropagation();
@@ -576,7 +754,7 @@ export function activate(ide) {
           runInline(q?.actions?.[+qa.dataset.qa], q?.ticket_key);
           return;
         }
-        const act = e.target.closest('.tk-card [data-act]');
+        const act = e.target.closest('.tk-card [data-act], .tk-li [data-act]');
         if (act) { e.stopPropagation(); runAction(act.dataset.act, act.closest('[data-key]').dataset.key); return; }
         const person = e.target.closest('[data-person]');
         if (person) { setPerson(person.dataset.person); return; }
@@ -588,7 +766,7 @@ export function activate(ide) {
           drawMain();
           return;
         }
-        const card = e.target.closest('.tk-card, .tk-q');
+        const card = e.target.closest('.tk-card, .tk-li, .tk-q[data-key]');
         if (card && !st.root.querySelector('.tk-modal-bg')?.contains(card)) openTicket(card.dataset.key);
       });
       load();
@@ -602,6 +780,11 @@ export function activate(ide) {
   });
   ide.onDispose(() => clearInterval(st.timer));
   ide.backend.on('changed', reload);
+  call('config').then((c) => {
+    if (!c.font_size) return;
+    ide.storage.set('font_size', c.font_size);
+    ide.screens.update('tickets', { fontSize: c.font_size });
+  }, () => {});
 
   ide.commands.register({ id: 'tickets.toggle', title: 'Tickets: Board', keys: ['Ctrl+Alt+T'], menu: 'View',
                           description: 'the Tickets screen in place of the IDE, or back', run: () => ide.screens.toggle('tickets') });
