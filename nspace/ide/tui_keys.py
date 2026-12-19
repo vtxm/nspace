@@ -79,6 +79,7 @@ LEADER = [
     ("v", "Visualizer", "plugin('command:viz')"),
     ("c", "Branches and worktrees", "branches"),
     ("l", "Git blame of the file: on / off", "blame_toggle"),
+    ("d", "Diff of this branch with another, as a pull request (choose the branch)", "diff_branch"),
     ("q", "Quick documentation", "quick_doc"),
     ("a", "Find action", "find_action"),
     ("m", "The menu (File, Edit, View, …)", "menu_open(0)"),

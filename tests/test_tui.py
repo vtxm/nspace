@@ -486,6 +486,45 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("feature", names)
             await pilot.press("escape")
 
+    async def test_a_diff_with_a_branch_as_a_pull_request(self):
+        """Ctrl+Q, D: a branch chosen, the files a pull request into it would bring - not what main changed since -
+        in the left area as a tree, how many; Enter opens the file's diff; the agent sees the file chosen."""
+        r = self.repo
+        sh(r, "git", "checkout", "-q", "--", "src/A.java")                    # the setUp's edit: not the branch's
+        sh(r, "git", "checkout", "-q", "-b", "feature")
+        (r / "src/B.java").write_text("class B {}\n")
+        sh(r, "git", "add", ".")
+        sh(r, "git", "commit", "-qm", "feature")
+        sh(r, "git", "checkout", "-q", "main")
+        (r / "src/A.java").write_text("class A {}\n")
+        (r / "main_only.txt").write_text("m\n")
+        sh(r, "git", "add", ".")
+        sh(r, "git", "commit", "-qm", "main moves on")
+        sh(r, "git", "checkout", "-q", "feature")
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.open(app, pilot, "src/B.java")
+            await pilot.press("ctrl+q", "d")
+            await pilot.pause(0.5)
+            self.assertEqual(type(app.screen).__name__, "Picker")
+            await pilot.press(*"main", "enter")
+            for _ in range(50):
+                v = app._right_panels().get("git.diff")
+                if v is not None and v.rows:
+                    break
+                await pilot.pause(0.05)
+            self.assertEqual([x["rel"] for x in v.files], ["src/B.java"])            # main_only.txt is main's
+            head = str(v.query_one("#bd-head").render())
+            self.assertIn("feature → main", head)
+            self.assertIn("1 file changed", head)
+            ol = v.query_one("#bd-list")
+            ol.focus()
+            ol.highlighted = next(i for i, x in enumerate(v.rows) if not x["dir"])
+            self.assertEqual(v.ns_context()["selected_file"], "src/B.java")
+            await pilot.press("enter")
+            await pilot.pause(0.5)
+            self.assertTrue(app.active.startswith("diff:") and app.active.endswith("src/B.java"), app.active)
+
     async def test_save_all_and_an_agents_ide_command(self):
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:

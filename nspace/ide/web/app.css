@@ -650,3 +650,9 @@ body.dragging iframe { pointer-events: none; }
 
 /* a picker with nothing to type (the switcher): the field takes the keys, unseen */
 .popup .head input.no-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; padding: 0; border: 0; }
+
+/* the diff with a branch (left panel): the comparison on top, the files as the Commit view's tree */
+.view.bd { display: flex; flex-direction: column; height: 100%; }
+.bd-head { padding: 6px 8px; border-bottom: 1px solid var(--line); line-height: 1.5; }
+.bd-head a { color: var(--acc); }
+.bd-tree { flex: 1; overflow: auto; outline: none; }

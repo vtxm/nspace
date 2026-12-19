@@ -81,11 +81,12 @@ class HistoryView(Vertical):
     BINDINGS = [Binding("tab", "other", show=False), Binding("escape", "esc", show=False),
                 Binding("o", "oldest", show=False)]
 
-    def __init__(self, tui, path: str | None = None, select: str | None = None, **kw):
+    def __init__(self, tui, path: str | None = None, select: str | None = None, ref: str | None = None, **kw):
         super().__init__(**kw)
         self.app_ = tui
         self.pid = tui.project
         self.path, self.want = path, select
+        self.ref = ref                     # base..HEAD: the commits of a branch since it parted (the diff with a branch)
         self.rows: list[dict] = []
         self.picked: set[int] = {0}
         self.anchor = 0
@@ -129,10 +130,10 @@ class HistoryView(Vertical):
     def focus_target(self):
         return self.query_one("#hv-commits")
 
-    def update_args(self, path: str | None = None, select: str | None = None, **_):
+    def update_args(self, path: str | None = None, select: str | None = None, ref: str | None = None, **_):
         """Opened again (another file's history, the whole project's): the list for it."""
         self.pid = self.app_.project
-        self.path, self.want = path, select
+        self.path, self.want, self.ref = path, select, ref
         self._files_key = None
         self.pinned, self.from_parent = None, True          # a comparison of the history of before: not in this one
         q = self.query_one("#hv-q", Input)
@@ -159,7 +160,7 @@ class HistoryView(Vertical):
         my = self.gen
         q = self.query_one("#hv-q", Input).value
         try:
-            rows = await self.app_.core.git_log(self.pid, q, path=self.path, limit=500)
+            rows = await self.app_.core.git_log(self.pid, q, path=self.path, limit=500, ref=self.ref or "HEAD")
         except Exception as e:  # noqa: BLE001 - not a git repository, git missing: said, the IDE stays
             rows = []
             self.app_.notify(f"Git history: {e}", severity="warning")
@@ -312,7 +313,7 @@ class HistoryView(Vertical):
                     data = await core.git_branches(pid)
                     shown["bs"] = (data.get("local") or []) + (data.get("remote") or [])
                 bs = shown["bs"]
-                return shown_branches([b for b in bs if not q or q.lower() in b["name"].lower()], shown)
+                return shown_branches([b for b in bs if not q or q.lower() in b["name"].lower()], shown, q)
             self.app_._pick(f"{'Changes of' if d[1] else 'Compare'} {c['short']} {'since' if d[1] else 'with'}", branches,
                             lambda b, q: more_row(b) if b.get("kind") == "more"
                             else Text.assemble((b["name"], "bold"), (f"  {b.get('subject') or ''}", "italic")),

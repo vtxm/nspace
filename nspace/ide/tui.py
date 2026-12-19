@@ -39,6 +39,7 @@ from nspace.ide.tui_split import Splitter
 from nspace.ide.tui_md import MdPreview, is_markdown
 from nspace.ide.tui_commit import COMMIT_CSS, CommitMixin, commit_box
 from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
+from nspace.ide.tui_branchdiff import BranchDiffMixin
 from nspace.ide.tui_tasks import TasksMixin
 
 
@@ -273,9 +274,23 @@ class Picker(ModalScreen):
 SHOWN_BRANCHES = 50
 
 
-def shown_branches(rows: list, state: dict) -> list:
+def rank_branches(q: str, rows: list) -> list:
+    """A name typed: the exact one, then the ones it starts, then the rest (the last part counts: origin/IGNITE-1)."""
+    p = q.lower()
+
+    def k(r):
+        n = str(r.get("name") or "").lower()
+        last = n.split("/")[-1]
+        return 0 if p in (n, last) else 1 if n.startswith(p) or last.startswith(p) else 2
+    return sorted(rows, key=k)
+
+
+def shown_branches(rows: list, state: dict, q: str = "") -> list:
     """Thousands of branches: the newest SHOWN_BRANCHES of them, then "… N more" (Enter shows them all, the picker
-    stays); the filter looks through all of them - the usual way to a branch is its name (the window's shownBranches)."""
+    stays); a name typed: every branch that matches it, the best first - not only among the newest fifty (the
+    window's shownBranches)."""
+    if q:
+        return rank_branches(q, rows)[:1000]
     if state.get("all") or len(rows) <= SHOWN_BRANCHES:
         return rows
     return rows[:SHOWN_BRANCHES] + [{"kind": "more", "stay": True, "more": len(rows) - SHOWN_BRANCHES,
@@ -389,7 +404,7 @@ class Confirm(Answer, ModalScreen):
 
 
 # ------------------------------------------------------------------------------------------- the app
-class IdeTui(CommitMixin, TasksMixin, Extra, App):
+class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, Extra, App):
     TITLE = "nspace"
     CSS = """
     Screen { layout: vertical; }

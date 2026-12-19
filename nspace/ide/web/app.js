@@ -465,11 +465,115 @@ async function checkoutBranch(name, opts = {}) {
 // thousands of branches: the newest SHOWN_BRANCHES of them, then "… N more" (a click shows them all); the filter
 // always looks through all of them - the usual way to a branch is its name
 const SHOWN_BRANCHES = 50;
-function shownBranches(rows, all) {
+// q: a name typed - every branch that matches it (the best first), not only the newest fifty
+function shownBranches(rows, all, q = '') {
+  if (q) return rows.length > 1000 ? [...rows.slice(0, 1000), { kind: 'more', stay: false, more: rows.length - 1000 }] : rows;
   if (all || rows.length <= SHOWN_BRANCHES) return rows;
   return [...rows.slice(0, SHOWN_BRANCHES), { kind: 'more', stay: true, more: rows.length - SHOWN_BRANCHES }];
 }
+// a name typed: the exact one, then the ones it starts, then the rest (a name's last part counts: origin/IGNITE-1)
+function rankBranches(q, rows) {
+  const p = q.toLowerCase(), last = (n) => n.toLowerCase().split('/').pop();
+  const k = (r) => { const n = String(r.name).toLowerCase(); return n === p || last(n) === p ? 0 : n.startsWith(p) || last(n).startsWith(p) ? 1 : n.includes(p) ? 2 : 3; };
+  return rows.map((r, i) => [k(r), i, r]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+}
 const moreRow = (r) => `<span class="nm mut">… ${r.more} more branches</span><span class="ex">Enter or a click: show them all · or type a name</span>`;
+// Ctrl+Q, D: this branch (or worktree) against another, as a pull request into it - the branch chosen in the same
+// list as the branch switcher's; the diff in the history panel: the commits since they parted, the files, their count
+async function diffWithBranch() {
+  if (!S.project) return toast('No project');
+  const pid = S.project;
+  let data;
+  try { data = await call('git_branches', { pid }); } catch (e) { return toast(String(e.message || e)); }
+  const main = await call('git_default_branch', { pid }).catch(() => null);
+  let all = false;
+  const ago = (t) => { const d = Date.now() / 1000 - t; return d < 3600 ? `${Math.max(1, Math.floor(d / 60))}m` : d < 86400 ? `${Math.floor(d / 3600)}h` : `${Math.floor(d / 86400)}d`; };
+  picker({
+    title: `Diff ${data.current || 'HEAD'} with…`, placeholder: 'the branch it would be merged into', allowEmpty: true, delay: 0,
+    footer: 'Enter: the diff, as a pull request · Esc close',
+    source: async (q) => {
+      const has = (n) => !q || !!camelMatch(q, n) || n.toLowerCase().includes(q.toLowerCase());
+      let rows = [...data.local.filter((b) => b.name !== data.current).map((b) => ({ kind: 'local', ...b })),
+        ...data.remote.map((b) => ({ kind: 'remote', ...b }))].filter((b) => has(b.name));
+      // the default branch first (origin/main: what the pull request would go into)
+      const first = (n) => (main && (n === `origin/${main}` ? 0 : n === main ? 1 : 2)) ?? 2;
+      rows.sort((a, b) => first(a.name) - first(b.name));
+      if (q) rows = rankBranches(q, rows);
+      return shownBranches(rows, all, q);
+    },
+    render: (r, q) => (r.kind === 'more' ? moreRow(r) : `<span class="nm br-${r.kind}">${r.kind === 'remote' ? '☁ ' : ''}${hl(r.name, q)}</span><span class="ex">${r.time ? ago(r.time) : ''}${r.subject ? ` · ${esc(r.subject)}` : ''}</span>`),
+    accept: (r) => { if (r.kind === 'more') all = true; else branchDiff(pid, r.name).catch(fail); },
+  });
+}
+// the diff with a branch in the left panel, as the Commit view: the files as a tree, how many, a click selects, a
+// double click or Enter opens the file's diff (the pull request's: merge-base..HEAD); the agent sees what is chosen
+// (nsContext) and the diff opened in its tab. Also "Commits" opens the branch's commits in the history.
+const BD = { pid: null, other: null, base: null, cur: null, files: [], rows: [], sel: 0, collapsed: new Set(), el: null };
+async function branchDiff(pid, other) {
+  const mb = await call('git_merge_base', { pid, a: other, b: 'HEAD' }).catch(() => null);
+  if (!mb) return toast(`${other} and this branch have no common history`);
+  const files = await call('git_commit_files', { pid, commit: 'HEAD', base: mb });
+  const cur = await call('git_branch', { pid }).catch(() => null);
+  Object.assign(BD, { pid, other, base: mb, cur: cur || 'HEAD', files, sel: 0, collapsed: new Set() });
+  dock.show('git.diff');
+  drawBranchDiff();
+  BD.el?.querySelector('.bd-tree')?.focus();
+}
+function drawBranchDiff() {
+  const el = BD.el; if (!el) return;
+  if (!BD.other) { el.innerHTML = '<div class="empty mut" style="padding:10px">No diff yet: Ctrl+Q, D - choose a branch</div>'; return; }
+  BD.rows = flatTree(compactTree(pathTree(BD.files)), BD.collapsed);
+  BD.sel = Math.max(0, Math.min(BD.sel, BD.rows.length - 1));
+  const by = (st) => BD.files.filter((f) => f.status === st).length;
+  el.innerHTML = `<div class="bd-head"><div><b>${esc(BD.cur)}</b> → <b>${esc(BD.other)}</b></div>
+      <div class="mut">${BD.files.length} file${BD.files.length === 1 ? '' : 's'} changed · <span class="st-added">${by('added')} added</span>, ${by('modified')} modified, <span class="st-deleted">${by('deleted')} deleted</span></div>
+      <div class="mut" title="what a pull request into ${esc(BD.other)} would bring: the changes since they parted">as a pull request, from ${esc(BD.base.slice(0, 8))}
+        · <a href="#" data-a="commits">commits</a> · <a href="#" data-a="other">another branch…</a> · <a href="#" data-a="reload">⟳</a></div></div>
+    <div class="tree bd-tree" tabindex="0">${BD.rows.map((f, i) => `<div class="row ${f.dir ? '' : `st-${f.status}`} ${i === BD.sel ? 'cur sel' : ''}" data-i="${i}" style="padding-left:${4 + f.depth * 14}px">`
+      + (f.dir ? `<span class="tw">${BD.collapsed.has(f.rel) ? '▸' : '▾'}</span><span class="nm">${esc(f.name)}</span>` : `${ficon(f.name)}<span class="nm">${esc(f.name)}</span>`) + '</div>').join('')
+      || '<div class="empty mut" style="padding:10px">No changes: nothing to merge</div>'}</div>`;
+  ensureVisible(el.querySelector('.row.sel'));
+}
+function bdOpen(i) {
+  const f = BD.rows[i]; if (!f) return;
+  BD.sel = i;
+  if (f.dir) { BD.collapsed.has(f.rel) ? BD.collapsed.delete(f.rel) : BD.collapsed.add(f.rel); drawBranchDiff(); return; }
+  drawBranchDiff();
+  openDiff(f, 'HEAD', { list: BD.rows.filter((x) => !x.dir), pid: BD.pid, base: BD.base }).catch(fail);
+}
+dock.register('git.diff', {
+  title: 'Diff', area: 'left', description: 'the diff of this branch with another, as a pull request (Ctrl+Q, D)',
+  create(el) {
+    BD.el = el;
+    el.classList.add('bd');
+    el.nsContext = () => {                 // for the agent: the comparison and the file chosen
+      const f = BD.rows[BD.sel];
+      return { panel: 'Diff with a branch', comparison: `${BD.cur} → ${BD.other} as a pull request (${BD.base}..HEAD)`,
+        files_changed: BD.files.length, ...(f && !f.dir ? { selected_file: f.rel, status: f.status } : {}) };
+    };
+    el.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-a]');
+      if (a) {
+        e.preventDefault();
+        if (a.dataset.a === 'commits') gitHistory(null, { compare: BD.other }).catch(fail);
+        else if (a.dataset.a === 'other') diffWithBranch();
+        else branchDiff(BD.pid, BD.other).catch(fail);
+        return;
+      }
+      const r = e.target.closest('.row'); if (!r) return;
+      // the list is redrawn on a click: the click count says a double click
+      if (e.detail >= 2 || BD.rows[+r.dataset.i]?.dir) bdOpen(+r.dataset.i); else { BD.sel = +r.dataset.i; drawBranchDiff(); }
+    });
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { BD.sel = Math.max(0, Math.min(BD.rows.length - 1, BD.sel + (e.key === 'ArrowDown' ? 1 : -1))); drawBranchDiff(); }
+      else if (e.key === 'Enter') bdOpen(BD.sel);
+      else return;
+      e.preventDefault(); e.stopPropagation();
+    });
+    drawBranchDiff();
+    return { focus: () => el.querySelector('.bd-tree')?.focus(), dispose: () => { BD.el = null; } };
+  },
+}, null);
 async function branchSwitcher() {
   if (!S.project) return toast('No project');
   let data;
@@ -482,13 +586,14 @@ async function branchSwitcher() {
     footer: 'Enter: check out (a branch of another worktree opens it) · Esc close',
     source: async (q) => {
       const has = (n) => !q || !!camelMatch(q, n) || n.toLowerCase().includes(q.toLowerCase());
-      const rows = [];
+      let rows = [];
       const exact = [...data.local, ...data.remote].some((b) => b.name === q);
       const locals = [...data.local].sort((a, b) => (b.name === data.current) - (a.name === data.current));   // the current first
       for (const b of locals) if (has(b.name)) rows.push({ kind: 'local', ...b, current: b.name === data.current });
       for (const w of others) if (!w.branch && has(w.path)) rows.push({ kind: 'wt', name: base(w.path), worktree: w.path });
       for (const b of data.remote) if (has(b.name)) rows.push({ kind: 'remote', ...b });
-      return [{ kind: 'new', name: q && !exact ? q : '' }, ...shownBranches(rows, all)];
+      if (q) rows = rankBranches(q, rows);
+      return [{ kind: 'new', name: q && !exact ? q : '' }, ...shownBranches(rows, all, q)];
     },
     render: (r, q) => {
       if (r.kind === 'more') return moreRow(r);
@@ -2071,7 +2176,17 @@ async function gitHistory(path, opts = {}) {
   wrap.style.cssText = 'display:flex;flex-direction:column;height:100%';
   wrap.innerHTML = `<div class="log-search hidden"><input placeholder="search: message, author, e-mail, hash (Esc: close)"></div>
     <div class="log"><div class="commits" tabindex="0"></div><div class="files-wrap"><div class="range hidden"></div><div class="files" tabindex="0"></div></div></div>`;
-  const htitle = path ? `History of ${base(path)}` : 'Git history';
+  // opts.compare: a branch - what this one would bring into it, as a pull request shows it: the commits since they
+  // parted and every file they change (merge-base(branch, HEAD)..HEAD), not the difference of the two tips
+  let cmp = null;
+  if (opts.compare) {
+    const mb = await call('git_merge_base', { pid, a: opts.compare, b: 'HEAD' }).catch(() => null);
+    if (!mb) return toast(`${opts.compare} and this branch have no common history`);
+    const cur = await call('git_branch', { pid }).catch(() => null) || 'HEAD';
+    cmp = { other: opts.compare, base: mb, head: 'HEAD', cur,
+      label: `${cur} → ${opts.compare}, as a pull request (from ${mb.slice(0, 8)})` };
+  }
+  const htitle = cmp ? `Diff: ${cmp.cur} → ${cmp.other}` : path ? `History of ${base(path)}` : 'Git history';
   S.lastHistory = { title: htitle, el: wrap };                     // Ctrl+Tab, 9 brings it back
   showBottom(htitle, wrap);
   const input = $('input', wrap), list = $('.commits', wrap), files = $('.files', wrap);
@@ -2081,7 +2196,7 @@ async function gitHistory(path, opts = {}) {
   // oldest one's parent to the newest (`fromParent`), or between the oldest and the newest ("between them")
   let msel = new Set([0]), anchor = 0, fromParent = true, range = null;
   // a comparison from the commit's context menu (with main, with a branch): stays until another commit is picked
-  let pinned = null;
+  let pinned = cmp;
   const rangeEl = $('.range', wrap);
   // what the user looks at here, for the agent (voice): the selected commits, the range, the selected file
   wrap.nsContext = () => {
@@ -2110,8 +2225,12 @@ async function gitHistory(path, opts = {}) {
     range = null;
     if (pinned) {
       range = pinned;
-      rangeEl.innerHTML = `<span>${esc(pinned.label)}</span><a href="#" class="range-off">✕</a>`;
+      rangeEl.innerHTML = `<span>${esc(pinned.label)} · <b class="cnt">…</b></span><a href="#" class="range-off">✕</a>`;
       $('.range-off', rangeEl).onclick = (ev) => { ev.preventDefault(); pinned = null; loadFiles(); };
+      rangeEl.classList.remove('hidden');
+    } else if (cmp && picked.length === 1) {             // one commit of the branch: and back to all of its changes
+      rangeEl.innerHTML = `<span>${esc(c.short)} alone · <b class="cnt">…</b></span><a href="#" class="range-all">all the changes → ${esc(cmp.other)}</a>`;
+      $('.range-all', rangeEl).onclick = (ev) => { ev.preventDefault(); pinned = cmp; draw(); loadFiles(); };
       rangeEl.classList.remove('hidden');
     } else if (picked.length > 1) {                      // the list is newest first: the last picked is the oldest
       const newest = rows[picked[0]], oldest = rows[picked[picked.length - 1]];
@@ -2125,6 +2244,12 @@ async function gitHistory(path, opts = {}) {
     const key = range ? `${range.base}..${range.head}` : c.hash;
     const list_ = await call('git_commit_files', range ? { pid, commit: range.head, base: range.base } : { pid, commit: c.hash });
     if ((range ? `${range.base}..${range.head}` : rows[sel]?.hash) !== key) return;
+    const cnt = $('.cnt', rangeEl);                      // how many files it changes (a pull request's "Files changed")
+    if (cnt) {
+      const by = (st) => list_.filter((f) => f.status === st).length;
+      cnt.textContent = `${list_.length} file${list_.length === 1 ? '' : 's'} changed`;
+      cnt.title = `${by('added')} added, ${by('modified')} modified, ${by('deleted')} deleted`;
+    }
     ftree = compactTree(pathTree(list_)); fcollapsed = new Set(); fsel = 0;
     drawFiles();
   }, 120);
@@ -2149,7 +2274,7 @@ async function gitHistory(path, opts = {}) {
   };
   const load = debounce(async () => {
     const my = ++gen;
-    const r = await call('git_log', { pid, query: input.value, path: path || null, limit: 500 });
+    const r = await call('git_log', { pid, query: input.value, path: path || null, limit: 500, ...(cmp ? { ref: `${cmp.base}..HEAD` } : {}) });
     if (my !== gen) return;
     rows = r; sel = 0;
     if (want) {          // a commit to show (a click on a blame annotation): selected; not among the latest, searched for
@@ -2189,7 +2314,7 @@ async function gitHistory(path, opts = {}) {
     let all = false;
     picker({
       title, placeholder: 'branch', allowEmpty: true, delay: 0,
-      source: (q) => shownBranches(camelFilter(q, [...data.local, ...data.remote], (b) => b.name, false), all),
+      source: (q) => shownBranches(q ? rankBranches(q, camelFilter(q, [...data.local, ...data.remote], (b) => b.name, false)) : [...data.local, ...data.remote], all, q),
       render: (b, q) => (b.kind === 'more' ? moreRow(b) : `<span class="nm">${hl(b.name, q)}</span><span class="ex">${b.subject ? esc(b.subject) : ''}</span>`),
       accept: (b) => { if (b.kind === 'more') all = true; else then(b.name); },
     });
@@ -2889,6 +3014,7 @@ const ACTIONS = [
   { id: 'project-view', title: 'Project View', keys: ['Alt+1'], run: () => toggleLeft('project') },
   { id: 'commit', title: 'Commit', keys: ['Ctrl+K', 'Alt+0'], run: () => toggleLeft('commit') },
   { id: 'git-branches', title: 'Branches and Worktrees…', keys: ['Ctrl+Shift+`'], run: () => branchSwitcher() },
+  { id: 'git-diff-branch', title: 'Diff with Branch… (as a pull request)', keys: [], run: () => diffWithBranch() },
   { id: 'git-log', title: 'Git History (of the selected file or folder in the tree; the root: the whole project)', keys: ['Ctrl+Alt+H'], run: () => historyHere() },
   { id: 'file-history', title: 'Git History of the Current File', keys: [], run: () => gitHistory(S.tabs.get(S.active)?.path) },
   { id: 'diff-file', title: 'Compare with HEAD', keys: [], run: () => diffCurrent() },
@@ -2994,6 +3120,7 @@ const LEADER = [
   ['V', 'Visualizer', () => runAction('viz')],
   ['C', 'Branches and worktrees', () => runAction('git-branches')],
   ['L', 'Git blame of the file: on / off', () => runAction('blame')],
+  ['D', 'Diff of this branch with another, as a pull request (choose the branch)', () => runAction('git-diff-branch')],
   ['Q', 'Quick documentation', () => runAction('hover')],
   ['A', 'Find action', () => runAction('find-action')],
   [']', 'Next project (again: the one after)', () => pickProject(1)],

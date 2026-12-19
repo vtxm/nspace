@@ -49,7 +49,8 @@ EXTRA_ACTIONS = [
     ("Save All", "", "save_all"),
     ("Toggle Bookmark", "", "bookmark"), ("Set Bookmark…", "Ctrl+Q, B", "bookmark_ask"), ("Bookmarks…", "Ctrl+E, 8", "bookmarks"),
     ("Compare with HEAD", "", "compare_head"), ("Git History of the Current File", "", "file_history"),
-    ("Annotate with Git Blame (on / off)", "Ctrl+Q, L", "blame_toggle"), ("Branches and Worktrees…", "Ctrl+Q, C", "branches"), ("Open the Current Folder as a Project", "Ctrl+\\", "open_cwd"),
+    ("Annotate with Git Blame (on / off)", "Ctrl+Q, L", "blame_toggle"), ("Branches and Worktrees…", "Ctrl+Q, C", "branches"),
+    ("Diff with Branch… (as a pull request)", "Ctrl+Q, D", "diff_branch"), ("Open the Current Folder as a Project", "Ctrl+\\", "open_cwd"),
     ("Open File or Folder…", "", "open_path"), ("Open Recent Project…", "", "recent_projects"),
     ("Close Project", "", "close_project"), ("Next Project", "", "cycle_project(1)"), ("Previous Project", "", "cycle_project(-1)"),
     ("Exit and Stop Service", "Ctrl+Q, \\", "exit_stop"), ("Keys", "F1", "keys_help"),
@@ -627,18 +628,18 @@ class Extra:
             return
         self.show_history(p.rel(path))
 
-    def show_history(self, rel: str | None = None, select: str | None = None):
+    def show_history(self, rel: str | None = None, select: str | None = None, compare: str | None = None):
         """Git history in the bottom panel, as the window's: of the project, or of a file or folder (rel)."""
         from nspace.ide.tui_history import HistoryView
         from nspace.ide.tui_host import PanelSpec
-        title = f"History of {rel.rstrip('/').rsplit('/', 1)[-1]}" if rel else "Git history"
+        title = f"History of {rel.rstrip('/').rsplit('/', 1)[-1]}" if rel else "Commits of the branch" if compare else "Git history"
         spec = self.plugins.panels_.get("git.history")
         if spec is None:
             spec = self.plugins.panels_["git.history"] = PanelSpec("git.history", title, lambda api, **a: HistoryView(self, **a), "", None, "bottom")
         spec.title = title
         # made once; opened again (another file, another project) it loads that - made anew it would meet the old
         # one, not yet gone, under the same id (it ended the IDE)
-        self.show_panel("git.history", path=rel or None, select=select)
+        self.show_panel("git.history", path=rel or None, select=select, ref=f"{compare}..HEAD" if compare else None)
 
     async def action_blame_toggle(self):
         """Ctrl+Q L: blame on (its tab beside the file), again: off (the tab closes, back to the file)."""
@@ -717,7 +718,7 @@ class Extra:
         async def src(q):
             from nspace.ide.tui import shown_branches
             hit = [r for r in rows[1:] if not q or q.lower() in (r.get("name") or "").lower()]
-            return rows[:1] + shown_branches(hit, shown)
+            return rows[:1] + shown_branches(hit, shown, q)
 
         def render(r, q):
             from nspace.ide.tui import more_row
