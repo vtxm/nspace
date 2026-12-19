@@ -320,7 +320,9 @@ def setup(ctx):
         return row
 
     @ctx.tool("sql", "Read-only SQL over the nspace database (SELECT only). Tables: tickets, prs, builds, people, teams, "
-                     "components, sessions, ticket_sessions, records, props, blobs, events, jobs, schedules, inbox",
+                     "components, sessions, ticket_sessions, records, props, blobs, events, jobs, schedules, inbox, "
+                     "ticket_tracks, ticket_state, attention_queue, ticket_columns, ticket_substatuses, ticket_fields, "
+                     "ticket_filters, ticket_actions",
               {"query": {"type": "string"}, "limit": {"type": "integer", "default": 200}}, required=["query"])
     async def sql(args, call):
         q = args["query"].strip().rstrip(";")

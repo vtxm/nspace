@@ -27,7 +27,7 @@ class HttpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200)
         r = await self.client.get("/api/status", headers=self.h)
         j = await r.json()
-        self.assertEqual(j["schema_version"], 2)
+        self.assertEqual(j["schema_version"], 3)
 
     async def test_job_202_then_events(self):
         async def work(job):

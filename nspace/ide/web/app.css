@@ -80,6 +80,13 @@ input:focus, textarea:focus { border-color: var(--acc); }
   grid-template-areas: "top top top top top" "left sl center sr right" "left sl sb sb sb" "left sl bottom bottom bottom" "status status status status status"; }
 #app.no-left { grid-template-columns: 0 0 minmax(0, 1fr) 4px var(--right-w, 0px); }
 #app.no-left #left { display: none; }
+/* a plugin's screen: another view of the whole window over the panels and the editors (they stay laid out) */
+#screen { grid-row: 2 / 5; grid-column: 1 / -1; z-index: 5; background: var(--bg); min-width: 0; min-height: 0; display: flex; }
+#screen.hidden { display: none; }
+#screen > .screen { display: none; flex: 1; min-width: 0; min-height: 0; }
+#screen > .screen.on { display: flex; }
+#app.screen-on > #left, #app.screen-on > #center, #app.screen-on > #right, #app.screen-on > #bottom,
+#app.screen-on > .splitter { visibility: hidden; }
 #top { grid-area: top; display: flex; align-items: center; gap: 10px; padding: 0 8px; background: var(--bg2); border-bottom: 1px solid var(--border); }
 #left { grid-area: left; background: var(--panel); display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--border); }
 #split-left { grid-area: sl; } #split-right { grid-area: sr; } #split-bottom { grid-area: sb; }
@@ -372,6 +379,14 @@ body.dragging iframe { pointer-events: none; }
 #st-areas .stripe.empty { opacity: .35; cursor: default; }
 #st-areas .stripe.empty:hover { background: none; }
 #st-areas .stripe.pick { opacity: .6; }
+/* screens: the IDE and the plugins' screens, after a separator */
+#st-screens { display: flex; gap: 2px; align-self: stretch; align-items: center; padding-left: 10px; margin-left: -6px;
+  border-left: 1px solid var(--border); }
+#st-screens[hidden] { display: none; }
+#st-screens .scr { padding: 1px 9px; cursor: pointer; color: var(--mut); border-radius: 4px; line-height: 1.3; display: inline-flex; gap: 5px; align-items: center; }
+#st-screens .scr:hover { background: var(--bg3); color: var(--fg2); }
+#st-screens .scr.on { color: var(--fg2); background: var(--sel); }
+#st-screens .scr .ic { opacity: .85; }
 .popup.settings { width: min(920px, 94vw); }
 .popup.settings .title { font-size: calc(var(--ui-size) + 1px); }
 .set-grid { display: grid; grid-template-columns: 110px 1fr; gap: 8px 12px; align-items: center; }

@@ -454,6 +454,72 @@ export class Dock {
   }
 }
 
+// ------------------------------------------------------------------------------------------- screens
+// A screen is another view of the whole window: it takes the place of the panels and the editors (the menu bar and the
+// status line stay; the status line has a button per screen, the IDE's own first). One screen at a time; the IDE comes back with screens.hide() (or Esc on an empty spot, or
+// opening a file). Its DOM is made once and kept while hidden (state stays, like a view's).
+export class Screens {
+  constructor(deps) {
+    this.d = deps;                // {app, el (the screen's container), onError(owner, e), onChange(id|null)}
+    this.map = new Map();         // id -> {id, title, owner, spec, el, inst}
+    this.cur = null;
+  }
+  register(id, spec, owner) {
+    if (this.map.has(id)) this.unregister(id);
+    this.map.set(id, { id, title: spec.title || id, owner, spec, el: null, inst: null });
+    this.d.onList?.();
+  }
+  unregister(id) {
+    const s = this.map.get(id);
+    if (!s) return;
+    if (this.cur === id) this.hide();
+    try { s.inst?.dispose?.(); } catch (e) { this.d.onError(s.owner, e); }
+    s.el?.remove();
+    this.map.delete(id);
+    this.d.onList?.();
+  }
+  show(id) {
+    const s = this.map.get(id);
+    if (!s) throw new Error(`no screen ${id}`);
+    if (this.cur && this.cur !== id) this._put(this.map.get(this.cur));
+    if (!s.el) {
+      s.el = document.createElement('div');
+      s.el.className = 'screen';
+      s.el.dataset.screen = id;
+      this.d.el.appendChild(s.el);
+      try { s.inst = s.spec.create(s.el, { id, close: () => this.hide(), setTitle: (t) => { s.title = t; } }) || {}; }
+      catch (e) { this.d.onError(s.owner, e); s.inst = {}; }
+    }
+    this.cur = id;
+    for (const x of this.map.values()) x.el?.classList.toggle('on', x === s);
+    this.d.el.classList.remove('hidden');
+    this.d.app.classList.add('screen-on');
+    try { s.inst.shown?.(); s.inst.focus?.(); } catch (e) { this.d.onError(s.owner, e); }
+    this.d.onChange?.(id);
+    this.d.onList?.();
+  }
+  _put(s) {
+    if (!s) return;
+    s.el?.classList.remove('on');
+    try { s.inst?.hidden?.(); } catch (e) { this.d.onError(s.owner, e); }
+  }
+  hide() {
+    if (!this.cur) return;
+    this._put(this.map.get(this.cur));
+    this.cur = null;
+    this.d.el.classList.add('hidden');
+    this.d.app.classList.remove('screen-on');
+    this.d.onChange?.(null);
+    this.d.onList?.();
+  }
+  toggle(id) { this.cur === id ? this.hide() : this.show(id); }
+  current() { return this.cur; }
+  list() {
+    return [...this.map.values()].map((s) => ({ id: s.id, title: s.title, owner: s.owner, icon: s.spec.icon || '',
+                                                 keys: s.spec.keys || '', open: this.cur === s.id }));
+  }
+}
+
 // ------------------------------------------------------------------------------------------- the plugin host
 export class PluginHost {
   constructor(deps) {
@@ -612,6 +678,19 @@ export class PluginHost {
         hideAll: () => d.dock.hideAll(),
         areas: () => d.dock.areaState(),
       },
+      // another view of the whole window (in place of the panels and editors): register, show, hide (back to the IDE)
+      screens: {
+        register(id, spec) {
+          if (!spec?.create) throw new Error('screens.register needs {create(el, screen)}');
+          d.screens.register(id, { ...spec, create: g(spec.create) }, name);
+          p.registered.views.push(`screen:${id}`);
+          return own(() => d.screens.unregister(id));
+        },
+        show: (id) => d.screens.show(id),
+        hide: () => d.screens.hide(),
+        toggle: (id) => d.screens.toggle(id),
+        current: () => d.screens.current(),
+      },
       // fonts and the color scheme; the page also has them as CSS variables: --ed-font --ed-size --ed-lh (text windows),
       // --ui-font --ui-size (everything else) and the scheme's colors (--bg --fg --acc ...)
       appearance: {
@@ -627,6 +706,7 @@ export class PluginHost {
         input: (title, value, placeholder) => d.ui.input(title, value, placeholder),
         confirm: (text, yes, no) => d.ui.confirm(text, yes, no),
         menu: (items, anchor) => d.ui.contextMenu(items, anchor),
+        open: (url) => d.call('open_url', { url }),          // an http(s) link in the user's browser
       },
       editor: {
         open: (path, at) => d.editor.open(path, at),
@@ -677,7 +757,7 @@ export class PluginHost {
       const r = await d.actions.run(args.id, args.args || {});
       return r === undefined ? { done: true } : r;
     }
-    if (command === 'ide.views') return d.dock.list();
+    if (command === 'ide.views') return [...d.dock.list(), ...d.screens.list().map((x) => ({ ...x, id: `screen:${x.id}`, area: 'screen' }))];
     if (command === 'ide.layout') {
       const a = args.action || 'state';
       if (a === 'collapse' || a === 'expand') d.dock.collapse(args.area, a === 'collapse');
@@ -688,6 +768,11 @@ export class PluginHost {
     if (command === 'ide.appearance') {
       if (args.set && Object.keys(args.set).length) d.appearance.set(args.set);
       return { ...d.appearance.get(), themes: d.appearance.themes() };
+    }
+    if (command === 'ide.view' && String(args.id).startsWith('screen:')) {
+      const id = args.id.slice(7), a = args.action || 'show';
+      if (a === 'hide') d.screens.hide(); else if (a === 'toggle') d.screens.toggle(id); else d.screens.show(id);
+      return { id: args.id, open: d.screens.current() === id };
     }
     if (command === 'ide.view') {
       const a = args.action || 'show';
@@ -703,6 +788,7 @@ export class PluginHost {
     }
     if (command === 'ide.state') {
       return { project: d.project(), editor: d.editor.active(), views: d.dock.list().filter((v) => v.open),
+               screen: d.screens.current(),
                plugins: [...this.plugins.values()].map((p) => ({ name: p.name, version: p.version, error: p.error,
                                                                  errors: p.errors.slice(-5), registered: p.registered })) };
     }

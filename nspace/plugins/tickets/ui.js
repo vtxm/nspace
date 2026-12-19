@@ -1,0 +1,618 @@
+// Tickets: the user's own board as a screen of its own (Ctrl+Alt+T toggles it with the IDE).
+// Left: Tickets (the whole board), Quick filters (a flyout: choose, add, remove), Needs attention (the queue: a card
+// per item with its reason and buttons, ⋯: to the top / to the bottom / seen), "Queue a ticket" at the bottom.
+// Right: the board - columns are statuses (the user's configuration), lanes are people (the user first, the team
+// next), people chips on top filter by person. A click on a card or on a queue item opens the ticket's window.
+// The data and the configuration are the backend's (nspace/plugins/tickets/__init__.py); the agent fills it.
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const AGENT = '#8b5cf6';
+const FIELDS = ['status', 'substatus', 'sources', 'assignee', 'type', 'priority', 'component', 'epic', 'tracker', 'autofix', 'mine'];
+const EVENTS = { set: 'sub-status', renew: 'renewed', queued: 'into Needs attention', seen: 'seen', left: 'left Needs attention' };
+const subTitle = (t, id) => (id ? t.substatuses.find((x) => x.id === id)?.title || id : '—');
+const OPS = { eq: '=', ne: '≠', in: 'in', contains: 'contains', empty: 'is empty', set: 'is set' };
+
+const CSS = `
+.tk { display: flex; flex: 1; min-width: 0; min-height: 0; font-size: var(--ui-size); color: var(--fg); }
+.tk button { font: inherit; }
+.tk-side { width: calc(var(--ui-size) * 21); flex: none; display: flex; flex-direction: column; background: var(--panel);
+  border-right: 1px solid var(--border); min-height: 0; }
+.tk-nav { padding: 8px 6px 4px; display: flex; flex-direction: column; gap: 2px; }
+.tk-nav .it { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px; cursor: pointer; color: var(--fg2); }
+.tk-nav .it:hover { background: var(--hover); }
+.tk-nav .it.on { background: var(--sel); color: var(--selfg, var(--fg2)); }
+.tk-nav .it.main { font-weight: 600; font-size: 1.08em; }
+.tk-nav .it .ic { width: 1.2em; text-align: center; opacity: .8; }
+.tk-nav .it .grow { flex: 1; }
+.tk-nav .cur { margin: 2px 10px 0 38px; display: inline-flex; gap: 6px; align-items: center; color: var(--acc); font-size: .92em; }
+.tk-nav .cur span { cursor: pointer; color: var(--mut); }
+.tk-sec { display: flex; align-items: center; gap: 8px; padding: 12px 16px 6px; color: var(--mut); text-transform: uppercase;
+  font-size: .82em; letter-spacing: .04em; border-top: 1px solid var(--border); margin-top: 6px; }
+.tk-sec .n { background: var(--acc); color: #fff; border-radius: 10px; padding: 0 7px; font-size: .95em; letter-spacing: 0; }
+.tk-sec .n.zero { background: var(--bg3); color: var(--mut); }
+.tk-queue { flex: 1; overflow: auto; padding: 2px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+.tk-q { position: relative; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 30px 8px 10px;
+  cursor: pointer; line-height: 1.35; }
+.tk-q:hover { border-color: var(--acc); }
+.tk-q .h { font-weight: 600; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tk-q .h .k { color: var(--acc); margin-right: 4px; }
+.tk-q .r { color: var(--fg); margin-top: 2px; font-size: .95em; }
+.tk-q .more { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border: 0; background: transparent; color: var(--mut);
+  border-radius: 4px; cursor: pointer; line-height: 1; }
+.tk-q .more:hover { background: var(--bg3); color: var(--fg2); }
+.tk-empty { color: var(--mut); padding: 8px 10px; line-height: 1.5; }
+.tk-acts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.tk-act { border: 1px solid var(--c, var(--border)); color: var(--fg2); background: color-mix(in srgb, var(--c, var(--bg3)) 22%, transparent);
+  border-radius: 5px; padding: 1px 8px; cursor: pointer; font-size: .9em; white-space: nowrap; }
+.tk-act:hover { background: color-mix(in srgb, var(--c, var(--bg3)) 45%, transparent); }
+.tk-add { margin: 8px auto 12px; border: 1px solid var(--border); background: var(--bg3); color: var(--fg2); border-radius: 999px;
+  padding: 4px 16px; cursor: pointer; font-size: .9em; }
+.tk-add:hover { border-color: var(--acc); }
+
+.tk-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.tk-top { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.tk-top h2 { margin: 0; font-size: 1.25em; font-weight: 600; color: var(--fg2); }
+.tk-top .grow { flex: 1; }
+.tk-people { display: flex; gap: 4px; flex-wrap: wrap; }
+.tk-person { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 999px;
+  padding: 1px 10px 1px 2px; cursor: pointer; background: var(--bg2); color: var(--fg); }
+.tk-person:hover { border-color: var(--acc); }
+.tk-person.on { background: var(--acc); border-color: var(--acc); color: #fff; }
+.tk-av { width: 1.6em; height: 1.6em; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: .78em; font-weight: 600; color: #fff; flex: none; }
+.tk-person .c { color: inherit; opacity: .7; font-size: .9em; }
+.tk-board { flex: 1; overflow: auto; min-height: 0; }
+.tk-grid { display: grid; min-width: max-content; }
+.tk-colh { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 8px 10px 6px; color: var(--mut); text-transform: uppercase;
+  font-size: .82em; letter-spacing: .04em; border-bottom: 2px solid var(--c, var(--border)); white-space: nowrap; }
+.tk-colh .n { margin-left: 6px; color: var(--fg); }
+.tk-lane { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 12px 10px 4px; color: var(--fg2); font-weight: 600;
+  position: sticky; left: 0; cursor: pointer; user-select: none; }
+.tk-lane .c { color: var(--mut); font-weight: 400; }
+.tk-lane .tw { color: var(--mut); width: 1em; }
+.tk-cell { padding: 4px 5px; display: flex; flex-direction: column; gap: 6px; min-width: calc(var(--ui-size) * 17);
+  max-width: calc(var(--ui-size) * 22); background: color-mix(in srgb, var(--bg2) 50%, transparent); border-radius: 6px; margin: 0 3px; }
+.tk-card { background: var(--bg2); border: 1px solid var(--border); border-left: 3px solid var(--sub, var(--border)); border-radius: 6px;
+  padding: 7px 9px; cursor: pointer; line-height: 1.35; }
+.tk-card:hover { border-color: var(--acc); border-left-color: var(--sub, var(--acc)); }
+.tk-card .k { color: var(--acc); font-size: .9em; display: flex; gap: 6px; align-items: center; }
+.tk-card .k .grow { flex: 1; }
+.tk-card .k .fl { color: var(--mut); }
+.tk-card .k .q { color: #f59e0b; }
+.tk-card .t { color: var(--fg2); margin: 2px 0 4px; }
+.tk-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.tk-chip { border-radius: 4px; padding: 0 6px; font-size: .86em; background: color-mix(in srgb, var(--c, var(--mut)) 24%, transparent);
+  color: var(--fg2); border: 1px solid color-mix(in srgb, var(--c, var(--mut)) 50%, transparent); white-space: nowrap; }
+.tk-hint { padding: 30px; color: var(--fg); line-height: 1.6; max-width: 60em; }
+.tk-hint code { background: var(--bg3); padding: 0 4px; border-radius: 3px; }
+
+.tk-fly { position: absolute; z-index: 20; width: calc(var(--ui-size) * 22); background: var(--bg2); border: 1px solid var(--border);
+  border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.35); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.tk-fly .it { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 5px; cursor: pointer; }
+.tk-fly .it:hover { background: var(--hover); }
+.tk-fly .it.on { color: var(--acc); }
+.tk-fly .it .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-fly .it .x { color: var(--mut); visibility: hidden; padding: 0 4px; }
+.tk-fly .it:hover .x { visibility: visible; }
+.tk-fly .it .kind { color: var(--mut); font-size: .85em; }
+.tk-fly .sep { height: 1px; background: var(--border); margin: 4px 0; }
+
+.tk-modal-bg { position: absolute; inset: 0; z-index: 30; background: rgba(0,0,0,.35); display: flex; align-items: flex-start;
+  justify-content: center; padding-top: 6vh; }
+.tk-modal { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 16px 48px rgba(0,0,0,.45);
+  width: min(52em, 92%); max-height: 86vh; display: flex; flex-direction: column; min-height: 0; }
+.tk-modal.small { width: min(30em, 92%); }
+.tk-mh { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px 10px; border-bottom: 1px solid var(--border); }
+.tk-mh .k { color: var(--acc); font-weight: 600; white-space: nowrap; }
+.tk-mh .t { font-size: 1.15em; color: var(--fg2); font-weight: 600; flex: 1; }
+.tk-mh .x { border: 0; background: transparent; color: var(--mut); cursor: pointer; font-size: 1.2em; }
+.tk-mb { overflow: auto; padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+.tk-kv { display: grid; grid-template-columns: calc(var(--ui-size) * 8) 1fr; gap: 7px 12px; align-items: baseline; }
+.tk-kv > .l { color: var(--mut); }
+.tk-kv a, .tk-link { color: var(--acc); text-decoration: none; cursor: pointer; }
+.tk-kv a:hover, .tk-link:hover { text-decoration: underline; }
+.tk-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tk-qitem { display: flex; align-items: center; gap: 10px; background: color-mix(in srgb, #f59e0b 12%, transparent);
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, transparent); border-radius: 8px; padding: 8px 10px; }
+.tk-qitem .r { flex: 1; }
+.tk-modal select, .tk-modal input[type=text], .tk-modal textarea { background: var(--bg2); color: var(--fg); border: 1px solid var(--border);
+  border-radius: 5px; padding: 4px 6px; font: inherit; }
+.tk-modal textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 4em; }
+.tk-form { display: flex; flex-direction: column; gap: 8px; }
+.tk-form label { color: var(--mut); font-size: .92em; }
+.tk-form input[type=text] { width: 100%; box-sizing: border-box; }
+.tk-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); }
+.tk-rule { display: grid; grid-template-columns: 1fr auto 1fr auto; gap: 6px; align-items: center; }
+.tk-desc { border: 1px solid var(--border); border-radius: 8px; }
+.tk-desc > summary { padding: 6px 10px; cursor: pointer; color: var(--fg2); }
+.tk-md { padding: 4px 14px 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.tk-md pre { background: var(--bg2); padding: 8px; border-radius: 5px; overflow: auto; font: var(--ed-size)/var(--ed-lh) var(--ed-font); }
+.tk-md code { background: var(--bg3); padding: 0 3px; border-radius: 3px; font-family: var(--ed-font); }
+.tk-md pre code { background: none; padding: 0; }
+.tk-md h1, .tk-md h2, .tk-md h3 { color: var(--fg2); margin: .8em 0 .3em; font-size: 1.1em; }
+.tk-hrow { padding: 2px 0; }
+.tk-sess { display: flex; align-items: center; gap: 8px; }
+.tk-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mut); flex: none; }
+.tk-dot.on { background: #22c55e; }
+.tk-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+`;
+
+// a small markdown: headings, lists, code, quotes, bold, italic, links (everything escaped first)
+function md(text) {
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*])\*([^*]+)\*/g, '$1<i>$2</i>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a class="tk-link" data-url="$2">$1</a>');
+  const out = [];
+  let list = null, code = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const line of String(text || '').replace(/\r/g, '').split('\n')) {
+    if (code !== null) {
+      if (/^```/.test(line)) { out.push(`<pre><code>${esc(code)}</code></pre>`); code = null; } else code += `${line}\n`;
+      continue;
+    }
+    if (/^```/.test(line)) { close(); code = ''; continue; }
+    let m;
+    if ((m = /^(#{1,6})\s+(.*)/.exec(line))) { close(); out.push(`<h${Math.min(m[1].length, 3)}>${inline(m[2])}</h${Math.min(m[1].length, 3)}>`); }
+    else if ((m = /^\s*[-*+]\s+(.*)/.exec(line))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li>${inline(m[1])}</li>`); }
+    else if ((m = /^\s*\d+[.)]\s+(.*)/.exec(line))) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li>${inline(m[1])}</li>`); }
+    else if ((m = /^>\s?(.*)/.exec(line))) { close(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); }
+    else if (!line.trim()) { close(); }
+    else { close(); out.push(`<p>${inline(line)}</p>`); }
+  }
+  if (code !== null) out.push(`<pre><code>${esc(code)}</code></pre>`);
+  close();
+  return out.join('');
+}
+
+const hue = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const initials = (n) => String(n || '?').split(/[\s._@-]+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join('') || '?';
+const avatar = (p) => `<span class="tk-av" style="background:hsl(${hue(p.id || p.name)} 45% 42%)">${esc(initials(p.name))}</span>`;
+const ago = (t) => { if (!t) return ''; const s = Date.now() / 1000 - t; return s < 90 ? 'now' : s < 5400 ? `${Math.round(s / 60)}m` : s < 129600 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`; };
+const actBtn = (a, extra = '') => `<button class="tk-act" style="--c:${esc(a.color || (a.kind === 'agent' ? AGENT : 'var(--border)'))}" ${extra} title="${esc(a.kind)}">${esc(a.title)}</button>`;
+
+export function activate(ide) {
+  const style = document.createElement('style');
+  style.textContent = CSS;
+  document.head.appendChild(style);
+  ide.onDispose(() => style.remove());
+
+  const st = { board: null, filter: ide.storage.get('filter', null), person: ide.storage.get('person', null),
+               folded: new Set(ide.storage.get('folded', [])), root: null, modal: null, open: null, timer: null };
+  const call = (m, a) => ide.backend.call(m, a);
+  const fail = (e) => ide.ui.toast(`Tickets: ${e?.message || e}`);
+
+  // ------------------------------------------------------------------ data
+  let loading = null;
+  async function load() {
+    if (loading) return loading;
+    loading = (async () => {
+      try {
+        st.board = await call('board', { filter: st.filter, person: st.person });
+        if (st.filter && !st.board.filters.some((f) => f.id === st.filter)) { st.filter = null; ide.storage.set('filter', null); }
+        draw();
+      } catch (e) { fail(e); } finally { loading = null; }
+    })();
+    return loading;
+  }
+  let soon = null;
+  const reload = () => { clearTimeout(soon); soon = setTimeout(() => { if (st.root) load(); if (st.open) openTicket(st.open, true); }, 150); };
+
+  // ------------------------------------------------------------------ drawing
+  function draw() {
+    if (!st.root || !st.board) return;
+    drawSide();
+    drawMain();
+  }
+
+  function drawSide() {
+    const b = st.board, side = st.root.querySelector('.tk-side');
+    const f = b.filters.find((x) => x.id === st.filter);
+    side.innerHTML = `
+      <div class="tk-nav">
+        <div class="it main ${!st.filter ? 'on' : ''}" data-nav="all"><span class="ic">▦</span><span class="grow">Tickets</span></div>
+        <div class="it ${st.filter ? 'on' : ''}" data-nav="filters"><span class="ic">⚲</span><span class="grow">Quick filters</span><span class="mut">›</span></div>
+        ${f ? `<div class="cur">${esc(f.title)} <span data-nav="clear" title="Show every ticket">✕</span></div>` : ''}
+      </div>
+      <div class="tk-sec">Needs attention <span class="n ${b.queue.length ? '' : 'zero'}">${b.queue.length}</span></div>
+      <div class="tk-queue">${b.queue.length ? b.queue.map((q) => `
+        <div class="tk-q" data-q="${q.id}" data-key="${esc(q.ticket_key)}">
+          <div class="h"><span class="k">${esc(q.ticket_key)}</span>${esc(q.title || '')}</div>
+          <div class="r">${q.kind === 'substatus' && q.substatus_title ? `<span class="tk-chip" style="--c:${esc(q.substatus_color || AGENT)}">${esc(q.substatus_title)}</span> ` : ''}${esc(q.reason !== q.substatus_title ? q.reason : '')}</div>
+          ${(q.actions || []).length ? `<div class="tk-acts">${q.actions.map((a, i) => actBtn(a, `data-qa="${i}"`)).join('')}</div>` : ''}
+          <button class="more" data-more="${q.id}" title="Move, mark as seen">⋯</button>
+        </div>`).join('') : '<div class="tk-empty">Nothing needs your reaction</div>'}</div>
+      <button class="tk-add" data-nav="queue-add">＋ Queue a ticket</button>`;
+  }
+
+  function cardHtml(c) {
+    const sub = b().substatuses.find((x) => x.id === c.substatus);
+    const chips = [
+      sub ? `<span class="tk-chip" style="--c:${esc(sub.color || AGENT)}">${esc(sub.title)}</span>` : '',
+      ...(c.fields || []).map((f) => `<span class="tk-chip" style="--c:${esc(f.color || 'var(--mut)')}" title="${esc(f.title)}">${esc(f.value)}</span>`),
+    ].join('');
+    return `<div class="tk-card" data-key="${esc(c.key)}" style="${sub?.color ? `--sub:${esc(sub.color)}` : ''}" title="${esc(c.reason)}">
+      <div class="k"><span>${esc(c.key)}</span><span class="grow"></span>
+        ${c.queued?.length ? '<span class="q" title="Needs attention">●</span>' : ''}${c.autofix ? '<span class="fl" title="Auto-fix">⚙</span>' : ''}</div>
+      <div class="t">${esc(c.title || '(not loaded from the tracker yet)')}</div>
+      ${chips ? `<div class="tk-chips">${chips}</div>` : ''}
+      ${(c.actions || []).length ? `<div class="tk-acts">${c.actions.map((a) => actBtn(a, `data-act="${esc(a.id)}"`)).join('')}</div>` : ''}
+    </div>`;
+  }
+  const b = () => st.board;
+
+  function drawMain() {
+    const bd = b(), main = st.root.querySelector('.tk-main');
+    const f = bd.filters.find((x) => x.id === st.filter);
+    const cols = bd.columns;
+    const count = (cid) => bd.lanes.reduce((n, l) => n + l.tickets.filter((t) => t.column === cid).length, 0);
+    const total = bd.lanes.reduce((n, l) => n + l.tickets.length, 0);
+    let body;
+    if (!cols.length || !total) {
+      body = `<div class="tk-hint">${st.filter || st.person ? 'No tickets for this filter.' : `
+        <b>No tickets on the board yet.</b><br>
+        The board shows the tickets that are yours: assigned to you, linked to your agent sessions (a ticket key in the
+        session's name), queued, or tracked by a collector. Ask your agent to set it up for your tracker, e.g.
+        <code>/nspace-tickets connect my Jira and fill the board</code>: it writes the collector, the columns, the
+        sub-statuses and the card fields.`}</div>`;
+    } else {
+      const grid = `grid-template-columns: repeat(${cols.length}, minmax(calc(var(--ui-size) * 17), 1fr))`;
+      body = `<div class="tk-grid" style="${grid}">
+        ${cols.map((c) => `<div class="tk-colh" style="${c.color ? `--c:${esc(c.color)}` : ''}">${esc(c.title)}<span class="n">${count(c.id)}</span></div>`).join('')}
+        ${bd.lanes.map((l) => {
+          const folded = st.folded.has(l.id);
+          return `<div class="tk-lane" data-lane="${esc(l.id)}"><span class="tw">${folded ? '›' : '⌄'}</span>${avatar(l)}${esc(l.me ? `${l.name} (you)` : l.name)}<span class="c">${l.tickets.length}</span></div>
+            ${folded ? '' : cols.map((c) => `<div class="tk-cell">${l.tickets.filter((t) => t.column === c.id).map(cardHtml).join('')}</div>`).join('')}`;
+        }).join('')}
+      </div>`;
+    }
+    main.innerHTML = `
+      <div class="tk-top">
+        <h2>${esc(f ? f.title : 'Tickets')}</h2>
+        <div class="tk-people">${bd.people.length > 1 || st.person ? bd.people.map((p) => `
+          <span class="tk-person ${st.person === p.id ? 'on' : ''}" data-person="${esc(p.id)}" title="Only ${esc(p.name)}'s tickets">${avatar(p)}${esc(p.me ? 'Me' : p.name)}<span class="c">${p.count}</span></span>`).join('') : ''}</div>
+        <span class="grow"></span>
+        <button class="btn" data-nav="refresh" title="Read the board again">⟳</button>
+        <button class="btn" data-nav="back" title="Back to the code (Ctrl+Alt+T)">Back to code</button>
+      </div>
+      <div class="tk-board">${body}</div>`;
+  }
+
+  // ------------------------------------------------------------------ the flyout of quick filters
+  function filtersFlyout(anchor) {
+    closeFly();
+    const r = anchor.getBoundingClientRect(), base = st.root.getBoundingClientRect();
+    const fly = document.createElement('div');
+    fly.className = 'tk-fly';
+    fly.style.left = `${r.right - base.left + 4}px`; fly.style.top = `${r.top - base.top}px`;
+    const fs = b().filters;
+    fly.innerHTML = `${fs.length ? fs.map((f) => `<div class="it ${st.filter === f.id ? 'on' : ''}" data-f="${esc(f.id)}">
+        <span class="grow" title="${esc(f.kind === 'tracker' ? `${f.tracker || 'tracker'}: ${f.query || ''}` : JSON.stringify(f.rules || []))}">${esc(f.title)}</span>
+        <span class="kind">${f.kind === 'tracker' ? esc(f.tracker || 'tracker') : ''}</span><span class="x" data-del="${esc(f.id)}" title="Remove the filter">✕</span></div>`).join('')
+      : '<div class="tk-empty">No quick filters yet</div>'}
+      <div class="sep"></div><div class="it" data-f-new="1">＋ Add a filter…</div>`;
+    st.root.appendChild(fly);
+    fly.onclick = async (e) => {
+      const del = e.target.closest('[data-del]');
+      if (del) {
+        e.stopPropagation();
+        if (await ide.ui.confirm(`Remove the filter "${fs.find((x) => x.id === del.dataset.del)?.title}"?`, 'Remove', 'Keep')) {
+          await call('config_delete', { table: 'filters', id: del.dataset.del }).catch(fail);
+          if (st.filter === del.dataset.del) setFilter(null); else load();
+        }
+        closeFly();
+        return;
+      }
+      const it = e.target.closest('[data-f]');
+      if (it) { closeFly(); setFilter(it.dataset.f); return; }
+      if (e.target.closest('[data-f-new]')) { closeFly(); filterModal(); }
+    };
+    setTimeout(() => document.addEventListener('mousedown', st.flyOut = (e) => { if (!fly.contains(e.target)) closeFly(); }, true), 0);
+    st.fly = fly;
+  }
+  function closeFly() {
+    st.fly?.remove(); st.fly = null;
+    if (st.flyOut) { document.removeEventListener('mousedown', st.flyOut, true); st.flyOut = null; }
+  }
+  ide.onDispose(closeFly);
+  function setFilter(id) { st.filter = id; ide.storage.set('filter', id); load(); }
+  function setPerson(id) { st.person = st.person === id ? null : id; ide.storage.set('person', st.person); load(); }
+
+  // ------------------------------------------------------------------ modals (inside the screen)
+  function modal(html, cls = '') {
+    closeModal();
+    const bg = document.createElement('div');
+    bg.className = 'tk-modal-bg';
+    bg.innerHTML = `<div class="tk-modal ${cls}">${html}</div>`;
+    bg.addEventListener('mousedown', (e) => { if (e.target === bg) closeModal(); });
+    bg.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); closeModal(); } });
+    st.root.appendChild(bg);
+    st.modal = bg;
+    return bg.firstElementChild;
+  }
+  function closeModal() { st.modal?.remove(); st.modal = null; st.open = null; st.root?.focus(); }
+
+  function queueModal(key = '') {
+    const m = modal(`
+      <div class="tk-mh"><span class="t">Queue a ticket</span><button class="x" data-x>✕</button></div>
+      <div class="tk-mb tk-form">
+        <label>Ticket</label><input type="text" name="key" placeholder="PROJ-123" list="tk-keys" value="${esc(key)}">
+        <datalist id="tk-keys">${[...new Set(b().lanes.flatMap((l) => l.tickets.map((t) => t.key)))].map((k) => `<option value="${esc(k)}">`).join('')}</datalist>
+        <label>Reason: why it needs your reaction</label><textarea name="reason" placeholder="Look at the answer to my comment"></textarea>
+      </div>
+      <div class="tk-foot"><button class="btn" data-x>Cancel</button><button class="btn pri" data-ok>Queue</button></div>`, 'small');
+    const ok = async () => {
+      const k = m.querySelector('[name=key]').value.trim(), reason = m.querySelector('[name=reason]').value.trim();
+      if (!k || !reason) { ide.ui.toast('A ticket and a reason are needed'); return; }
+      try { await call('queue_add', { key: k, reason }); closeModal(); load(); } catch (e) { fail(e); }
+    };
+    m.querySelector('[data-ok]').onclick = ok;
+    m.querySelectorAll('[data-x]').forEach((x) => { x.onclick = closeModal; });
+    m.querySelector('[name=reason]').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ok(); };
+    (key ? m.querySelector('[name=reason]') : m.querySelector('[name=key]')).focus();
+  }
+
+  function filterModal() {
+    const rules = [{ field: 'status', op: 'eq', value: '' }];
+    const m = modal(`
+      <div class="tk-mh"><span class="t">New quick filter</span><button class="x" data-x>✕</button></div>
+      <div class="tk-mb tk-form">
+        <label>Title</label><input type="text" name="title" placeholder="My reviews">
+        <div class="tk-row"><label class="tk-toggle"><input type="radio" name="kind" value="local" checked> By the fields here</label>
+          <label class="tk-toggle"><input type="radio" name="kind" value="tracker"> A query of the tracker</label></div>
+        <div data-local class="tk-form"></div>
+        <div data-tracker class="tk-form" hidden>
+          <label>Tracker</label><input type="text" name="tracker" placeholder="jira">
+          <label>Query (the collector of that tracker runs it: JQL, a saved filter's id…)</label><textarea name="query" placeholder="project = CORE AND type = Bug"></textarea>
+        </div>
+      </div>
+      <div class="tk-foot"><button class="btn" data-x>Cancel</button><button class="btn pri" data-ok>Save</button></div>`, 'small');
+    const local = m.querySelector('[data-local]');
+    const drawRules = () => {
+      local.innerHTML = `<label>All of these hold (field: a column, sources, substatus, autofix or data.&lt;name&gt;)</label>
+        ${rules.map((r, i) => `<div class="tk-rule" data-i="${i}">
+          <input type="text" list="tk-fields" data-k="field" value="${esc(r.field)}">
+          <select data-k="op">${Object.entries(OPS).map(([k, v]) => `<option value="${k}" ${r.op === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+          <input type="text" data-k="value" value="${esc(r.value)}" ${['empty', 'set'].includes(r.op) ? 'disabled' : ''} placeholder="value (in: a, b)">
+          <button class="tk-act" data-rm="${i}" title="Remove">✕</button></div>`).join('')}
+        <datalist id="tk-fields">${FIELDS.map((x) => `<option value="${x}">`).join('')}</datalist>
+        <div><button class="tk-act" data-addrule>＋ Rule</button></div>`;
+    };
+    drawRules();
+    local.oninput = local.onchange = (e) => {
+      const row = e.target.closest('.tk-rule');
+      if (!row) return;
+      rules[+row.dataset.i][e.target.dataset.k] = e.target.value;
+      if (e.target.dataset.k === 'op') drawRules();
+    };
+    local.onclick = (e) => {
+      if (e.target.closest('[data-addrule]')) { rules.push({ field: '', op: 'eq', value: '' }); drawRules(); }
+      const rm = e.target.closest('[data-rm]');
+      if (rm) { rules.splice(+rm.dataset.rm, 1); drawRules(); }
+    };
+    m.querySelectorAll('[name=kind]').forEach((x) => { x.onchange = () => {
+      const tr = m.querySelector('[name=kind]:checked').value === 'tracker';
+      m.querySelector('[data-tracker]').hidden = !tr; local.hidden = tr;
+    }; });
+    m.querySelectorAll('[data-x]').forEach((x) => { x.onclick = closeModal; });
+    m.querySelector('[data-ok]').onclick = async () => {
+      const title = m.querySelector('[name=title]').value.trim();
+      if (!title) { ide.ui.toast('The filter needs a title'); return; }
+      const kind = m.querySelector('[name=kind]:checked').value;
+      const args = kind === 'tracker'
+        ? { title, kind, tracker: m.querySelector('[name=tracker]').value.trim(), query: m.querySelector('[name=query]').value.trim() }
+        : { title, kind, rules: rules.filter((r) => r.field).map((r) => ({ ...r, value: r.op === 'in' ? String(r.value).split(',').map((x) => x.trim()) : r.value })) };
+      try { const f = await call('filter_save', args); closeModal(); setFilter(f.id); } catch (e) { fail(e); }
+    };
+    m.querySelector('[name=title]').focus();
+  }
+
+  async function openTicket(key, refresh = false) {
+    if (refresh && (!st.modal || st.open !== key)) return;
+    let t;
+    try { t = await call('ticket', { key }); } catch (e) { fail(e); return; }
+    if (refresh && st.open !== key) return;
+    const keepMsg = refresh ? st.modal?.querySelector('[name=msg]')?.value : '';
+    const descOpen = refresh && st.modal?.querySelector('.tk-desc:not(.tk-hist)')?.open;
+    const histOpen = refresh && st.modal?.querySelector('.tk-hist')?.open;
+    const sub = t.substatuses.find((x) => x.id === t.substatus);
+    const m = modal(`
+      <div class="tk-mh"><span class="k">${esc(t.key)}</span><span class="t">${esc(t.title || '')}</span><button class="x" data-x title="Close (Esc)">✕</button></div>
+      <div class="tk-mb">
+        ${t.queue.map((q) => `<div class="tk-qitem"><span>⚑</span><span class="r"><b>Needs attention${q.kind === 'substatus' ? ' (sub-status)' : ''}:</b> ${esc(q.reason)}</span>
+          ${(q.actions || []).map((a, i) => actBtn(a, `data-qid="${q.id}" data-qa="${i}"`)).join('')}
+          <button class="btn" data-seen="${q.id}" title="Off the attention queue">Seen</button></div>`).join('')}
+        ${t.actions.length ? `<div class="tk-acts">${t.actions.map((a) => actBtn(a, `data-act="${esc(a.id)}"`)).join('')}</div>` : ''}
+        <div class="tk-kv">
+          <span class="l">Tracker</span><span>${t.url ? `<a data-url="${esc(t.url)}">${esc(t.tracker || 'Open')} ↗</a>` : '<span class="mut">no link</span>'}</span>
+          <span class="l">Status</span><span>${esc(t.status || '—')}</span>
+          <span class="l">Sub-status</span><span class="tk-row">
+            <select name="sub"><option value="">—</option>${t.substatuses.map((x) => `<option value="${esc(x.id)}" ${x.id === t.substatus ? 'selected' : ''}>${esc(x.title)}${x.quiet ? ' · quiet' : ''}</option>`).join('')}</select>
+            ${sub ? `<span class="tk-chip" style="--c:${esc(sub.color || AGENT)}">${esc(sub.title)}</span>` : ''}
+            ${t.state.note ? `<span class="mut">${esc(t.state.note)}</span>` : ''}
+            ${!t.substatuses.length ? '<span class="mut">none configured</span>' : ''}</span>
+          <span class="l">Assignee</span><span>${esc(t.assignee_name || t.assignee || '—')}</span>
+          <span class="l">Pull requests</span><span>${t.prs.length ? t.prs.map((p) => `<div><a data-url="${esc(p.url || '')}">${esc(p.id)}</a>
+              <span class="mut">${esc([p.state, p.ci_state && `CI ${p.ci_state}`, p.review_state].filter(Boolean).join(' · '))}</span></div>`).join('') : '<span class="mut">none</span>'}</span>
+          <span class="l">Sources</span><span>${t.reasons.length ? t.reasons.map((r) => `<div>${esc(r.source)}${r.reason && r.reason !== r.source ? ` <span class="mut">— ${esc(r.reason)}</span>` : ''}</div>`).join('') : '<span class="mut">not on the board</span>'}</span>
+          <span class="l">Sessions</span><span>${t.sessions.length ? t.sessions.map((x) => `<div class="tk-sess"><span class="tk-dot ${x.active ? 'on' : ''}"></span>
+              <a data-chat="${esc(x.id)}" data-title="${esc(x.name)}" title="Open its chat in nspace">${esc(x.name)}</a>
+              ${x.url ? `<a data-ext="${esc(x.id)}" title="Open in ${esc(x.agent || 'the agent')}">↗</a>` : ''}<span class="mut">${ago(x.last_seen)}</span></div>`).join('') : '<span class="mut">none</span>'}</span>
+          <span class="l">Auto-fix</span><span><label class="tk-toggle"><input type="checkbox" name="autofix" ${t.autofix ? 'checked' : ''}>
+            fix by itself (a failed CI goes to the agent)</label></span>
+          ${t.fields.map((f) => `<span class="l">${esc(f.title)}</span><span><span class="tk-chip" style="--c:${esc(f.color || 'var(--mut)')}">${esc(f.value)}</span></span>`).join('')}
+        </div>
+        <div class="tk-form">
+          <label>Message to ${t.sessions.length ? `the session “${esc(t.sessions[0].name)}”` : 'the project’s agent session'} (Ctrl+Enter)</label>
+          <textarea name="msg" placeholder="What should the agent do with ${esc(t.key)}?">${esc(keepMsg || '')}</textarea>
+          <div class="tk-row"><span class="grow"></span><button class="btn pri" data-send>Send</button></div>
+        </div>
+        ${t.history.length ? `<details class="tk-desc tk-hist" ${histOpen ? 'open' : ''}><summary>Sub-status history</summary><div class="tk-md">${t.history.map((h) => `<div class="tk-hrow">
+          <span class="mut">${esc(new Date(h.at * 1000).toLocaleString())}</span> <b>${esc(EVENTS[h.event] || h.event)}</b>
+          ${h.event === 'set' ? `${esc(subTitle(t, h.from_sub))} → ${esc(subTitle(t, h.to_sub))}` : ''}
+          ${h.note ? `<span>— ${esc(h.note)}</span>` : ''} ${h.source ? `<span class="mut">(${esc(h.source)})</span>` : ''}</div>`).join('')}</div></details>` : ''}
+        <details class="tk-desc" ${descOpen ? 'open' : ''}><summary>Description</summary><div class="tk-md">${t.description ? md(t.description) : '<span class="mut">Loading…</span>'}</div></details>
+        <div class="tk-row"><span class="grow"></span>
+          <button class="btn" data-hide title="Take it off the board until a new reason comes">${t.state.hidden ? 'Show on the board' : 'Hide from the board'}</button></div>
+      </div>`);
+    st.open = key;
+    m.querySelector('[data-x]').onclick = closeModal;
+    m.querySelector('[name=sub]').onchange = async (e) => {
+      const id = e.target.value;
+      const s = t.substatuses.find((x) => x.id === id);
+      const note = id && !s?.quiet ? await ide.ui.input(`Why "${s?.title || id}"? (it goes to Needs attention)`, '', 'the reason in the queue') : null;
+      try { await call('set_state', { key, substatus: id || null, note }); reload(); } catch (err) { fail(err); }
+    };
+    m.querySelector('[name=autofix]').onchange = (e) => call('set_state', { key, autofix: e.target.checked }).then(reload, fail);
+    const sendMsg = async () => {
+      const box = m.querySelector('[name=msg]'), text = box.value.trim();
+      if (!text) return;
+      try {
+        const r = await call('send', { key, text });
+        if (!r.sent) await ide.agent.send(`${key}: ${text}`, { ticket: key });
+        box.value = '';
+        ide.ui.toast(r.sent ? 'Sent to the ticket\'s session' : 'Sent to the project\'s session');
+      } catch (err) { fail(err); }
+    };
+    m.querySelector('[data-send]').onclick = sendMsg;
+    m.querySelector('[name=msg]').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendMsg(); } };
+    m.querySelector('[data-hide]').onclick = () => call('hide', { key, hidden: !t.state.hidden }).then(() => { closeModal(); load(); }, fail);
+    m.onclick = async (e) => {
+      const seen = e.target.closest('[data-seen]');
+      if (seen) { await call('queue_seen', { id: +seen.dataset.seen }).catch(fail); load(); openTicket(key, true); return; }
+      const qa = e.target.closest('[data-qid]');
+      if (qa) { const q = t.queue.find((x) => String(x.id) === qa.dataset.qid); runInline(q?.actions?.[+qa.dataset.qa], key); return; }
+      const act = e.target.closest('[data-act]');
+      if (act) { runAction(act.dataset.act, key); return; }
+      const chat = e.target.closest('[data-chat]');
+      if (chat) { closeModal(); ide.screens.hide(); ide.commands.run('agents.open', { session: chat.dataset.chat, title: chat.dataset.title }); return; }
+      const ext = e.target.closest('[data-ext]');
+      if (ext) { call('open_session', { id: ext.dataset.ext }).then((r) => { if (!r.opened) ide.ui.toast(`Could not open ${r.url || 'the session'}`); }, fail); return; }
+      const link = e.target.closest('[data-url]');
+      if (link?.dataset.url) openUrl(link.dataset.url);
+    };
+    if (!t.description) {
+      call('describe', { key }).then((d) => {
+        const box = m.querySelector('.tk-md');
+        if (box && st.open === key) box.innerHTML = d.markdown ? md(d.markdown) : '<span class="mut">No description: the tracker\'s collector puts it into tickets.data.description_md (asked now)</span>';
+      }, () => {});
+    }
+  }
+
+  function openUrl(url) {
+    if (/^https?:\/\//.test(url)) ide.ui.open(url).catch(() => window.open(url, '_blank'));
+    else ide.ui.toast(`Not a web link: ${url}`);
+  }
+
+  // a configured button of a ticket (ticket_actions): the backend runs agent / tool / rpc, the window command / url
+  async function runAction(id, key) {
+    try {
+      const r = await call('run_action', { id, key });
+      if (r.kind === 'agent') {
+        if (!r.sent) await ide.agent.send(r.text, { ticket: key });
+        ide.ui.toast(r.sent ? 'Sent to the ticket\'s session' : 'Sent to the project\'s session');
+      } else if (r.kind === 'url') openUrl(r.url);
+      else if (r.kind === 'command') await ide.commands.run(r.command, r.args || {});
+      else ide.ui.toast('Done');
+      reload();
+    } catch (e) { fail(e); }
+  }
+  // a button that came with a queue item: {title, command?, args?, url?, tool?, text? (to the agent)}
+  async function runInline(a, key) {
+    if (!a) return;
+    try {
+      if (a.url) openUrl(a.url);
+      else if (a.command) await ide.commands.run(a.command, a.args || {});
+      else if (a.tool) { await ide.backend.tool(a.tool, a.args || {}); ide.ui.toast('Done'); }
+      else if (a.text || a.kind === 'agent') {
+        const r = await call('send', { key, text: a.text || a.title });
+        if (!r.sent) await ide.agent.send(`${key}: ${a.text || a.title}`, { ticket: key });
+        ide.ui.toast('Sent to the agent');
+      }
+      reload();
+    } catch (e) { fail(e); }
+  }
+
+  // ------------------------------------------------------------------ the screen
+  ide.screens.register('tickets', {
+    title: 'Tickets', icon: '▦', keys: 'Ctrl+Alt+T',        // its button in the status line
+    create(el) {
+      el.innerHTML = '<div class="tk" tabindex="-1" style="position:relative;outline:none"><aside class="tk-side"></aside><section class="tk-main"></section></div>';
+      st.root = el.firstElementChild;
+      st.root.nsContext = () => ({ panel: 'Tickets', filter: st.filter, person: st.person, ticket: st.open,
+                                   queue: (st.board?.queue || []).map((q) => `${q.ticket_key}: ${q.reason}`) });
+      st.root.addEventListener('click', (e) => {
+        const nav = e.target.closest('[data-nav]');
+        if (nav) {
+          const n = nav.dataset.nav;
+          if (n === 'all') { setFilter(null); if (st.person) setPerson(st.person); }
+          else if (n === 'filters') filtersFlyout(nav);
+          else if (n === 'clear') { e.stopPropagation(); setFilter(null); }
+          else if (n === 'queue-add') queueModal();
+          else if (n === 'refresh') load();
+          else if (n === 'back') ide.screens.hide();
+          return;
+        }
+        const more = e.target.closest('[data-more]');
+        if (more) {
+          e.stopPropagation();
+          const id = +more.dataset.more, key = more.closest('[data-key]').dataset.key;
+          ide.ui.menu([
+            { title: 'To the top of the queue', run: () => call('queue_move', { id, to: 'top' }).then(load, fail) },
+            { title: 'To the end of the queue', run: () => call('queue_move', { id, to: 'bottom' }).then(load, fail) },
+            '-',
+            { title: 'Seen', run: () => call('queue_seen', { id }).then(load, fail) },
+            { title: `Open ${key}`, run: () => openTicket(key) },
+          ], more);
+          return;
+        }
+        const qa = e.target.closest('[data-qa]');
+        if (qa && !qa.dataset.qid) {
+          e.stopPropagation();
+          const qel = qa.closest('[data-q]');
+          const q = b().queue.find((x) => String(x.id) === qel.dataset.q);
+          runInline(q?.actions?.[+qa.dataset.qa], q?.ticket_key);
+          return;
+        }
+        const act = e.target.closest('.tk-card [data-act]');
+        if (act) { e.stopPropagation(); runAction(act.dataset.act, act.closest('[data-key]').dataset.key); return; }
+        const person = e.target.closest('[data-person]');
+        if (person) { setPerson(person.dataset.person); return; }
+        const lane = e.target.closest('[data-lane]');
+        if (lane) {
+          const id = lane.dataset.lane;
+          st.folded.has(id) ? st.folded.delete(id) : st.folded.add(id);
+          ide.storage.set('folded', [...st.folded]);
+          drawMain();
+          return;
+        }
+        const card = e.target.closest('.tk-card, .tk-q');
+        if (card && !st.root.querySelector('.tk-modal-bg')?.contains(card)) openTicket(card.dataset.key);
+      });
+      load();
+      return {
+        shown() { load(); clearInterval(st.timer); st.timer = setInterval(() => { if (!st.modal) load(); }, 60000); },
+        hidden() { clearInterval(st.timer); closeFly(); },
+        focus() { st.root.focus(); },
+        dispose() { clearInterval(st.timer); st.root = null; },
+      };
+    },
+  });
+  ide.onDispose(() => clearInterval(st.timer));
+  ide.backend.on('changed', reload);
+
+  ide.commands.register({ id: 'tickets.toggle', title: 'Tickets: Board', keys: ['Ctrl+Alt+T'], menu: 'View',
+                          description: 'the Tickets screen in place of the IDE, or back', run: () => ide.screens.toggle('tickets') });
+  ide.commands.register({ id: 'tickets.open', title: 'Tickets: Open a Ticket', description: 'args {key}: its window on the Tickets screen',
+    run: async (args = {}) => {
+      const key = args.key || await ide.ui.input('Ticket', '', 'PROJ-123');
+      if (!key) return;
+      ide.screens.show('tickets');
+      await load();
+      openTicket(key.trim());
+    } });
+  ide.commands.register({ id: 'tickets.queue', title: 'Tickets: Queue a Ticket', description: 'args {key?}: asks for the reason',
+    run: (args = {}) => { ide.screens.show('tickets'); queueModal(args.key || ''); } });
+}

@@ -1,0 +1,4 @@
+name = "tickets"
+title = "Tickets"
+description = "the user's own ticket board: tickets they follow, their sub-statuses, the attention queue (a screen of its own, Ctrl+Alt+T)"
+version = "0.1.0"

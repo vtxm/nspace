@@ -1,0 +1,173 @@
+"""The Tickets board (system plugin `tickets`): which tickets are the user's, columns and lanes, quick filters, the
+attention queue, sub-statuses, actions, auto-fix."""
+import asyncio
+import unittest
+
+from nspace.core.bus import Listener
+from nspace.plugins.tickets import fill, passes
+from tests.helpers import make_service
+
+
+class RulesTest(unittest.TestCase):
+    def test_rules_and_templates(self):
+        card = {"key": "A-1", "status": "In Review", "sources": ["mine", "review"], "data": {"sprint": "S5"}, "autofix": False}
+        self.assertTrue(passes(card, [{"field": "status", "value": "in review"}]))
+        self.assertTrue(passes(card, [{"field": "sources", "op": "in", "value": ["review"]}]))
+        self.assertFalse(passes(card, [{"field": "sources", "op": "ne", "value": "mine"}]))
+        self.assertTrue(passes(card, [{"field": "data.sprint", "op": "contains", "value": "s"}, {"field": "autofix", "op": "empty"}]))
+        self.assertEqual(fill("{key} in {data.sprint}{nope}", card), "A-1 in S5")
+
+
+class TicketsBoardTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.s, self.tmp = make_service()
+        await self.s.start()
+        st = self.s.store
+        await st.upsert("teams", {"id": "core", "name": "Core"})
+        await st.upsert("people", {"id": "me", "name": "Me", "jira": "me.j", "team_id": "core", "is_me": 1})
+        await st.upsert("people", {"id": "ann", "name": "Ann", "jira": "ann.j", "team_id": "core"})
+        await st.upsert("tickets", {"key": "A-1", "title": "Mine", "status": "In Progress", "assignee": "me.j", "priority": "High"})
+        await st.upsert("tickets", {"key": "A-2", "title": "Ann's, I review", "status": "In Review", "assignee": "ann.j"})
+        await st.upsert("tickets", {"key": "A-3", "title": "Done long ago", "status": "Closed", "assignee": "me.j"})
+        await st.upsert("tickets", {"key": "B-9", "title": "Nobody's", "status": "Open", "assignee": "bob"})
+
+    async def asyncTearDown(self):
+        await self.s.stop()
+
+    async def call(self, method, **args):
+        return await self.s.tools.call("plugin_call", {"plugin": "tickets", "method": method, "args": args}, None)
+
+    async def test_board_queue_state_and_filters(self):
+        await self.call("track", key="A-2", source="review", reason="you review it")
+        b = await self.call("board")
+        keys = {t["key"] for lane in b["lanes"] for t in lane["tickets"]}
+        self.assertEqual(keys, {"A-1", "A-2", "A-3"})                    # B-9 is nobody's business of mine
+        self.assertEqual([lane["id"] for lane in b["lanes"]], ["me", "ann"])   # me first, then the team
+        self.assertFalse(b["configured"])
+
+        # columns: statuses no column takes are off the board
+        await self.call("config_set", table="columns", rows=[
+            {"id": "doing", "title": "Doing", "statuses": ["In Progress"]},
+            {"id": "review", "title": "Review", "statuses": ["in review"]}])
+        await self.call("config_set", table="fields", rows=[{"id": "prio", "title": "Priority", "path": "priority",
+                                                             "colors": {"High": "red"}}])
+        b = await self.call("board")
+        self.assertEqual([c["id"] for c in b["columns"]], ["doing", "review"])
+        cards = {t["key"]: t for lane in b["lanes"] for t in lane["tickets"]}
+        self.assertEqual(set(cards), {"A-1", "A-2"})
+        self.assertEqual(cards["A-1"]["fields"], [{"id": "prio", "title": "Priority", "value": "High", "color": "red"}])
+        self.assertEqual(cards["A-2"]["column"], "review")
+        self.assertEqual((await self.call("board", person="ann"))["lanes"][0]["tickets"][0]["key"], "A-2")
+
+        # a local quick filter; a tracker filter asks the collectors and shows what they tracked
+        await self.call("filter_save", id="reviews", title="Reviews", rules=[{"field": "sources", "value": "review"}])
+        self.assertEqual([t["key"] for lane in (await self.call("board", filter="reviews"))["lanes"] for t in lane["tickets"]],
+                         ["A-2"])
+        listener = self.s.bus.add_listener(Listener(["tickets.filter.run"]))
+        await self.call("filter_save", id="jql", title="Team bugs", tracker="jira", query="type = Bug")
+        ev = await asyncio.wait_for(listener.queue.get(), 5)
+        self.assertEqual(ev["data"]["source"], "filter:jql")
+        self.s.bus.remove_listener(listener)
+        await self.call("track", key="A-1", source="filter:jql", reason="Team bugs")
+        self.assertEqual([t["key"] for lane in (await self.call("board", filter="jql"))["lanes"] for t in lane["tickets"]],
+                         ["A-1"])
+
+        # the attention queue: order, to the top, seen; a ticket only in the queue is on the board
+        q1 = await self.call("queue_add", key="A-1", reason="CI failed")
+        q2 = await self.call("queue_add", key="B-9", reason="asked for your opinion")
+        self.assertEqual([q["ticket_key"] for q in (await self.call("queue"))["queue"]], ["A-1", "B-9"])
+        await self.call("queue_move", id=q2["id"], to="top")
+        self.assertEqual([q["ticket_key"] for q in (await self.call("queue"))["queue"]], ["B-9", "A-1"])
+        await self.call("config_set", table="columns", rows=[{"id": "open", "title": "Open", "statuses": ["Open"]}])
+        self.assertIn("B-9", {t["key"] for lane in (await self.call("board"))["lanes"] for t in lane["tickets"]})
+        await self.call("queue_seen", id=q1["id"])
+        self.assertEqual([q["ticket_key"] for q in (await self.call("queue"))["queue"]], ["B-9"])
+        again = await self.call("queue_add", key="B-9", reason="still", dedupe="x")
+        self.assertTrue(again["added"])
+        self.assertFalse((await self.call("queue_add", key="B-9", reason="still again", dedupe="x"))["added"])
+
+        # a sub-status that is not quiet puts the ticket into the queue
+        await self.call("config_set", table="substatuses", rows=[{"id": "re_review", "title": "Look again", "color": "#c80"}])
+        t = await self.call("set_state", key="A-2", substatus="re_review", note="the author fixed the comments")
+        self.assertEqual(t["substatus"], "re_review")
+        self.assertEqual(t["queue"][0]["reason"], "the author fixed the comments")
+
+    async def test_attention_follows_the_substatus(self):
+        """The state machine: loud sub-status -> queued; seen -> out until it changes or is renewed; quiet -> out."""
+        await self.call("config_set", table="substatuses", rows=[
+            {"id": "re_review", "title": "Look again"}, {"id": "ci_red", "title": "CI failed"},
+            {"id": "waiting", "title": "Waiting for the author", "quiet": 1}])
+        queued = lambda: self.call("queue")                                               # noqa: E731
+        keys = lambda q: [(x["ticket_key"], x["kind"]) for x in q["queue"]]               # noqa: E731
+
+        await self.call("set_state", key="A-2", substatus="waiting", source="github")    # quiet: not queued
+        self.assertEqual(keys(await queued()), [])
+        await self.call("set_state", key="A-2", substatus="re_review", note="fixed after review", source="github")
+        q = await queued()
+        self.assertEqual(keys(q), [("A-2", "substatus")])
+        self.assertEqual(q["queue"][0]["substatus_title"], "Look again")
+
+        await self.call("queue_seen", id=q["queue"][0]["id"])                            # seen: out
+        self.assertEqual(keys(await queued()), [])
+        await self.call("set_state", key="A-2", substatus="re_review", source="github")  # the same again: still seen
+        self.assertEqual(keys(await queued()), [])
+        await self.call("set_state", key="A-2", substatus="re_review", renew=True, note="pushed again", source="github")
+        q = await queued()
+        self.assertEqual([(x["ticket_key"], x["reason"]) for x in q["queue"]], [("A-2", "pushed again")])   # renewed: back
+        await self.call("set_state", key="A-2", substatus="ci_red", note="build 12 red", source="ci")    # another loud one
+        q = await queued()
+        self.assertEqual([x["reason"] for x in q["queue"]], ["build 12 red"])             # the same item, new reason
+        await self.call("set_state", key="A-2", substatus="waiting", source="github")    # quiet: leaves by itself
+        self.assertEqual(keys(await queued()), [])
+
+        # the white list changes: tickets follow it
+        await self.call("set_state", key="A-1", substatus="waiting")
+        await self.call("config_set", table="substatuses", rows=[{"id": "waiting", "title": "Waiting", "quiet": 0}])
+        self.assertEqual(sorted(keys(await queued())), [("A-1", "substatus"), ("A-2", "substatus")])
+        await self.call("config_set", table="substatuses", rows=[{"id": "waiting", "quiet": 1}])
+        self.assertEqual(keys(await queued()), [])
+
+        # a manual item does not depend on sub-statuses; the log tells the whole story
+        await self.call("queue_add", key="A-1", reason="ask Ann")
+        self.assertEqual(keys(await queued()), [("A-1", "manual")])
+        h = (await self.call("ticket", key="A-2"))["history"]
+        self.assertEqual([x["event"] for x in reversed(h)],
+                         ["set", "set", "queued", "seen", "renew", "queued", "set", "set", "left", "queued", "left"])
+
+    async def test_ticket_window_actions_sessions_and_autofix(self):
+        await self.s.register_session("sess-1", name="fix the parser", cwd=str(self.tmp), status="seen")
+        await self.s.store.link_ticket_session("A-1", "sess-1", "name")
+        await self.s.store.upsert("prs", {"id": "o/r#5", "repo": "o/r", "number": 5, "ticket_key": "A-1", "ci_state": "running",
+                                          "url": "https://example.test/pr/5"})
+        await self.call("config_set", table="actions", rows=[
+            {"id": "ask", "title": "Ask the agent", "kind": "agent", "target": "Look at {key}: {title}"},
+            {"id": "pr", "title": "Open", "kind": "url", "target": "https://x.test/{key}", "place": "card",
+             "rules": [{"field": "status", "value": "In Progress"}]}])
+        t = await self.call("ticket", key="A-1")
+        self.assertEqual([x["id"] for x in t["sessions"]], ["sess-1"])
+        self.assertEqual([p["id"] for p in t["prs"]], ["o/r#5"])
+        self.assertEqual([(a["id"], a["color"]) for a in t["actions"]], [("ask", "#8b5cf6")])    # agent: violet
+        self.assertIn("session", t["sources"])
+        r = await self.call("run_action", id="ask", key="A-1")
+        self.assertTrue(r["sent"])
+        self.assertEqual(r["text"], "Look at A-1: Mine")
+        self.assertEqual((await self.call("run_action", id="pr", key="A-1"))["url"], "https://x.test/A-1")
+
+        listener = self.s.bus.add_listener(Listener(["tickets.autofix.needed"]))
+        await self.call("set_state", key="A-1", autofix=True)
+        await self.s.store.upsert("prs", {"id": "o/r#5", "repo": "o/r", "number": 5, "ci_state": "failed"})
+        ev = await asyncio.wait_for(listener.queue.get(), 5)
+        self.assertEqual((ev["data"]["key"], ev["data"]["sessions"]), ("A-1", ["sess-1"]))
+        self.s.bus.remove_listener(listener)
+
+        d = await self.call("describe", key="A-1")
+        self.assertTrue(d["requested"])
+        await self.s.store.upsert("tickets", {"key": "A-1", "description_md": "# Parser\n\nfix it"})
+        self.assertEqual((await self.call("describe", key="A-1"))["markdown"], "# Parser\n\nfix it")
+
+        await self.call("hide", key="A-1")
+        self.assertNotIn("A-1", {t["key"] for lane in (await self.call("board"))["lanes"] for t in lane["tickets"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

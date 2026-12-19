@@ -419,6 +419,10 @@ export function activate(ide) {
 
   ide.commands.register({ id: 'agents.show', title: 'Agents: Sessions', run: () => ide.views.show('agents.sessions') });
   ide.commands.register({ id: 'agents.chat.show', title: 'Agents: Chat', run: () => ide.views.show('agents.chat') });
+  ide.commands.register({
+    id: 'agents.open', title: 'Agents: Open a Session', description: 'args {session, title?}: the chat of that session',
+    run: (args = {}) => { if (args.session) choose({ s: { id: args.session, title: args.title || args.session, sub: false } }); },
+  });
   ide.commands.register({ id: 'agents.files.show', title: 'Agents: Files (visualizations)', run: () => ide.views.show('agents.files') });
   ide.commands.register({
     id: 'agents.chat.send', title: 'Agents: Send to the Chat', description: 'args {text, session?}: a message into the chosen session',

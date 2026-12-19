@@ -1,7 +1,7 @@
 // nspace IDE window. Talks to the core over one WebSocket; draws with plain DOM and CodeMirror 6.
 // Startup: nothing but the active tab is read; the tree lists the root of the active project; everything else on demand.
 import { Editor, createMerge, createPreview } from './dist/editor.js';
-import { Dock, PluginHost } from './host.js';
+import { Dock, PluginHost, Screens } from './host.js';
 import { BigView } from './bigview.js';
 
 const T0 = performance.timeOrigin ? 0 : performance.now();
@@ -174,8 +174,32 @@ const dock = new Dock({
     renderLeft();
   },
 });
+// another view of the whole window from a plugin (the Tickets board): it covers the panels and the editors
+const screens = new Screens({
+  app, el: $('#screen'),
+  onError: (owner, e) => (owner ? host.report(owner, e) : console.error(e)),
+  onChange: (id) => { if (!id) S.tabs.get(S.active)?.editor?.focus?.(); },
+  onList: () => renderScreens(),
+});
+// the status line: after the panel buttons, a button per screen (the IDE itself first); a click switches to it
+function renderScreens() {
+  const box = $('#st-screens');
+  const list = screens.list();
+  box.hidden = !list.length;
+  if (!list.length) return;
+  const cur = screens.current();
+  box.innerHTML = [{ id: '', title: 'Code', icon: '⌨', keys: '' }, ...list].map((x) => {
+    const on = (x.id || null) === cur;
+    return `<span class="scr ${on ? 'on' : ''}" data-screen="${esc(x.id)}" title="${esc(x.title)}${x.keys ? ` · ${esc(x.keys)}` : ''}">${x.icon ? `<span class="ic">${esc(x.icon)}</span>` : ''}${esc(x.title)}</span>`;
+  }).join('');
+}
+$('#st-screens').onclick = (e) => {
+  const t = e.target.closest('.scr');
+  if (!t) return;
+  if (t.dataset.screen) screens.show(t.dataset.screen); else screens.hide();
+};
 const host = new PluginHost({
-  call, dock, actions: actionsApi, menus: menusApi,
+  call, dock, screens, actions: actionsApi, menus: menusApi,
   appearance: { get: () => appearance.get(), set: (p) => appearance.set(p), themes: () => THEMES.slice() },
   ui: {
     toast, status, contextMenu,
@@ -502,6 +526,7 @@ async function showTab(path, reveal, quiet) {
   if (prev && prev !== t && prev.editor) prev.scrollTop = prev.editor.scroll();
   if (prev && prev !== t && prev.dirty) autosave(prev);
   S.active = path;
+  screens.hide();                     // a file is opened: back from a screen to the editors
   host.fire('tab', { path });
   for (const x of S.tabs.values()) x.pane.classList.toggle('on', x === t);
   renderTabs();

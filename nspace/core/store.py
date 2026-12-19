@@ -83,7 +83,7 @@ def upsert_sync(c, entity: str, row: dict) -> tuple[dict, dict]:
                   (*new.values(), dumps(data), now))
     elif changed:
         sets = [k for k in new if k != pk]
-        c.execute(f"UPDATE {entity} SET {', '.join(f'{k} = ?' for k in sets)}, data = ?, updated_at = ? WHERE {pk} = ?",
+        c.execute(f"UPDATE {entity} SET {''.join(f'{k} = ?, ' for k in sets)}data = ?, updated_at = ? WHERE {pk} = ?",
                   (*(new[k] for k in sets), dumps(data), now, row[pk]))
     merged = {**(old or {}), **{k: v for k, v in new.items()}, "data": data, "updated_at": now}
     return merged, changed
@@ -280,7 +280,7 @@ class LocalStore:
         """Delete expired rows in chunks: each chunk is its own short transaction."""
         now = now or time.time()
         stats: dict[str, int] = {}
-        for table in ("events", "jobs", "records", "props", "inbox"):
+        for table in ("events", "jobs", "records", "props", "inbox", "ticket_tracks"):
             total = 0
             while True:
                 n = self.db.tx(lambda c, t=table: c.execute(

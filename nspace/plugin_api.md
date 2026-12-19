@@ -131,6 +131,12 @@ export function activate(ide) {
   ide.views.collapse('bottom', true);     // panels left | right | bottom: collapse keeps the tabs; show() expands
   ide.views.toggleArea('left'); ide.views.hideAll(); ide.views.areas();   // -> {left: {collapsed, empty, views}, ...}
 
+  // a screen: another view of the whole window in place of the panels and editors (the Tickets board); the status
+  // line gets a button for it next to the IDE's own, a click switches; opening a file goes back to the editors
+  ide.screens.register('my.screen', { title: 'My Screen', icon: '▦', keys: 'Ctrl+Alt+M',
+    create(el, screen) { /* any DOM; screen.close() goes back */ return { dispose() {}, shown() {}, hidden() {}, focus() {} }; } });
+  ide.screens.show('my.screen'); ide.screens.hide(); ide.screens.toggle('my.screen'); ide.screens.current();
+
   ide.appearance.get();                   // {theme, editorFont, editorSize, lineHeight, uiFont, uiSize}
   ide.appearance.set({ editorSize: 15 }); ide.appearance.on((a) => {});   // changed by the user or the agent
 
@@ -158,7 +164,7 @@ export function activate(ide) {
   ide.ui.toast('...'); ide.ui.status('...');
   await ide.ui.pick({ title, items: [{ title, detail, ...any }] | async (q) => [...] });   // -> item | null
   await ide.ui.input('Name', 'value'); await ide.ui.confirm('Sure?');
-  ide.ui.menu([{ title, run }], anchorElement);
+  ide.ui.menu([{ title, run }], anchorElement); ide.ui.open('https://...');   // a link in the browser
   ide.project();                          // {id, name, root}
   ide.storage.get(k, dflt) / set(k, v); ide.storage.project().get(k) / set(k, v)
   ide.asset('assets/x.png');              // URL of a file of the plugin
