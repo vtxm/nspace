@@ -365,14 +365,16 @@ class IdeTui(CommitMixin, Extra, App):
     #bottom-bar { height: 1; }
     #bottom-title { height: 1; width: 1fr; background: $panel; padding: 0 1; text-style: bold; }
     #bottom-close { height: 1; width: 3; background: $panel; }
-    #top, #tabs, #status, #bottom-close, #right-tabs, #bottom-title { link-style: none; link-style-hover: bold; link-background-hover: $panel-lighten-2;
+    #top, #tabs, #status, #status-right, #bottom-close, #right-tabs, #bottom-title { link-style: none; link-style-hover: bold; link-background-hover: $panel-lighten-2;
                                           link-color: $text; link-color-hover: $text; link-background: transparent; }
     #bottom-tree { height: 1fr; }
     #bottom-views { height: 1fr; }
-    #status { height: 1; background: $panel; color: auto 75%; padding: 0 1; }
+    #statusbar { height: 1; background: $panel; }
+    #status { height: 1; width: 1fr; background: $panel; color: auto 75%; padding: 0 1; }
+    #status-right { height: 1; width: auto; background: $panel; padding: 0 1 0 0; }
     /* readable in every theme (nspace/ide/tui_theme.py; the check: tests/test_tui.py): the muted texts of the bars
        and the placeholders lighter (darker on a light theme), the colored buttons' text black or white */
-    #top, #status { color: auto 80%; link-color: auto 90%; link-color-hover: auto 100%; }
+    #top, #status, #status-right { color: auto 80%; link-color: auto 90%; link-color-hover: auto 100%; }
     #left-title { color: auto 95%; }
     Tree > .tree--cursor { color: auto 100%; }
     Input > .input--placeholder, TextArea > .text-area--placeholder { color: auto 62%; }
@@ -424,6 +426,10 @@ class IdeTui(CommitMixin, Extra, App):
         Binding("alt+shift+a", "voice_session", show=False, priority=True),
         Binding("escape", "hide_bottom", show=False),
         Binding("ctrl+d", "duplicate_line", show=False, priority=True),
+        Binding("alt+f", "menu_open('File')", show=False, priority=True),
+        Binding("alt+e", "menu_open('Edit')", show=False, priority=True),
+        Binding("alt+v", "menu_open('View')", show=False, priority=True),
+        Binding("alt+g", "menu_open('Git')", show=False, priority=True),
         Binding("ctrl+y", "redo", show=False, priority=True),
         *EXTRA_BINDINGS,
     ]
@@ -484,7 +490,13 @@ class IdeTui(CommitMixin, Extra, App):
                 yield Static("", id="bottom-title")
                 yield Static(Text(" × ", style=click("hide_bottom")), id="bottom-close")
             yield ContentSwitcher(Tree("", id="bottom-tree"), id="bottom-views", initial="bottom-tree")
-        yield Static("", id="status")
+        # the status line as the window's: messages on the left; the microphone, problems, the language and the cursor
+        # on the right, the plugins' items (the problems' light) at the very end
+        with Horizontal(id="statusbar"):
+            # kept, not queried: the status line is redrawn on every key, a blink and a recording's tick
+            self._st_left, self._st_right = Static("", id="status"), Static("", id="status-right")
+            yield self._st_left
+            yield self._st_right
 
     async def on_mount(self):
         self.theme = self.core.state.get("settings", {}).get("tui_theme", "textual-dark")
@@ -728,19 +740,41 @@ class IdeTui(CommitMixin, Extra, App):
 
     # ------------------------------------------------------------------ top, status
     def render_top(self):
+        from nspace.ide.tui_menu import render_titles
         snap = self.core.snapshot()
         out = Text()
+        self._menu_x = render_titles(self, out)            # the menus, then the projects (the window's two rows in one)
         for p in snap["projects"]:
             out.append(f" {p['name']} ", style=Style.parse("reverse" if p["id"] == self.project else "none") + click(f"project_click({p['id']!r})"))
             out.append(" ")
         out.append(" ＋ ", style=Style.parse("bold") + click("open_path"))
         self.query_one("#top", Static).update(out)
 
+    def action_menu_open(self, index: int | str):
+        from nspace.ide.tui_menu import MenuPopup, menus_of
+        ms = menus_of(self)
+        if isinstance(index, str):
+            index = next((i for i, (n, _) in enumerate(ms) if n.lower() == index.lower()), 0)
+        if not hasattr(self, "_menu_x"):
+            self.render_top()
+        x = self._menu_x.get(ms[index][0], 1)
+
+        def done(r):
+            if not r:
+                return
+            what, v = r
+            if what == "menu":
+                self.call_later(self.action_menu_open, v)
+            else:
+                self.call_later(self.run_action, v)
+        self.push_screen(MenuPopup(index, x), done)
+
     async def action_project_click(self, pid: str):
         if pid != self.project:
             await self._switch_project(pid)
 
-    def render_status(self, msg: str = ""):
+    def render_status(self, msg: str | None = ""):
+        """msg: the message on the left ("" clears it, as any redraw did; None keeps it - the blinking light's redraw)."""
         ta = self.active_editor()
         pos = ""
         if ta:
@@ -748,7 +782,12 @@ class IdeTui(CommitMixin, Extra, App):
             pos = f"{r + 1}:{c + 1}"
         svc = self.core.service.status()["state"] if self.core.service else "off"
         t = self.tabs.get(self.active or "")
-        out = Text(f"{msg}  ")
+        if msg is not None:
+            self._status_msg = msg
+        if not hasattr(self, "_st_left") or not self._st_left.is_attached:
+            return
+        self._st_left.update(Text(getattr(self, "_status_msg", "") or "", overflow="ellipsis", no_wrap=True))
+        out = Text()
         v = self.core.voice_status()
         if v["state"] == "recording":
             s = int(v.get("seconds") or 0)
@@ -776,7 +815,29 @@ class IdeTui(CommitMixin, Extra, App):
         out.append("editor only   " if not self.connect else f"{'●' if svc == 'connected' else '○'} nspace   ")
         out.append(t.language if t else "", style=click("languages"))
         out.append(f"   {pos}", style=click("goto_line") if pos else "")
-        self.query_one("#status", Static).update(out)
+        items = self.__dict__.get("status_items") or {}
+        blinking = False
+        for it in items.values():                     # the plugins' items, last: the corner
+            blinking |= bool(it.get("blink"))
+            on = not it.get("blink") or getattr(self, "_blink_on", True)
+            st = Style.parse(it.get("style") or "none") if on else Style.parse("dim")
+            out.append("   ")
+            out.append(it["text"], style=st + (click(f"plugin('command:{it['command']}')") if it.get("command") else Style()))
+        self._blink(blinking)
+        self._st_right.update(out)
+
+    def _blink(self, on: bool):
+        """A timer only while an item blinks (the problems' light): nothing runs otherwise."""
+        tm = getattr(self, "_blink_timer", None)
+        if on and tm is None:
+            def flip():
+                self._blink_on = not getattr(self, "_blink_on", True)
+                self.render_status(None)
+            self._blink_timer = self.set_interval(0.6, flip)
+        elif not on and tm is not None:
+            tm.stop()
+            self._blink_timer = None
+            self._blink_on = True
 
     # ------------------------------------------------------------------ tree
     async def render_left(self):

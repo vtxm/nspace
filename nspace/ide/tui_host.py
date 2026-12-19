@@ -134,13 +134,62 @@ class _Commands:
     def __init__(self, api):
         self.api = api
 
-    def register(self, id: str, *, title: str, run: Callable, keys: str = "", panel: str | None = None, description: str = ""):
+    def register(self, id: str, *, title: str, run: Callable, keys: str = "", panel: str | None = None, description: str = "",
+                 menu: str | None = None):
         h = self.api.host
         h.commands[id] = Command(id, title, self.api._guard(run), self.api.name, keys, panel, description)
         self.api._own(lambda: h.commands.pop(id, None))
+        if menu:                                         # in a menu of the menu bar, as the window's spec.menu
+            self.api.menus.add(menu, id)
 
     async def run(self, id: str, /, **args):
         return await self.api.host.run_command(id, args)
+
+
+class _Menus:
+    """The menu bar's menus (the window's ide.menus): a plugin's command in File, View... or a menu of its own."""
+
+    def __init__(self, api):
+        self.api = api
+
+    def add(self, menu: str, command_id: str):
+        app, h = self.api.app, self.api.host
+        cmd = h.commands.get(command_id)
+        item = (cmd.title if cmd else command_id, f"plugin('command:{command_id}')")
+        menus = app.__dict__.setdefault("plugin_menus", {})
+        menus.setdefault(menu.lower(), []).append(item)
+        app.render_top()
+
+        def undo():
+            xs = menus.get(menu.lower()) or []
+            if item in xs:
+                xs.remove(item)
+            if not xs:
+                menus.pop(menu.lower(), None)
+            app.render_top()
+        self.api._own(undo)
+
+
+class _Statusbar:
+    """Items of a plugin at the right end of the status line (the window's ide.statusbar): set(id, text, style, title,
+    command, blink) - command: a plugin command run on a click; blink: the item flashes (it wants the user's eye)."""
+
+    def __init__(self, api):
+        self.api = api
+
+    def set(self, id: str, text: str, style: str = "", command: str | None = None, blink: bool = False, title: str = ""):
+        app = self.api.app
+        items = app.__dict__.setdefault("status_items", {})
+        first = id not in items
+        items[id] = {"text": text, "style": style, "command": command, "blink": blink, "title": title}
+        if first:
+            self.api._own(lambda: self.clear(id))
+        app.render_status()
+
+    def clear(self, id: str):
+        app = self.api.app
+        if (app.__dict__.get("status_items") or {}).pop(id, None) is not None:
+            app.render_status()
 
 
 class _Backend:
@@ -227,6 +276,7 @@ class TuiApi:
         self.app, self.core = host.app, host.app.core
         self.screens, self.commands, self.backend = _Screens(self), _Commands(self), _Backend(self)
         self.panels = _Panels(self)
+        self.menus, self.statusbar = _Menus(self), _Statusbar(self)
         self.agent, self.ui, self.editor = _Agent(self), _Ui(self), _Editor(self)
 
     def _own(self, undo: Callable):

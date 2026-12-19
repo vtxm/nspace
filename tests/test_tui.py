@@ -93,6 +93,43 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.5)
             self.assertEqual([r["name"] for r in pk.rows[1:]], ["b059"])
 
+    async def test_the_menu_bar_before_the_projects_and_the_status_on_the_right(self):
+        """"как без меню ты собираешься жить?": the window's menus on the top line, a separator, the projects; the
+        microphone, the language and the cursor on the right of the status line, as in the window."""
+        from textual.widgets import OptionList
+        app = await self.app()
+        async with app.run_test(size=(140, 36)) as pilot:
+            await self.open(app, pilot)
+            await pilot.pause(0.2)
+            top = str(app.query_one("#top").render())
+            self.assertTrue(top.lstrip().startswith("File  Edit  View  Navigate  Git  Tools  Help"), top)
+            self.assertLess(top.index("│"), top.index("repo"))
+            right = str(app.query_one("#status-right").render())
+            self.assertTrue(right.rstrip().endswith("1:1"), right)
+            self.assertIn("java", right.lower())
+            self.assertGreater(app.query_one("#status-right").region.x, 70)       # on the right
+            # Alt+F: File under its title; Right: Edit; Enter runs the item
+            await pilot.press("alt+f")
+            await pilot.pause(0.2)
+            m = app.screen
+            self.assertEqual(type(m).__name__, "MenuPopup")
+            self.assertIn("Open File or Folder", str(m.query_one(OptionList).get_option_at_index(0).prompt))
+            await pilot.press("right")
+            await pilot.pause(0.3)
+            m = app.screen
+            self.assertEqual(str(m.query_one(OptionList).get_option_at_index(0).prompt).split()[0], "Undo")
+            await pilot.press("escape")
+            await pilot.pause(0.2)
+            self.assertNotEqual(type(app.screen).__name__, "MenuPopup")
+            # a click on Git, then Branches and Worktrees… (the second item): its picker
+            await pilot.click("#top", offset=(app._menu_x["Git"] + 1, 0))
+            await pilot.pause(0.3)
+            self.assertEqual(type(app.screen).__name__, "MenuPopup")
+            await pilot.press("down", "enter")
+            await pilot.pause(0.5)
+            self.assertEqual(type(app.screen).__name__, "Picker")
+            self.assertIn("Branches", app.screen.title_)
+
     async def test_find_replace_comment_bookmarks(self):
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
@@ -844,11 +881,11 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
             ta = await self.open(app, pilot)
-            self.assertIn("🎤", str(app.query_one("#status").render()))     # the microphone, as in the window
+            self.assertIn("🎤", str(app.query_one("#status-right").render()))     # the microphone, as in the window
             await pilot.press("ctrl+r")                                      # talk
             await pilot.pause(0.1)
             self.assertEqual(calls[0][0]["file"], app.active)
-            self.assertIn("REC", str(app.query_one("#status").render()))
+            self.assertIn("REC", str(app.query_one("#status-right").render()))
             await pilot.click("#tree", offset=(4, 0))                        # what is clicked while speaking...
             await pilot.pause(0.2)
             await pilot.press("down")                                        # ...and moved to in a list

@@ -80,6 +80,7 @@ LEADER = [
     ("c", "Branches and worktrees", "branches"),
     ("q", "Quick documentation", "quick_doc"),
     ("a", "Find action", "find_action"),
+    ("m", "The menu (File, Edit, View, …)", "menu_open(0)"),
     ("]", "Next project (again: the one after)", "pick_project(1)"),
     ("[", "Previous project (again: the one before)", "pick_project(-1)"),
     ("=", "Next view: Code, Tickets… (again: the one after)", "pick_view(1)"),
