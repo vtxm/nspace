@@ -265,6 +265,10 @@ class Extra:
 
     # ---------------------------------------------------------------- find and replace, comments
     def action_find_in_file(self, replace: bool = False):
+        # a panel with a search of its own (Git history): Ctrl+F there is its search, as in the window
+        for w in (self.focused.ancestors_with_self if self.focused is not None else []):
+            if callable(getattr(w, "panel_find", None)):
+                return w.panel_find()
         ta = self.active_editor()
         if not ta:
             return
@@ -926,8 +930,20 @@ class Extra:
         if hasattr(w, "shown"):
             w.shown()
         if focus:
-            target = getattr(w, "focus_target", None)
+            self._focus_panel(w)
+
+    def _focus_panel(self, w, again: int = 3):
+        """The panel's own place of the keys (its input), once the panel is built: a panel made a moment ago has
+        no children yet (a click on its tab ended the IDE)."""
+        from textual.css.query import NoMatches
+        target = getattr(w, "focus_target", None)
+        try:
             (target() if callable(target) else w).focus()
+        except NoMatches:
+            if again and w.is_attached:
+                self.call_after_refresh(self._focus_panel, w, again - 1)
+            elif w.is_attached:
+                w.focus()
 
     def toggle_panel(self, id: str):
         spec = self.plugins.panels_.get(id)

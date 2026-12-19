@@ -182,7 +182,14 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(app.focused, app.query_one("#hv-commits"))
             self.assertEqual([c["subject"] for c in hv.rows][:2], ["change A", "add B"])
             files = app.query_one("#hv-files")
-            leaves = lambda: sorted(n.data["rel"] for n in files._tree_nodes.values() if isinstance(n.data, dict))  # noqa: E731
+            def leaves():
+                out, todo = [], list(files.root.children)
+                while todo:
+                    n = todo.pop()
+                    todo += list(n.children)
+                    if isinstance(n.data, dict):
+                        out.append(n.data["rel"])
+                return sorted(out)
             self.assertEqual(leaves(), ["src/A.java"])
             await pilot.press("shift+down")
             await pilot.pause(0.4)
@@ -200,6 +207,43 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             app.action_file_history(str(r / "src/B.java"))
             await pilot.pause(0.5)
             self.assertEqual([c["subject"] for c in app.query_one(HistoryView).rows], ["add B"])
+            # Ctrl+F in the panel: its search line, not the editor's find bar; Esc hides it and drops the filter
+            app.action_git_history()
+            await pilot.pause(0.5)
+            hv = app.query_one(HistoryView)
+            q = app.query_one("#hv-q")
+            self.assertFalse(q.display)
+            await pilot.press("ctrl+f")
+            await pilot.pause(0.1)
+            self.assertTrue(q.display)
+            self.assertIs(app.focused, q)
+            await pilot.press(*"add")
+            await pilot.pause(0.5)
+            self.assertEqual([c["subject"] for c in hv.rows], ["add B"])
+            await pilot.press("escape")
+            await pilot.pause(0.5)
+            self.assertFalse(q.display)
+            self.assertEqual(len(hv.rows), 3)
+            self.assertIs(app.focused, app.query_one("#hv-commits"))
+            # two commits, O: without the oldest one's own changes - only what changed after it
+            await pilot.press("shift+down")
+            await pilot.pause(0.4)
+            await pilot.press("o")
+            await pilot.pause(0.4)
+            self.assertEqual(leaves(), ["src/A.java"])
+            # the commit's menu: Compare with main, the files of the difference
+            app.query_one("#hv-commits").highlighted = 2                    # "first"
+            await pilot.pause(0.3)
+            await pilot.press("shift+f10")
+            await pilot.pause(0.5)
+            await pilot.press("enter")                                      # Compare with main
+            await pilot.pause(0.5)
+            self.assertIn("main ↔", str(app.query_one("#hv-range").render()))
+            self.assertEqual(leaves(), ["src/A.java", "src/B.java"])
+            # the Terminal tab beside it: made and shown, the IDE stays ("приложение упадет")
+            app.show_panel("terminal")
+            await pilot.pause(0.5)
+            self.assertEqual(app._area_cur().get("bottom"), "terminal")
             # another project, Ctrl+Q, H again: the panel loads that project's history ("и все вывалилось")
             other = self.tmp / "other"
             other.mkdir()
