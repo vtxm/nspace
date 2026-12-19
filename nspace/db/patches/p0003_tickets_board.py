@@ -23,7 +23,7 @@ CREATE TABLE ticket_tracks (
 CREATE INDEX ticket_tracks_source ON ticket_tracks(source);
 CREATE INDEX ticket_tracks_expires ON ticket_tracks(expires_at);
 
--- what no tracker has: the user's sub-status, auto-fix, hidden from the board.
+-- what no tracker has: the user's sub-status, auto-fix.
 -- The attention queue follows the sub-status (a state machine): a ticket whose sub-status is not quiet is in the queue
 -- until the user marks it seen; seen holds until the sub-status changes or is renewed (new information in it).
 CREATE TABLE ticket_state (
@@ -33,7 +33,6 @@ CREATE TABLE ticket_state (
     substatus_at REAL,                    -- when the sub-status was set (changed, or renewed by a collector)
     seen_at     REAL,                     -- when the user marked it seen; seen_at >= substatus_at: not in the queue
     autofix     INTEGER NOT NULL DEFAULT 0,   -- plugins act on it by themselves (a failed CI -> fix it)
-    hidden      INTEGER NOT NULL DEFAULT 0,   -- the user took it off the board (comes back with a new reason)
     data        TEXT,
     updated_at  REAL NOT NULL
 );

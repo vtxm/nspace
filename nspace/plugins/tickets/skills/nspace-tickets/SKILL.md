@@ -18,7 +18,7 @@ Change both through tools - never nspace's own code.
 | `people` (id, name, jira, github, team_id, is_me) | collector / once by hand | `is_me = 1` is the user: their tickets are "mine"; same `team_id` = the team's lane order |
 | `ticket_sessions` | nspace: a session whose name has the key | the ticket's agent sessions |
 | `ticket_tracks` (ticket_key, source, reason, ref, expires_at) | collectors, `tickets_track` | why a ticket is on the board besides being mine (review, watch, filter:<id>) |
-| `ticket_state` (substatus, note, autofix, hidden) | the user, `tickets_set` | the user's own state |
+| `ticket_state` (substatus, note, autofix) | the user, `tickets_set` | the user's own state |
 | `attention_queue` | `tickets_queue_add` | "needs attention" |
 | `ticket_candidates` (title, body, source, url, project, actions, dedupe, status) | `tickets_candidate_add` | "ticket candidates": things that may deserve a ticket |
 | `ticket_columns`, `ticket_substatuses`, `ticket_fields`, `ticket_filters`, `ticket_actions` | `plugin_call('tickets', 'config_set', ...)` | the board's configuration |
@@ -56,7 +56,7 @@ Change both through tools - never nspace's own code.
    message, a log error), `tickets_candidate_add(title, body, url, project, dedupe, actions)`. The body is markdown:
    what happened and why it may need a ticket. `actions` are the buttons of its window, the plugin's own: `{title,
    kind: agent (text: a prompt, {title} {body} {data.x}) | command | tool | rpc | url, target, args, color}` - e.g.
-   "Create in Jira" (rpc of the collector), "Ask the agent to investigate" (agent: violet). After making the ticket,
+   "Create in Jira" (rpc of the collector). The window has "Ask the agent to investigate" and "Dismiss" of its own. After making the ticket,
    `plugin_call('tickets', 'candidate_set', {id, status: 'done', ticket_key})`: the ticket goes onto the board.
 
 The screen's font is `[plugins.tickets] font_size` (px); the user's own size (Settings -> Appearance) wins.

@@ -6,7 +6,7 @@ has - the user's sub-status of a ticket, auto-fix, the attention queue ("needs a
 database patch p0003 (`ticket_*`, `attention_queue`); everything in them is the user's configuration, filled by the
 user's agent (skill `nspace-tickets`), nothing is hard-coded.
 
-A ticket is on the board when any of these holds (and the user has not hidden it):
+A ticket is on the board when any of these holds:
   - its assignee is the user (people.is_me, or [plugins.tickets] me = [...]);
   - a reason in ticket_tracks (a collector, the user, a tracker filter: source filter:<id>);
   - a session is linked to it (ticket_sessions: a session whose name has the key);
@@ -21,7 +21,7 @@ Events for other plugins (collectors and actors):
 rpc (the window; the agent: plugin_call('tickets', ...)):
   board {filter?, person?}  ticket {key}  describe {key}  send {key, text, session?}  run_action {id, key}
   queue  queue_add {key, reason, actions?, source?, dedupe?}  queue_move {id, to: top|bottom}  queue_seen {id | key}
-  track {key, source, reason?, ref?, ttl?}  untrack {key, source}  hide {key, hidden}
+  track {key, source, reason?, ref?, ttl?}  untrack {key, source}
   set_state {key, substatus?, note?, renew?, autofix?}  reconcile
   candidates  candidate {id}  candidate_add {title, body?, source?, url?, project?, actions?, data?, dedupe?}
   candidate_set {id, status: open|dismissed|done, ticket_key?}
@@ -286,8 +286,6 @@ def setup(ctx):
         out = []
         for k, reasons in keys.items():
             st = state.get(k) or {}
-            if st.get("hidden") and not queue.get(k):      # hidden by the user; a new reason (track) unhides it
-                continue
             t = tickets.get(k) or {"key": k, "title": None, "status": None}
             seen, uniq = set(), []
             for r in reasons:
@@ -300,8 +298,7 @@ def setup(ctx):
     def card_of(t: dict, st: dict, reasons: list[dict], queue: list[dict], mine: list[str]) -> dict:
         data = _j(t.get("data"), {}) or {}
         return {**{c: t.get(c) for c in TICKET_COLS}, "data": data, "known": "title" in t and t.get("title") is not None,
-                "state": {"substatus": st.get("substatus"), "note": st.get("note"), "autofix": bool(st.get("autofix")),
-                          "hidden": bool(st.get("hidden"))},
+                "state": {"substatus": st.get("substatus"), "note": st.get("note"), "autofix": bool(st.get("autofix"))},
                 "substatus": st.get("substatus"), "autofix": bool(st.get("autofix")),
                 "sources": [r["source"] for r in reasons], "reasons": reasons,
                 "reason": "; ".join(r["reason"] or r["source"] for r in reasons),
@@ -576,9 +573,6 @@ def setup(ctx):
                           " VALUES (?,?,?,?,?,?,?) ON CONFLICT(ticket_key, source) DO UPDATE SET reason = excluded.reason,"
                           " ref = excluded.ref, updated_at = excluded.updated_at, expires_at = excluded.expires_at",
                           (key, source, reason, ref, now, now, now + ttl if ttl else None))
-        # a new reason brings back a ticket the user hid
-        await db.aexecute("UPDATE ticket_state SET hidden = 0 WHERE ticket_key = ? AND hidden = 1"
-                          " AND ? NOT IN ('mine', 'session')", (key, source))
         await changed("board", {"key": key})
 
     @ctx.rpc("track")
@@ -622,11 +616,6 @@ def setup(ctx):
                                                  "step": step, "queue": moved})
         await changed("queue" if moved else "board", {"key": key})
         return old
-
-    @ctx.rpc("hide")
-    async def hide(args, call):
-        await set_state_(args["key"], hidden=1 if args.get("hidden", True) else 0)
-        return {"hidden": bool(args.get("hidden", True))}
 
     @ctx.rpc("set_state")
     async def set_state(args, call):

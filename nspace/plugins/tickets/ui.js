@@ -85,16 +85,24 @@ const CSS = `
   font-size: .78em; font-weight: 600; color: #fff; flex: none; }
 .tk-person .c { color: inherit; opacity: .7; font-size: .9em; }
 .tk-board { flex: 1; overflow: auto; min-height: 0; }
-.tk-grid { display: grid; min-width: max-content; }
-.tk-colh { position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 8px 10px 6px; color: var(--mut); text-transform: uppercase;
+.tk-grid { min-width: max-content; padding: 0 10px 12px; }
+/* the column titles and every person's frame share the columns: the same template, the same side spacing */
+.tk-cols { display: grid; position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 0 9px; }
+.tk-colh { padding: 8px 8px 6px; color: var(--mut); text-transform: uppercase;
   font-size: .82em; letter-spacing: .04em; border-bottom: 2px solid var(--c, var(--border)); white-space: nowrap; }
 .tk-colh .n { margin-left: 6px; color: var(--fg); }
-.tk-lane { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 12px 10px 4px; color: var(--fg2); font-weight: 600;
-  position: sticky; left: 0; cursor: pointer; user-select: none; }
+.tk-lanebox { border: 1px solid var(--line); border-radius: 10px; margin-top: 10px; padding: 0 8px 8px;
+  background: color-mix(in srgb, var(--bg2) 35%, transparent); }
+.tk-lanebox.me { border-color: color-mix(in srgb, var(--acc) 55%, var(--line)); }
+.tk-lane { display: flex; align-items: center; gap: 8px; padding: 9px 4px 7px; color: var(--fg2); font-weight: 600;
+  position: sticky; left: 0; cursor: pointer; user-select: none; width: max-content; }
 .tk-lane .c { color: var(--mut); font-weight: 400; }
 .tk-lane .tw { color: var(--mut); width: 1em; }
-.tk-cell { padding: 4px 5px; display: flex; flex-direction: column; gap: 6px; min-width: 17em;
-  max-width: 22em; border-right: 1px dashed color-mix(in srgb, var(--fg) 8%, transparent); }
+.tk-lanebox.folded { padding-bottom: 0; }
+.tk-lanegrid { display: grid; border-top: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); padding-top: 8px; }
+.tk-cell { padding: 0 4px; display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  border-right: 1px dashed color-mix(in srgb, var(--fg) 10%, transparent); }
+.tk-cell:last-child { border-right: 0; }
 .tk-card { background: var(--bg2); border: 1px solid var(--line); border-left: 3px solid var(--sub, var(--line)); border-radius: 6px;
   padding: 7px 9px; cursor: pointer; line-height: 1.35; }
 .tk-card:hover { border-color: var(--acc); border-left-color: var(--sub, var(--acc)); }
@@ -107,6 +115,12 @@ const CSS = `
 .tk-li .who { display: inline-flex; align-items: center; gap: 6px; color: var(--mut); white-space: nowrap; }
 .tk-li .meta { grid-column: 2 / 4; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .tk-li .st { color: var(--fg); font-size: .9em; margin-right: 4px; }
+.tk-li.cand { grid-template-columns: minmax(0, 1fr) auto; border-left-color: #0ea5e9; }
+.tk-li.cand .meta { grid-column: 1 / 3; color: var(--mut); }
+.tk-li .more { border: 0; background: transparent; color: var(--mut); cursor: pointer; border-radius: 4px; padding: 0 6px; }
+.tk-li .more:hover { background: var(--bg3); color: var(--fg2); }
+.tk-nav .it .n { background: var(--bg3); color: var(--fg); border-radius: 10px; padding: 0 7px; font-size: .85em; }
+.tk-nav .it .n.hot { background: #0ea5e9; color: #fff; }
 .tk-card .k { color: var(--acc); font-size: .9em; display: flex; gap: 6px; align-items: center; }
 .tk-card .k .grow { flex: 1; }
 .tk-card .k .fl { color: ${AGENT}; }
@@ -227,7 +241,7 @@ export function activate(ide) {
 
   const st = { board: null, filter: ide.storage.get('filter', null), person: ide.storage.get('person', null),
                folded: new Set(ide.storage.get('folded', [])), root: null, modal: null, open: null, timer: null,
-               tab: 'overview' };
+               tab: 'overview', section: ide.storage.get('section', 'board') };   // section: board | cands
   const call = (m, a) => ide.backend.call(m, a);
   const fail = (e) => ide.ui.toast(`Tickets: ${e?.message || e}`);
 
@@ -266,9 +280,11 @@ export function activate(ide) {
     const keepScroll = side.querySelector('.tk-sbody')?.scrollTop || 0;
     side.innerHTML = `
       <div class="tk-nav">
-        <div class="it main ${!st.filter ? 'on' : ''}" data-nav="all"><span class="ic">▦</span><span class="grow">Tickets</span></div>
-        <div class="it ${st.filter ? 'on' : ''}" data-nav="filters"><span class="ic">⚲</span><span class="grow">Quick filters</span><span class="mut">›</span></div>
+        <div class="it main ${!st.filter && st.section !== 'cands' ? 'on' : ''}" data-nav="all"><span class="ic">▦</span><span class="grow">Tickets</span></div>
+        <div class="it ${st.filter && st.section !== 'cands' ? 'on' : ''}" data-nav="filters"><span class="ic">⚲</span><span class="grow">Quick filters</span><span class="mut">›</span></div>
         ${f ? `<div class="cur">${f.view === 'list' ? '☰ ' : ''}${esc(f.title)} <span data-nav="clear" title="Show every ticket">✕</span></div>` : ''}
+        <div class="it ${st.section === 'cands' ? 'on' : ''}" data-nav="cands"><span class="ic">✧</span><span class="grow">Ticket candidates</span>
+          ${cands.length ? `<span class="n hot">${cands.length}</span>` : ''}</div>
       </div>
       <div class="tk-sbody">
         ${sec('queue', 'Needs attention', b.queue.length)}
@@ -279,13 +295,6 @@ export function activate(ide) {
             ${(q.actions || []).length ? `<div class="tk-acts">${q.actions.map((a, i) => actBtn(a, `data-qa="${i}"`)).join('')}</div>` : ''}
             <button class="more" data-more="${q.id}" title="Move, mark as seen">⋯</button>
           </div>`).join('') : '<div class="tk-empty">Nothing needs your reaction</div>'}</div>`}
-        ${sec('cands', 'Ticket candidates', cands.length)}
-        ${st.folded.has('side:cands') ? '' : `<div class="tk-queue">${cands.length ? cands.map((c) => `
-          <div class="tk-q cand" data-cand="${c.id}">
-            <div class="h">${esc(c.title)}</div>
-            <div class="src">${esc([c.source, c.project, ago(c.updated_at)].filter(Boolean).join(' · '))}</div>
-            <button class="more" data-cmore="${c.id}" title="Dismiss">⋯</button>
-          </div>`).join('') : '<div class="tk-empty">No suggestions: plugins put here what may deserve a ticket</div>'}</div>`}
       </div>
       <button class="tk-add" data-nav="queue-add">＋ Queue a ticket</button>`;
     side.querySelector('.tk-sbody').scrollTop = keepScroll;
@@ -326,7 +335,14 @@ export function activate(ide) {
     const count = (cid) => bd.lanes.reduce((n, l) => n + l.tickets.filter((t) => t.column === cid).length, 0);
     const total = bd.lanes.reduce((n, l) => n + l.tickets.length, 0);
     let body;
-    if (bd.view === 'list') {
+    const cands = bd.candidates || [];
+    if (st.section === 'cands') {
+      body = cands.length ? `<div class="tk-list">${cands.map((c) => `<div class="tk-li cand" data-cand="${c.id}">
+          <span class="t"><b>${esc(c.title)}</b></span><button class="more" data-cmore="${c.id}" title="Open, dismiss">⋯</button>
+          <span class="meta">${esc([c.source && `from ${c.source}`, c.project, `${ago(c.updated_at)} ago`].filter(Boolean).join(' · '))}</span>
+        </div>`).join('')}</div>`
+        : '<div class="tk-hint">No ticket candidates. Plugins put here what may deserve a ticket: an alert, a red nightly build, a message in a chat (<code>tickets_candidate_add</code>).</div>';
+    } else if (bd.view === 'list') {
       body = bd.list?.length ? `<div class="tk-list">${bd.list.map(listHtml).join('')}</div>`
         : '<div class="tk-hint">No tickets for this filter.</div>';
     } else if (!cols.length || !total) {
@@ -337,20 +353,23 @@ export function activate(ide) {
         <code>/nspace-tickets connect my Jira and fill the board</code>: it writes the collector, the columns, the
         sub-statuses and the card fields.`}</div>`;
     } else {
+      // each person in a frame of their own; the frames and the column titles share one column template
       const grid = `grid-template-columns: repeat(${cols.length}, minmax(17em, 1fr))`;
-      body = `<div class="tk-grid" style="${grid}">
-        ${cols.map((c) => `<div class="tk-colh" style="${c.color ? `--c:${esc(c.color)}` : ''}">${esc(c.title)}<span class="n">${count(c.id)}</span></div>`).join('')}
+      body = `<div class="tk-grid">
+        <div class="tk-cols" style="${grid}">${cols.map((c) => `<div class="tk-colh" style="${c.color ? `--c:${esc(c.color)}` : ''}">${esc(c.title)}<span class="n">${count(c.id)}</span></div>`).join('')}</div>
         ${bd.lanes.map((l) => {
           const folded = st.folded.has(l.id);
-          return `<div class="tk-lane" data-lane="${esc(l.id)}"><span class="tw">${folded ? '›' : '⌄'}</span>${avatar(l)}${esc(l.me ? `${l.name} (you)` : l.name)}<span class="c">${l.tickets.length}</span></div>
-            ${folded ? '' : cols.map((c) => `<div class="tk-cell">${l.tickets.filter((t) => t.column === c.id).map(cardHtml).join('')}</div>`).join('')}`;
+          return `<div class="tk-lanebox ${l.me ? 'me' : ''} ${folded ? 'folded' : ''}">
+            <div class="tk-lane" data-lane="${esc(l.id)}"><span class="tw">${folded ? '›' : '⌄'}</span>${avatar(l)}${esc(l.me ? `${l.name} (you)` : l.name)}<span class="c">${l.tickets.length}</span></div>
+            ${folded ? '' : `<div class="tk-lanegrid" style="${grid}">${cols.map((c) => `<div class="tk-cell">${l.tickets.filter((t) => t.column === c.id).map(cardHtml).join('')}</div>`).join('')}</div>`}
+          </div>`;
         }).join('')}
       </div>`;
     }
     main.innerHTML = `
       <div class="tk-top">
-        <h2>${esc(f ? f.title : 'Tickets')}</h2>${bd.view === 'list' ? `<span class="mut">${bd.list?.length || 0} tickets</span>` : ''}
-        <div class="tk-people">${bd.people.length > 1 || st.person ? bd.people.map((p) => `
+        <h2>${esc(st.section === 'cands' ? 'Ticket candidates' : f ? f.title : 'Tickets')}</h2>${st.section === 'cands' ? `<span class="mut">${cands.length}</span>` : bd.view === 'list' ? `<span class="mut">${bd.list?.length || 0} tickets</span>` : ''}
+        <div class="tk-people">${st.section !== 'cands' && (bd.people.length > 1 || st.person) ? bd.people.map((p) => `
           <span class="tk-person ${st.person === p.id ? 'on' : ''}" data-person="${esc(p.id)}" title="Only ${esc(p.name)}'s tickets">${avatar(p)}${esc(p.me ? 'Me' : p.name)}<span class="c">${p.count}</span></span>`).join('') : ''}</div>
         <span class="grow"></span>
         <button class="btn" data-nav="refresh" title="Read the board again">⟳</button>
@@ -396,7 +415,8 @@ export function activate(ide) {
     if (st.flyOut) { document.removeEventListener('mousedown', st.flyOut, true); st.flyOut = null; }
   }
   ide.onDispose(closeFly);
-  function setFilter(id) { st.filter = id; ide.storage.set('filter', id); load(); }
+  function setFilter(id) { st.filter = id; st.section = 'board'; ide.storage.set('filter', id); ide.storage.set('section', 'board'); load(); }
+  function setSection(x) { st.section = x; ide.storage.set('section', x); draw(); }
   function setPerson(id) { st.person = st.person === id ? null : id; ide.storage.set('person', st.person); load(); }
 
   // ------------------------------------------------------------------ modals (inside the screen)
@@ -547,8 +567,6 @@ export function activate(ide) {
               <div class="tk-row"><span class="grow"></span><button class="tk-agent-btn" data-send>Send to agent</button></div>
             </div>
           </div>
-          <div class="tk-row"><span class="grow"></span>
-            <button class="btn" data-hide title="Take it off the board until a new reason comes">${t.state.hidden ? 'Show on the board' : 'Hide from the board'}</button></div>
         </div>
         <div class="tk-pane md-pane ${st.tab === 'description' ? 'on' : ''}" data-pane="description">
           <div class="tk-md" data-desc>${t.description ? md(t.description) : '<span class="mut">Loading…</span>'}</div>
@@ -593,7 +611,6 @@ export function activate(ide) {
     };
     m.querySelector('[data-send]').onclick = sendMsg;
     m.querySelector('[name=msg]').onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendMsg(); } };
-    m.querySelector('[data-hide]').onclick = () => call('hide', { key, hidden: !t.state.hidden }).then(() => { closeModal(); load(); }, fail);
     m.onclick = async (e) => {
       const seen = e.target.closest('[data-seen]');
       if (seen) { await call('queue_seen', { id: +seen.dataset.seen }).catch(fail); load(); openTicket(key, true); return; }
@@ -616,7 +633,8 @@ export function activate(ide) {
     }
   }
 
-  // a ticket candidate: what happened (markdown) and the buttons of the plugin that found it; Dismiss is ours
+  // a ticket candidate: where it came from, what happened (markdown); our buttons: Ask the agent to investigate (violet),
+  // Dismiss; between them the buttons of the plugin that found it
   async function openCandidate(id, refresh = false) {
     if (refresh && st.open !== `cand:${id}`) return;
     let c;
@@ -630,8 +648,8 @@ export function activate(ide) {
         <div class="tk-md" style="padding:0">${c.body ? md(c.body) : '<span class="mut">No details</span>'}</div>
       </div>
       <div class="tk-foot">
+        <button class="tk-agent-btn" data-investigate title="The agent gets what happened and looks into it">Ask the agent to investigate</button>
         ${c.actions.map((a, i) => actBtn(a, `data-ca="${i}"`)).join('')}<span class="grow" style="flex:1"></span>
-        <button class="btn" data-made title="A ticket was made for it: the ticket goes onto the board">It has a ticket…</button>
         ${c.status === 'open' ? '<button class="btn" data-dismiss>Dismiss</button>' : '<button class="btn" data-reopen>Back to the list</button>'}
       </div>`, 'big');
     st.open = `cand:${id}`;
@@ -640,7 +658,11 @@ export function activate(ide) {
     m.onclick = async (e) => {
       if (e.target.closest('[data-dismiss]')) { setStatus('dismissed'); return; }
       if (e.target.closest('[data-reopen]')) { setStatus('open'); return; }
-      if (e.target.closest('[data-made]')) { const k = await ide.ui.input('The ticket made for it', '', 'PROJ-123'); if (k?.trim()) setStatus('done', k.trim()); return; }
+      if (e.target.closest('[data-investigate]')) {
+        const text = `Investigate a ticket candidate (#${c.id}${c.source ? `, from ${c.source}` : ''}): ${c.title}${c.url ? `\n${c.url}` : ''}${c.body ? `\n\n${c.body}` : ''}`;
+        try { await ide.agent.send(text, { candidate: c.id }); ide.ui.toast('Sent to the agent'); } catch (err) { fail(err); }
+        return;
+      }
       const ca = e.target.closest('[data-ca]');
       if (ca) { runCandidate(c, +ca.dataset.ca); return; }
       const link = e.target.closest('[data-url]');
@@ -706,6 +728,7 @@ export function activate(ide) {
         if (nav) {
           const n = nav.dataset.nav;
           if (n === 'all') { setFilter(null); if (st.person) setPerson(st.person); }
+          else if (n === 'cands') setSection('cands');
           else if (n === 'filters') filtersFlyout(nav);
           else if (n === 'clear') { e.stopPropagation(); setFilter(null); }
           else if (n === 'queue-add') queueModal();

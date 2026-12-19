@@ -204,9 +204,6 @@ class TicketsBoardTest(unittest.IsolatedAsyncioTestCase):
         await self.s.store.upsert("tickets", {"key": "A-1", "description_md": "# Parser\n\nfix it"})
         self.assertEqual((await self.call("describe", key="A-1"))["markdown"], "# Parser\n\nfix it")
 
-        await self.call("hide", key="A-1")
-        self.assertNotIn("A-1", {t["key"] for lane in (await self.call("board"))["lanes"] for t in lane["tickets"]})
-
 
 if __name__ == "__main__":
     unittest.main()
