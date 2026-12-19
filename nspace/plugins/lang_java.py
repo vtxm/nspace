@@ -81,13 +81,19 @@ def setup(ctx):
         if not cmd:
             ctx.log.info("jdtls not found: Java navigation uses the index (scripts/setup_lsp.py installs it)")
             return None
-        ws = Path(data_dir) / "jdtls" / hashlib.sha1(root.encode()).hexdigest()[:12]
+        # "2": the workspaces of before kept their import with the Eclipse files in the project; a new one imports again
+        ws = Path(data_dir) / "jdtls" / ("2-" + hashlib.sha1(root.encode()).hexdigest()[:12])
         ws.mkdir(parents=True, exist_ok=True)
         env = {}
         jdk = find_jdk(cfg)
         if jdk:
             env = {"JAVA_HOME": jdk, "PATH": os.path.join(jdk, "bin") + os.pathsep + os.environ.get("PATH", "")}
-        settings = {"java": {"import": {"gradle": {"enabled": True}, "maven": {"enabled": True}},
+        # nothing of jdtls in the user's project: the Eclipse files (.project, .classpath, .settings, .factorypath)
+        # stay in its own workspace, and no build into bin/ (navigation does not need class files) - they made every
+        # module of the project untracked ("все каталоги красные")
+        settings = {"java": {"import": {"gradle": {"enabled": True}, "maven": {"enabled": True},
+                                        "generatesMetadataFilesAtProjectRoot": False},
+                             "autobuild": {"enabled": False},
                              "references": {"includeDecompiledSources": False}, **cfg.get("settings", {})}}
         if cmd[0] == "<java>":
             cmd = java_command(cmd[1], jdk)
