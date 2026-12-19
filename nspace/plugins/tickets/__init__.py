@@ -48,7 +48,8 @@ DESCRIPTION = "the user's ticket board: followed tickets, sub-statuses, the atte
 MODES = ("full",)
 DEFAULTS = {
     "me": [],               # the user's ids in trackers (login, email, name); people.is_me is used as well
-    # a link that opens an agent session outside nspace: {id} (session id), {app_id} (the desktop app's id), {cwd}
+    # a link that opens an agent session outside nspace: {id} (session id), {app_id} (the desktop app's id), {cwd};
+    # empty: Claude Code in the desktop app (session_link)
     "session_url": "",
     "ci_failed": ["failed", "failure", "error", "red"],
     "font_size": 14,        # the Tickets screen's font, px (Settings -> Appearance or Ctrl+wheel over it overrides it)
@@ -65,6 +66,17 @@ TICKET_COLS = ("key", "tracker", "title", "status", "type", "priority", "assigne
                "tracked")
 AGENT_COLOR = "#8b5cf6"
 
+
+
+def session_link(tmpl: str, sid: str, app_id: str, cwd: str) -> str:
+    """The link that opens an agent session in Claude Code: the configured template, else the desktop app's own -
+    a session it knows (local_...) by claude://code/continue, one of the CLI by claude://resume (it imports it)."""
+    if tmpl:
+        return tmpl.replace("{id}", sid).replace("{app_id}", app_id).replace("{cwd}", cwd)
+    from urllib.parse import quote
+    if app_id.startswith("local_"):
+        return f"claude://code/continue?session={quote(app_id, safe='')}"
+    return f"claude://resume?session={quote(sid, safe='')}"
 
 def _j(v: Any, dflt: Any = None) -> Any:
     if v is None or v == "":
@@ -406,7 +418,7 @@ def setup(ctx):
         for x in sess:
             d = _j(x.get("data"), {}) or {}
             app_id = d.get("app_id") or ""
-            url = tmpl.replace("{id}", x["id"]).replace("{app_id}", app_id).replace("{cwd}", x.get("cwd") or "") if tmpl else None
+            url = session_link(tmpl, x["id"], app_id, x.get("cwd") or "")
             sessions.append({"id": x["id"], "name": d.get("app_title") or x.get("name") or x["id"][:8], "agent": x.get("agent"),
                              "cwd": x.get("cwd"), "branch": x.get("branch"), "last_seen": x.get("last_seen"),
                              "active": bool(x.get("last_seen") and time.time() - x["last_seen"] < 120), "url": url})
@@ -655,13 +667,11 @@ def setup(ctx):
     async def open_session(args, call):
         """Open an agent session outside nspace by the configured link (session_url: claude://..., a terminal...)."""
         tmpl = ctx.config.get("session_url") or ""
-        if not tmpl:
-            return {"opened": False, "no_template": True}
         x = await s.sessions.get(args["id"])
         if not x:
             raise KeyError(f"no session {args['id']}")
         d = _j(x.get("data"), {}) or {}
-        url = tmpl.replace("{id}", x["id"]).replace("{app_id}", d.get("app_id") or "").replace("{cwd}", x.get("cwd") or "")
+        url = session_link(tmpl, x["id"], d.get("app_id") or "", x.get("cwd") or "")
         from nspace.agent.claude import open_url
         return {"opened": open_url(url), "url": url}
 

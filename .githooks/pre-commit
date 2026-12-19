@@ -1,0 +1,20 @@
+#!/bin/sh
+# ruff (the mild rules of pyproject.toml) on the Python files of the commit: under a second.
+# Enabled by: git config core.hooksPath .githooks     Skipped once by: git commit --no-verify
+files=$(git diff --cached --name-only --diff-filter=ACMR -- '*.py')
+[ -z "$files" ] && exit 0
+py=python
+command -v "$py" >/dev/null 2>&1 || py=python3
+if ! "$py" -m ruff --version >/dev/null 2>&1; then
+    echo "pre-commit: ruff is not installed (pip install ruff) - not checked" >&2
+    exit 0
+fi
+# the staged contents, not the working tree's
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git checkout-index --prefix="$tmp/" -- $files || exit 1
+cp pyproject.toml "$tmp/" 2>/dev/null
+cd "$tmp" && "$py" -m ruff check --output-format concise $files || {
+    echo "pre-commit: ruff found the problems above (python -m ruff check --fix . fixes most)" >&2
+    exit 1
+}

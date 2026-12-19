@@ -184,6 +184,11 @@ class TicketsBoardTest(unittest.IsolatedAsyncioTestCase):
              "rules": [{"field": "status", "value": "In Progress"}]}])
         t = await self.call("ticket", key="A-1")
         self.assertEqual([x["id"] for x in t["sessions"]], ["sess-1"])
+        # "две ссылки: в nspace и в самом Claude Code": with no template, Claude Code's own - a CLI session imported
+        self.assertEqual(t["sessions"][0]["url"], "claude://resume?session=sess-1")
+        from nspace.plugins.tickets import session_link
+        self.assertEqual(session_link("", "sess-1", "local_ab-12", ""), "claude://code/continue?session=local_ab-12")
+        self.assertEqual(session_link("x://{id}/{app_id}", "s", "local_a", ""), "x://s/local_a")
         self.assertEqual([p["id"] for p in t["prs"]], ["o/r#5"])
         self.assertEqual([(a["id"], a["color"]) for a in t["actions"]], [("ask", "#8b5cf6")])    # agent: violet
         self.assertIn("session", t["sources"])

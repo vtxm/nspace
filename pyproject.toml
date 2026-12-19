@@ -50,6 +50,7 @@ addopts = "-m 'not slow'"
 # Code hygiene, not strict: real mistakes (syntax, undefined or unused names, mutable defaults, a loop variable caught
 # by a closure) and trailing whitespace; style choices (short names, `a; b` on one line) are left alone.
 #   python -m ruff check .          python -m ruff check --fix .
+# Before each commit (the files of the commit): git config core.hooksPath .githooks   (.githooks/pre-commit)
 [tool.ruff]
 line-length = 140
 target-version = "py311"

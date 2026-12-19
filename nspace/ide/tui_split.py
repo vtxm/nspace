@@ -49,7 +49,8 @@ class Splitter(Widget):
         return Text("\n".join("│" * w for _ in range(h))) if self.vertical else Text("\n".join("─" * w for _ in range(h)))
 
     def panel(self) -> Widget:
-        return self.app.screen.query_one(self.target) if self.target.startswith("#") else self.parent
+        # its own screen's, not the one shown: the IDE's splitter of #right set the ticket board's #right (narrow, fixed)
+        return self.screen.query_one(self.target) if self.target.startswith("#") else self.parent
 
     def _size_of(self, p: Widget) -> int:
         return p.outer_size.width if self.vertical else p.outer_size.height

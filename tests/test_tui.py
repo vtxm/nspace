@@ -497,6 +497,88 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.3)
             self.assertEqual(app.query_one("#left-views").current, "tree")
 
+    async def test_a_loud_substatus_shows_in_needs_attention_by_itself(self):
+        """The service moves a ticket into a sub-status that needs a reaction (not quiet): the board shows it under
+        Needs attention without F5 - also when a ticket's window was over the board at that moment."""
+        board = {"columns": [{"id": "todo", "title": "To do"}],
+                 "lanes": [{"id": "me", "name": "Me", "me": True, "tickets": [{"key": "A-1", "title": "first", "column": "todo"},
+                                                                          {"key": "A-2", "title": "second", "column": "todo"}]}],
+                 "people": [], "filters": [], "substatuses": [], "view": "board", "configured": True, "queue": [], "candidates": []}
+
+        async def rpc(plugin, method, args=None):
+            if method == "board":
+                return board
+            if method == "ticket":
+                return {"key": args["key"], "title": "t", "prs": [], "sessions": [], "queue": [], "actions": [], "substatuses": [],
+                        "history": [], "fields": []}
+            return {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("ctrl+e", "5")
+            await pilot.pause(0.5)
+            scr = app.screen
+            host = app.plugins
+            side = lambda: [c.t.get("key") for c in scr.query("#sidelist Card")]  # noqa: E731
+            self.assertEqual(side(), [])
+
+            def loud(key, reason):
+                board["queue"] = board["queue"] + [{"id": len(board["queue"]) + 1, "ticket_key": key, "reason": reason, "title": key}]
+                host.on_event({"topic": "ui.event", "data": {"plugin": "tickets", "topic": "changed", "data": {"what": "queue", "key": key}}})
+            loud("A-1", "CI failed")
+            await pilot.pause(0.5)
+            self.assertEqual(side(), ["A-1"])
+            # a ticket's window over the board: the change waits, shown once the window closes
+            await pilot.press("enter")
+            await pilot.pause(0.3)
+            self.assertEqual(type(app.screen).__name__, "TicketWindow")
+            loud("A-2", "review asked")
+            await pilot.pause(0.3)
+            await pilot.press("escape")
+            await pilot.pause(0.5)
+            self.assertIs(app.screen, scr)
+            self.assertEqual(side(), ["A-1", "A-2"])
+
+    async def test_the_tickets_columns_have_one_fixed_width(self):
+        """"столбцы ... слишком узкие ... не ресайзятся": a column per status, each of one width at any terminal's width
+        and any card's text; more than fit - the board scrolls sideways, the titles with the cards."""
+        st = ["todo", "doing", "review", "test", "blocked", "done"]
+        long = "a very long title " * 12
+        board = {"columns": [{"id": c, "title": c.title()} for c in st],
+                 "lanes": [{"id": "me", "name": "Me", "me": True,
+                            "tickets": [{"key": f"A-{i}", "title": long if i == 2 else "short", "column": c} for i, c in enumerate(st)]}],
+                 "people": [], "filters": [], "substatuses": [], "view": "board", "configured": True, "queue": [], "candidates": []}
+
+        async def rpc(plugin, method, args=None):
+            return board if method == "board" else {}
+        self.core.plugin_rpc = rpc
+        # the IDE's right panel of a size of its own: its splitter set the board's part of the same id (narrow, fixed)
+        self.core.state.setdefault("settings", {})["tui_sizes"] = {"right": 40}
+        app = await self.app()
+        widths = {}
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.press("ctrl+e", "5")
+            await pilot.pause(0.5)
+            scr = app.screen
+            for size in ((100, 40), (260, 40)):
+                await pilot.resize_terminal(*size)
+                await pilot.pause(0.3)
+                ws = {c.region.width for c in scr.query(".col")} | {c.region.width for c in scr.query("#cols Static")}
+                widths[size] = ws
+                self.assertEqual(ws, {30}, size)
+                main = scr.query_one("#tk-main") if scr.query("#tk-main") else scr.query_one("#right")
+                self.assertEqual(main.region.right, size[0], size)           # the board follows the terminal
+            # the last column at 100 wide: off the screen; the keys take the board there, the titles come along
+            await pilot.resize_terminal(100, 40)
+            await pilot.pause(0.3)
+            for _ in st:
+                await pilot.press("right")
+            await pilot.pause(0.3)
+            self.assertEqual(app.focused.t["key"], "A-5")
+            self.assertTrue(app.focused.region.right <= 100)
+            self.assertGreater(scr.query_one("#board-x").scroll_x, 0)
+            self.assertEqual(scr.query("#cols Static").last().region.x, [c for c in scr.query(".col")][-1].region.x)
+
     async def test_the_tickets_board_by_keys_and_mouse(self):
         calls = []
         card = lambda k, col, title, **kw: {"key": k, "title": title, "status": col, "column": col,   # noqa: E731
@@ -513,7 +595,8 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             if method == "board":
                 return board
             if method == "ticket":
-                return {**card(args["key"], "todo", "the ticket"), "assignee_name": "Me", "prs": [], "sessions": [], "queue": [],
+                return {**card(args["key"], "todo", "the ticket"), "assignee_name": "Me", "prs": [], "queue": [],
+                        "sessions": [{"id": "s1", "name": "fix it", "url": "claude://resume?session=s1"}],
                         "actions": [], "substatuses": [], "history": [], "description": "the **text**"}
             return {}
         self.core.plugin_rpc = rpc
@@ -532,6 +615,11 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.3)
             self.assertEqual(type(app.screen).__name__, "TicketWindow")
             self.assertIn("the ticket", str(app.screen.query_one("#head").render()))
+            # its agent's session: in nspace, and in Claude Code (the desktop app)
+            self.assertEqual(str(app.screen.query_one("#b-chat-0").label), "fix it: nspace")
+            await pilot.click("#b-ext-0")
+            await pilot.pause(0.2)
+            self.assertIn(("tickets", "open_session", {"id": "s1"}), calls)
             await pilot.click("#b-close")                                     # the mouse: a button
             await pilot.pause(0.2)
             self.assertIs(app.screen, scr)

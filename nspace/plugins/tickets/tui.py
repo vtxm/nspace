@@ -15,7 +15,7 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.color import Color
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Static
 
@@ -52,6 +52,10 @@ async def serial(w, fn):
                 return
     finally:
         w._ns_running = False
+
+
+class BoardX(HorizontalScroll, inherit_bindings=False, can_focus=False):
+    """The board scrolled sideways: its arrows are the cards' (the card in focus brings the board along)."""
 
 class Item(Static):
     """A line of the sidebar or a person on top: clickable, focusable."""
@@ -117,6 +121,7 @@ class Board(Screen):
                 Binding("left", "move(0,-1)", show=False), Binding("right", "move(0,1)", show=False),
                 Binding("up", "move(-1,0)", show=False), Binding("down", "move(1,0)", show=False)]
     # Ctrl+Q, then: keys of this screen (they win over the IDE's own while it is shown)
+    COLW = 30          # a column of a status: one fixed width (the window's 18em); more than fit - scrolled sideways
     DEFAULT_CSS = """
     Board { background: $background; }
     Board #split { height: 1fr; }
@@ -131,20 +136,23 @@ class Board(Screen):
     Board #side VerticalScroll { height: 1fr; }
     Board #side .card { margin: 0 1; }
     Board #add { dock: bottom; height: 1; padding: 0 1; color: $accent; }
-    Board #right { width: 1fr; }
+    Board #tk-main { width: 1fr; }
     Board #people { height: 1; padding: 0 1; }
     Board #people Item { width: auto; height: 1; margin-right: 1; padding: 0 1; background: $panel; }
     Board #people Item:hover { background: $boost; }
     Board #people Item.on { background: $primary 35%; color: auto 100%; text-style: bold; }
     Board #people Item:focus { background: $primary; color: auto 100%; }
+    Board #board-x { height: 1fr; overflow-y: hidden; }
+    Board #board-in { width: 100%; height: 1fr; }
     Board #cols { height: 3; }
-    Board #cols Static { width: 1fr; height: 3; border: double $primary; content-align: center middle; text-style: bold; margin: 0 1 0 0; }
+    Board #cols Static { width: 30; height: 3; border: double $primary; content-align: center middle; text-style: bold; margin: 0 1 0 0; }
     Board #lanes { height: 1fr; }
     Board .lane { height: auto; border-top: heavy $primary-darken-1; border-title-align: left; border-title-style: bold;
                   border-title-color: $text; padding: 0 0 1 0; }
     Board .lane.me { border-top: heavy $accent; }
     Board .row { height: auto; }
-    Board .col { width: 1fr; height: auto; margin: 0 1 0 0; }
+    Board .col { width: 30; height: auto; margin: 0 1 0 0; }
+    Board .listed .col { width: 1fr; }
     Board .card { height: auto; border: round $panel-lighten-3; padding: 0 1; margin: 0 0 0 0; }
     Board .card.queued { border: round $warning; }
     Board .card:hover { border: round $primary-lighten-1; }
@@ -174,11 +182,14 @@ class Board(Screen):
                 yield VerticalScroll(id="sidelist")
                 yield Item("＋ Queue a ticket…", "queue_new", id="add")
             yield Splitter("#side", dock=False, min_size=20, initial=self.tui.storage.get("side"), on_change=self._side_size)
-            with Vertical(id="right"):
+            with Vertical(id="tk-main"):
                 yield Horizontal(id="people")
-                yield Horizontal(id="cols")
-                yield VerticalScroll(id="lanes")
-        yield Static("↑↓←→ cards · Enter/click open · Ctrl+Q W menu · Ctrl+Q Q queue · P person · M message · Ctrl+U queue a ticket · F5 · Esc back",
+                # the titles and the lanes in one sideways scroll: the columns keep their width, the titles stay above
+                with BoardX(id="board-x"):
+                    with Vertical(id="board-in"):
+                        yield Horizontal(id="cols")
+                        yield VerticalScroll(id="lanes")
+        yield Static("↑↓←→ cards · Enter/click open · W menu · Q queue · P person · M message · Ctrl+U queue a ticket · F5 · Esc back",
                          id="keys")
 
     def _side_size(self, n: int):
@@ -196,7 +207,16 @@ class Board(Screen):
             self.open_ticket(key)
 
     def _changed(self, data, topic=None):
-        if self.is_attached and self.app.screen is self:
+        if not self.is_attached:
+            return
+        if self.app.screen is self:
+            self.app.call_later(self.action_reload)
+        else:                                  # a ticket's window over it, or the IDE shown: once it is back
+            self._stale = True
+
+    def on_screen_resume(self):
+        if getattr(self, "_stale", False):
+            self._stale = False
             self.app.call_later(self.action_reload)
 
     # ---------------------------------------------------------------- drawing
@@ -255,6 +275,11 @@ class Board(Screen):
 
         lanes = self.query_one("#lanes")
         await lanes.remove_children()
+        inner = self.query_one("#board-in")
+        wide = board and not listed and cols
+        # fixed columns: as wide as they all are (+ the lanes' scrollbar); a list, the candidates: the width shown
+        inner.styles.width = len(cols) * (self.COLW + 1) + 2 if wide else "100%"
+        inner.set_class(not wide, "listed")
         self.grid = []
         people.display = board
         if not board:                          # the ticket candidates: what plugins suggest a ticket for
@@ -550,7 +575,9 @@ class TicketWindow(ModalScreen):
             b = Button(a["title"], id=f"b-act-{i}", compact=True, variant="warning" if a.get("kind") == "agent" else "default")
             bs.append(b)
         for i, x in enumerate(t.get("sessions") or []):
-            bs.append(Button(f"Chat: {x['name'][:24]}", id=f"b-chat-{i}", compact=True))
+            bs.append(Button(f"{x['name'][:24]}: nspace", id=f"b-chat-{i}", compact=True))
+            if x.get("url"):
+                bs.append(Button("Claude Code ↗", id=f"b-ext-{i}", compact=True))
         bs.append(Button("Close", id="b-close", variant="error", compact=True))
         await btns.mount_all(bs)
 
@@ -574,6 +601,15 @@ class TicketWindow(ModalScreen):
             self.dismiss(self.changed)
             try:
                 await self.tui.commands.run("agents.open", session=x["id"], title=x["name"])
+            except Exception as e:  # noqa: BLE001
+                self.tui.ui.notify(str(e), severity="warning")
+            return
+        elif bid.startswith("b-ext-"):                                 # the session in Claude Code (the desktop app)
+            x = self.t["sessions"][int(bid.rsplit("-", 1)[1])]
+            try:
+                r = await self.tui.backend.call("open_session", {"id": x["id"]})
+                if not r.get("opened"):
+                    self.tui.ui.notify(f"Could not open {r.get('url') or 'the session'}", severity="warning")
             except Exception as e:  # noqa: BLE001
                 self.tui.ui.notify(str(e), severity="warning")
             return

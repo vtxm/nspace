@@ -86,11 +86,12 @@ const CSS = `
   font-size: .78em; font-weight: 600; color: #fff; flex: none; }
 .tk-person .c { color: inherit; opacity: .7; font-size: .9em; }
 .tk-board { flex: 1; overflow: auto; min-height: 0; }
-.tk-grid { min-width: max-content; padding: 0 10px 12px; }
+.tk-grid { --tk-col: 18em; min-width: max-content; padding: 0 10px 12px; }
 /* the column titles and every person's frame share the columns: the same template, the same side spacing */
 .tk-cols { display: grid; position: sticky; top: 0; z-index: 2; background: var(--bg); padding: 0 9px; }
 .tk-colh { padding: 8px 8px 6px; color: var(--mut); text-transform: uppercase;
-  font-size: .82em; letter-spacing: .04em; border-bottom: 2px solid var(--c, var(--border)); white-space: nowrap; }
+  font-size: .82em; letter-spacing: .04em; border-bottom: 2px solid var(--c, var(--border)); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .tk-colh .n { margin-left: 6px; color: var(--fg); }
 .tk-lanebox { border: 1px solid var(--line); border-radius: 10px; margin-top: 10px; padding: 0 8px 8px;
   background: color-mix(in srgb, var(--bg2) 35%, transparent); }
@@ -105,7 +106,7 @@ const CSS = `
   border-right: 1px dashed color-mix(in srgb, var(--fg) 10%, transparent); }
 .tk-cell:last-child { border-right: 0; }
 .tk-card { background: var(--bg2); border: 1px solid var(--line); border-left: 3px solid var(--sub, var(--line)); border-radius: 6px;
-  padding: 7px 9px; cursor: pointer; line-height: 1.35; }
+  padding: 7px 9px; cursor: pointer; line-height: 1.35; overflow-wrap: anywhere; min-width: 0; }
 .tk-card:hover { border-color: var(--acc); border-left-color: var(--sub, var(--acc)); }
 .tk-list { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px 16px; max-width: 80em; }
 .tk-li { display: grid; grid-template-columns: 7em minmax(0, 1fr) auto; gap: 4px 14px; align-items: center; background: var(--bg2);
@@ -192,6 +193,9 @@ const CSS = `
 .tk-md h1, .tk-md h2, .tk-md h3 { color: var(--fg2); margin: .8em 0 .3em; font-size: 1.1em; }
 .tk-hrow { padding: 2px 0; }
 .tk-sess { display: flex; align-items: center; gap: 8px; }
+.tk-sess .grow { flex: 1; }
+.tk-sess .tk-open { border: 1px solid var(--line); border-radius: 5px; padding: 0 7px; font-size: .9em; white-space: nowrap; cursor: pointer; }
+.tk-sess .tk-open:hover { border-color: var(--acc); }
 .tk-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mut); flex: none; }
 .tk-dot.on { background: #22c55e; }
 .tk-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
@@ -403,7 +407,9 @@ export function activate(ide) {
         sub-statuses and the card fields.`}</div>`;
     } else {
       // each person in a frame of their own; the frames and the column titles share one column template
-      const grid = `grid-template-columns: repeat(${cols.length}, minmax(17em, 1fr))`;
+      // a column per status of the tracker, each of one fixed width: not stretched by a wide window, not pushed
+      // apart by a long word of a card; more than fit - the board scrolls sideways (the titles with it)
+      const grid = `grid-template-columns: repeat(${cols.length}, var(--tk-col))`;
       body = `<div class="tk-grid">
         <div class="tk-cols" style="${grid}">${cols.map((c) => `<div class="tk-colh" style="${c.color ? `--c:${esc(c.color)}` : ''}">${esc(c.title)}<span class="n">${count(c.id)}</span></div>`).join('')}</div>
         ${bd.lanes.map((l) => {
@@ -606,7 +612,9 @@ export function activate(ide) {
             <div class="tk-kv">
               <span class="l">Sessions</span><span>${t.sessions.length ? t.sessions.map((x) => `<div class="tk-sess"><span class="tk-dot ${x.active ? 'on' : ''}"></span>
                   <a data-chat="${esc(x.id)}" data-title="${esc(x.name)}" title="Open its chat in nspace">${esc(x.name)}</a>
-                  ${x.url ? `<a data-ext="${esc(x.id)}" title="Open in ${esc(x.agent || 'the agent')}">↗</a>` : ''}<span class="mut">${ago(x.last_seen)}</span></div>`).join('') : '<span class="mut">none: messages go to the project’s session</span>'}</span>
+                  <span class="mut">${ago(x.last_seen)}</span><span class="grow"></span>
+                  <a class="tk-open" data-chat="${esc(x.id)}" data-title="${esc(x.name)}" title="Its chat in nspace">nspace</a>
+                  ${x.url ? `<a class="tk-open" data-ext="${esc(x.id)}" title="${esc(x.url)}">Claude Code ↗</a>` : ''}</div>`).join('') : '<span class="mut">none: messages go to the project’s session</span>'}</span>
             </div>
             <span class="tk-switch ${t.autofix ? 'on' : ''}" data-autofix role="switch" aria-checked="${t.autofix}" tabindex="0">
               <span class="tr"></span><span>Auto-fix</span><span class="sub">${t.autofix ? 'on: a failed CI goes to the agent to fix' : 'off: a failed CI only shows here'}</span></span>
