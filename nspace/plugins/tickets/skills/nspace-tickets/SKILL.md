@@ -13,7 +13,7 @@ Change both through tools - never nspace's own code.
 
 | Table | Who writes | What |
 |---|---|---|
-| `tickets` (key, title, status, assignee, url, tracker, type, priority, component, epic, data) | collector: `ctx.store.upsert("tickets", {...})` | the tracker's ticket; extra fields go to `data` (`data.description_md`: the description as markdown) |
+| `tickets` (key, title, status, assignee, url, tracker, type, priority, component, epic, data) | collector: `ctx.store.upsert("tickets", {...})` | the tracker's ticket; extra fields go to `data` (`data.description_md`: the description as markdown; `data.reviewers`: the ticket's reviewers, several - ids, logins or names) |
 | `prs` (id, ticket_key, url, state, ci_state, review_state) | collector | a PR of a ticket |
 | `people` (id, name, jira, github, team_id, is_me) | collector / once by hand | `is_me = 1` is the user: their tickets are "mine"; same `team_id` = the team's lane order |
 | `ticket_sessions` | nspace: a session whose name has the key | the ticket's agent sessions |
@@ -43,7 +43,7 @@ Change both through tools - never nspace's own code.
 
 ## Collect (a plugin of the user: `plugin_scaffold(name, parts=["collector"])`)
 
-1. On a schedule: upsert the user's tickets (assignee, status, url, data.description_md) and their PRs (`ticket_key`, `ci_state`).
+1. On a schedule: upsert the user's tickets (assignee, status, url, data.description_md, data.reviewers) and their PRs (`ticket_key`, `ci_state`; `data.reviewers` and `data.review_states` {login: approved | changes_requested | commented} - the ticket's window lists every reviewer once).
 2. `tickets_track(key, source, reason, ttl)` for tickets the user follows without being the assignee (reviews, watches).
 3. Subscribe to `tickets.filter.run` (run tracker queries) and `tickets.describe.request {key}` (fetch a description).
 4. Derive the sub-status from what was collected and set it: `tickets_set(key, substatus, note)` (the note is the

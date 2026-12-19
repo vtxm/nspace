@@ -92,6 +92,78 @@ class TicketsBoardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t["substatus"], "re_review")
         self.assertEqual(t["queue"][0]["reason"], "the author fixed the comments")
 
+    async def test_autofix_that_did_not_work_lights_the_red_light(self):
+        """"красная лампочка ... если автофикс не смог отправить ... в сессию, либо не дождался от нее ответа": the send
+        failed, no session, the message not taken in autofix_wait_minutes; Open: the ticket; Dismiss: gone."""
+        await self.s.register_session("sess-1", name="fix A-1", cwd=str(self.tmp), status="seen")
+        await self.s.store.link_ticket_session("A-1", "sess-1", "name")
+        await self.call("set_state", key="A-1", autofix=True)
+        await self.call("set_state", key="A-2", autofix=True)
+        probs = lambda: self.s.scheduler.problems()                                      # noqa: E731
+        self.assertEqual([p for p in await probs() if p["id"].startswith("autofix:")], [])
+        # delivered, not taken yet: no problem until the wait is over
+        r = await self.call("autofix_event", key="A-1", kind="ci_failed", title="CI red")
+        self.assertEqual(r["status"], "delivered")
+        self.assertEqual([p for p in await probs() if p["id"].startswith("autofix:")], [])
+        self.s.db.execute("UPDATE ticket_autofix_log SET at = at - 16 * 60")              # 16 minutes later, still pending
+        (p,) = [p for p in await probs() if p["id"].startswith("autofix:")]
+        self.assertEqual((p["kind"], p["ticket"], p["open"]), ("autofix.unanswered", "A-1",
+                                                              {"command": "tickets.open", "args": {"key": "A-1"}}))
+        self.assertIn("has not taken", p["title"])
+        self.assertTrue(p["dismiss"])
+        await self.s.sessions.take("sess-1", "listen")                                    # the session took it: no problem
+        self.assertEqual([p for p in await probs() if p["id"].startswith("autofix:")], [])
+        # no session; the send failed
+        self.assertEqual((await self.call("autofix_event", key="A-2", kind="ci_failed", title="red"))["status"], "no_session")
+        orig = self.s.sessions.send
+
+        async def broken(*a, **kw):
+            raise OSError("the inbox is gone")
+        self.s.sessions.send = broken
+        try:
+            r = await self.call("autofix_event", key="A-1", kind="review", title="2 comments")
+        finally:
+            self.s.sessions.send = orig
+        self.assertEqual((r["status"], r["error"]), ("failed", "OSError: the inbox is gone"))
+        ps = [p for p in await probs() if p["id"].startswith("autofix:")]
+        self.assertEqual(sorted(p["kind"] for p in ps), ["autofix.failed", "autofix.no_session"])
+        self.assertIn("OSError: the inbox is gone", next(p for p in ps if p["kind"] == "autofix.failed")["detail"])
+        # Dismiss: off the light, still in the ticket's log
+        await self.s.scheduler.dismiss(ps[0]["id"])
+        self.assertEqual(len([p for p in await probs() if p["id"].startswith("autofix:")]), 1)
+        self.assertEqual(len((await self.call("ticket", key="A-1"))["autofix_log"]), 2)
+
+    async def test_needs_attention_shows_a_ticket_once(self):
+        """Several reasons of one ticket: once in the queue, where its first reason stands; its reasons are the
+        window's (each with Seen); the ticket's ⋯ moves and sees all of them."""
+        await self.call("queue_add", key="A-1", reason="CI red")
+        await self.call("queue_add", key="A-2", reason="review asked")
+        await self.call("queue_add", key="A-1", reason="a comment")
+        q = (await self.call("board"))["queue"]
+        self.assertEqual([(x["ticket_key"], x["count"], x["reasons"]) for x in q],
+                         [("A-1", 2, ["CI red", "a comment"]), ("A-2", 1, ["review asked"])])
+        self.assertEqual(len((await self.call("ticket", key="A-1"))["queue"]), 2)
+        await self.call("queue_move", key="A-1", to="bottom")
+        self.assertEqual([x["ticket_key"] for x in (await self.call("board"))["queue"]], ["A-2", "A-1"])
+        await self.call("queue_seen", key="A-1")
+        self.assertEqual([x["ticket_key"] for x in (await self.call("board"))["queue"]], ["A-2"])
+
+    async def test_reviewers_of_a_ticket(self):
+        """Several reviewers: the tracker's (data.reviewers) and its PRs' (data.reviewers, review_states), each once,
+        by the person's name."""
+        await self.s.store.upsert("tickets", {"key": "A-1", "reviewers": ["ann.j", "zed"]})
+        import json
+        import time
+        self.s.db.execute("INSERT INTO prs (id, repo, number, ticket_key, data, updated_at) VALUES (?,?,?,?,?,?)",
+                          ("o/r#5", "o/r", 5, "A-1", json.dumps({"reviewers": ["ann.j"], "review_states": {"ann.j": "approved",
+                                                                                                          "me.j": "commented"}}), time.time()))
+        t = await self.call("ticket", key="A-1")
+        revs = {r["name"]: r for r in t["reviewers"]}
+        self.assertEqual(list(revs), ["Ann", "zed", "Me"])
+        self.assertEqual(revs["Ann"]["sources"], ["tracker", "o/r#5"])
+        self.assertEqual(revs["Ann"]["state"], "approved")
+        self.assertTrue(revs["Me"]["me"])
+
     async def test_a_filter_groups_its_tickets(self):
         """"давай сделаем группировку ... над группой писала название группы": group_by - the list's sections in the
         configuration's order (columns), the ones without a value last; on the board its groups are the lanes."""

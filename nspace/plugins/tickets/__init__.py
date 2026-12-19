@@ -148,6 +148,45 @@ def passes(card: dict, rules: list | None) -> bool:
     return True
 
 
+def _names(v) -> list[str]:
+    """Reviewers as a collector gives them: a list of ids / names / {name|login|id|email}, or "a, b"."""
+    if not v:
+        return []
+    if isinstance(v, str):
+        v = [x for x in re.split(r"[,;]", v)]
+    out = []
+    for x in v if isinstance(v, (list, tuple)) else [v]:
+        if isinstance(x, dict):
+            x = x.get("login") or x.get("name") or x.get("id") or x.get("email") or x.get("displayName")
+        if x and str(x).strip():
+            out.append(str(x).strip())
+    return out
+
+
+def reviewers_of(data: dict, prs: list[dict], pmap: dict, mine) -> list[dict]:
+    """A ticket's reviewers, several: the tracker's (tickets.data.reviewers) and its PRs' (prs.data.reviewers), each
+    once - {id, name, me, sources: [tracker | <pr id>], state (a PR's review: approved, changes_requested...)}."""
+    out: dict = {}
+    mine = {str(m).lower() for m in mine or []}
+
+    def add(x, src, state=None):
+        p = pmap.get(str(x).lower()) or {}
+        rid = p.get("id") or str(x)
+        r = out.setdefault(rid, {"id": rid, "name": p.get("name") or str(x), "sources": [], "state": None,
+                                 "me": bool(p.get("is_me")) or str(x).lower() in mine})
+        if src not in r["sources"]:
+            r["sources"].append(src)
+        r["state"] = state or r["state"]
+    for x in _names((data or {}).get("reviewers")):
+        add(x, "tracker")
+    for pr in prs:
+        d = _j(pr.get("data"), {}) if isinstance(pr.get("data"), str) else (pr.get("data") or {})
+        states = d.get("review_states") or {}                      # {login: approved | changes_requested | ...}
+        for x in _names(d.get("reviewers")) + [k for k in states if k not in _names(d.get("reviewers"))]:
+            add(x, pr.get("id"), states.get(x))
+    return list(out.values())
+
+
 GROUP_NONE = "—"
 
 
@@ -474,7 +513,7 @@ def setup(ctx):
                 "view": "list" if as_list else "board",
                 "people": sorted(everyone.values(), key=order),
                 "filters": cfg["filters"], "substatuses": cfg["substatuses"],
-                "queue": await queue_list(), "candidates": await candidate_list(),
+                "queue": await queue_tickets(), "candidates": await candidate_list(),
                 "filter": args.get("filter"), "person": args.get("person"),
                 "configured": bool(cfg["columns"])}
 
@@ -508,8 +547,10 @@ def setup(ctx):
         aflog = await db.aquery("SELECT id, kind, source, title, status, session_id, at FROM ticket_autofix_log"
                                 " WHERE ticket_key = ? ORDER BY id DESC LIMIT 10", (key,))
         data = card.get("data") or {}
-        who = (await people()).get(str(card.get("assignee") or "").lower()) or {}
-        return {**card, "assignee_name": who.get("name") or card.get("assignee"), "fields": chips(card, cfg["fields"], "modal"), "actions": actions_for(card, cfg["actions"], "modal"),
+        pmap = await people()
+        who = pmap.get(str(card.get("assignee") or "").lower()) or {}
+        return {**card, "assignee_name": who.get("name") or card.get("assignee"),
+                "reviewers": reviewers_of(data, prs, pmap, mine), "fields": chips(card, cfg["fields"], "modal"), "actions": actions_for(card, cfg["actions"], "modal"),
                 "prs": [{k: p.get(k) for k in ("id", "title", "state", "url", "ci_state", "review_state", "author", "branch")}
                         for p in prs],
                 "sessions": sessions, "queue": [{**q, "actions": _j(q.get("actions"), [])} for q in queue],
@@ -598,6 +639,19 @@ def setup(ctx):
             r["actions"] = _j(r.get("actions"), [])
         return rows
 
+    async def queue_tickets() -> list[dict]:
+        """Needs attention as the board shows it: a ticket once, where its first reason stands (the rest of them are
+        the ticket window's, each with its own Seen) - {..the first item, count, reasons: [reason...]}."""
+        out: dict = {}
+        for r in await queue_list():
+            g = out.get(r["ticket_key"])
+            if g is None:
+                out[r["ticket_key"]] = {**r, "count": 1, "reasons": [r.get("reason") or ""]}
+            else:
+                g["count"] += 1
+                g["reasons"].append(r.get("reason") or "")
+        return list(out.values())
+
     @ctx.rpc("queue")
     async def queue(args, call):
         return {"queue": await queue_list()}
@@ -633,8 +687,17 @@ def setup(ctx):
     @ctx.rpc("queue_move")
     async def queue_move(args, call):
         top = (args.get("to") or "bottom") == "top"
-        await db.awrite(lambda c: c.execute("UPDATE attention_queue SET pos = ? WHERE id = ?", (bottom_sync(c, top), args["id"])))
-        await changed("queue", {"id": args["id"]})
+
+        def w(c):
+            if args.get("key"):                         # the ticket, every reason of it (the board shows it once)
+                ids = [r[0] for r in c.execute("SELECT id FROM attention_queue WHERE ticket_key = ? AND status = 'open'"
+                                               " ORDER BY pos", (args["key"],))]
+            else:
+                ids = [args["id"]]
+            for i in (reversed(ids) if top else ids):
+                c.execute("UPDATE attention_queue SET pos = ? WHERE id = ?", (bottom_sync(c, top), i))
+        await db.awrite(w)
+        await changed("queue", {"id": args.get("id"), "key": args.get("key")})
         return {"queue": await queue_list()}
 
     @ctx.rpc("queue_seen")
@@ -919,13 +982,15 @@ def setup(ctx):
               "meta": args.get("meta") if isinstance(args.get("meta"), dict) else {}, "source": args.get("source") or source,
               "dedupe": args.get("dedupe") or None}
 
-        async def log(status, sid=None, mid=None):
+        async def log(status, sid=None, mid=None, error=None):
             await db.aexecute("INSERT INTO ticket_autofix_log (ticket_key, kind, source, title, prompt, meta, dedupe, status,"
-                              " session_id, message_id, at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                              " session_id, message_id, error, at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                               (key, ev["kind"], ev["source"], ev["title"], ev["prompt"], dumps(ev["meta"]), ev["dedupe"],
-                               status, sid, mid, time.time()))
+                               status, sid, mid, error, time.time()))
             await changed("autofix", {"key": key, "status": status})
-            return {"key": key, "status": status, "session": sid, "message": mid}
+            if status in ("failed", "no_session"):
+                await s.scheduler.problems_changed()        # the red light
+            return {"key": key, "status": status, "session": sid, "message": mid, **({"error": error} if error else {})}
 
         st = await db.aone("SELECT autofix FROM ticket_state WHERE ticket_key = ?", (key,))
         if not st or not st.get("autofix"):
@@ -940,10 +1005,54 @@ def setup(ctx):
             await queue_add_(key, f"auto-fix: {ev['title'] or ev['kind']} - no agent session to send it to", "autofix",
                              dedupe=f"autofix:{ev['dedupe'] or ev['kind']}")
             return await log("no_session")
-        m = await s.sessions.send(sess["id"], text, meta={"source": "nspace-tickets-autofix", "ticket": key,
-                                                          "kind": ev["kind"], "meta": ev["meta"]}, source="nspace-tickets")
+        try:
+            m = await s.sessions.send(sess["id"], text, meta={"source": "nspace-tickets-autofix", "ticket": key,
+                                                              "kind": ev["kind"], "meta": ev["meta"]}, source="nspace-tickets")
+        except Exception as e:  # noqa: BLE001 - not sent: the log says why, the red light tells the user
+            logging.getLogger("nspace.tickets").warning("auto-fix %s: sending to %s failed: %s", key, sess["id"], e)
+            return await log("failed", sess["id"], None, f"{type(e).__name__}: {e}")
         await ctx.emit("tickets.autofix.delivered", {"key": key, "kind": ev["kind"], "session": sess["id"], "message": m["id"]})
         return await log("delivered", sess["id"], m["id"])
+
+    # Auto-fix that did not work lights the IDE's red light: the send failed, no session to send it to, the session
+    # did not take the message in autofix_wait_minutes (config, 15) or its delivery failed. Open: the ticket's window;
+    # Dismiss (asked first): seen.
+    async def autofix_problems() -> list[dict]:
+        wait = float(ctx.config.get("autofix_wait_minutes") or 15) * 60
+        now = time.time()
+        rows = await db.aquery(
+            "SELECT l.id, l.ticket_key, l.kind, l.title, l.status, l.session_id, l.error, l.at, i.status AS msg,"
+            " i.error AS msg_error, s.name AS session_name FROM ticket_autofix_log l"
+            " LEFT JOIN inbox i ON i.id = l.message_id LEFT JOIN sessions s ON s.id = l.session_id"
+            " WHERE l.seen = 0 AND l.at > ? AND (l.status IN ('failed', 'no_session') OR (l.status = 'delivered'"
+            " AND (i.status = 'failed' OR (i.status = 'pending' AND l.at < ?)))) ORDER BY l.id DESC LIMIT 50",
+            (now - 7 * 86400, now - wait))
+        out = []
+        for r in rows:
+            what = r.get("title") or r["kind"]
+            sess = r.get("session_name") or (r.get("session_id") or "")[:8]
+            if r["status"] == "failed":
+                title, detail = f"Auto-fix of {r['ticket_key']} could not send “{what}”", r.get("error") or ""
+            elif r["status"] == "no_session":
+                title, detail = f"Auto-fix of {r['ticket_key']}: no agent session for “{what}”", "it waits in Needs attention"
+            elif r.get("msg") == "failed":
+                title, detail = f"Auto-fix of {r['ticket_key']}: “{what}” was not delivered", r.get("msg_error") or ""
+            else:
+                title = f"Auto-fix of {r['ticket_key']}: session {sess} has not taken “{what}”"
+                detail = f"sent {int((now - r['at']) // 60)} min ago, still waiting: the session is not running or not listening"
+            out.append({"id": f"autofix:{r['id']}", "kind": f"autofix.{r['status'] if r['status'] != 'delivered' else 'unanswered'}",
+                        "title": title, "detail": detail, "at": r["at"], "ticket": r["ticket_key"],
+                        "open": {"command": "tickets.open", "args": {"key": r["ticket_key"]}},
+                        "dismiss_text": f"Dismiss the problem: {title}? The red light stops showing it; the auto-fix log"
+                                        " in the ticket's window keeps it."})
+        return out
+
+    async def autofix_dismiss(rest: str):
+        await db.aexecute("UPDATE ticket_autofix_log SET seen = 1 WHERE id = ?", (int(rest),))
+
+    if getattr(s, "scheduler", None) is not None:
+        s.scheduler.add_problems("autofix", autofix_problems, autofix_dismiss)
+        ctx.on_unload(lambda: s.scheduler.remove_problems("autofix"))
 
     @ctx.rpc("autofix_event")
     async def autofix_event(args, call):

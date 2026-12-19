@@ -84,6 +84,9 @@ class Card(Static):
         if queue:
             body.append((queue.get("reason") or "") + "\n", style="bold")
             body.append(t.get("title") or queue.get("title") or "", style="dim")
+            if (queue.get("count") or 1) > 1:              # the board shows a ticket once; its reasons are the window's
+                n = queue["count"] - 1
+                body.append(f"\n+ {n} more reason{'s' if n > 1 else ''}: in the ticket", style="italic dim")
         else:
             body.append(t.get("title") or t.get("summary") or "")
             line = Text()
@@ -356,14 +359,43 @@ class Board(Screen):
         self.app.call_later(self.action_reload)
 
     def pick_filter(self):
+        """The quick filters (the window's flyout): one to show, + Add a filter…, Remove a filter… (asked first)."""
+        fs = self.b.get("filters") or []
+        extra = [{"id": "+new", "title": "＋ Add a filter…"}] + ([{"id": "+remove", "title": "Remove a filter…"}] if fs else [])
+
+        async def src(q):
+            return [f for f in fs if not q or q.lower() in (f.get("title") or f["id"]).lower()] + extra
+
+        def render(f, q):
+            if f["id"].startswith("+"):
+                return Text(f["title"], style="#6c9ef8")
+            return Text.assemble(("☰ " if f.get("view") == "list" else "⚲ ", "dim"), (f.get("title") or f["id"], "bold"),
+                                 (f"  {f.get('tracker') or ''} {f.get('query') or ''}".rstrip(), "dim"),
+                                 (f"  by {f['group_by']}" if f.get("group_by") else "", "dim"))
+
+        def take(f):
+            if f["id"] == "+new":
+                self.app.push_screen(FilterWindow(self.tui), lambda fid: fid and self.choose(f"filter:{fid}"))
+            elif f["id"] == "+remove":
+                self.remove_filter()
+            else:
+                self.choose(f"filter:{f['id']}")
+        self.tui.ui.pick("Quick filters", src, render, take)
+
+    def remove_filter(self):
         fs = self.b.get("filters") or []
 
         async def src(q):
             return [f for f in fs if not q or q.lower() in (f.get("title") or f["id"]).lower()]
-        self.tui.ui.pick("Quick filters", src,
-                         lambda f, q: Text.assemble(("☰ " if f.get("view") == "list" else "⚲ ", "dim"), (f.get("title") or f["id"], "bold"),
-                                                    (f"  {f.get('tracker') or ''} {f.get('query') or ''}".rstrip(), "dim")),
-                         lambda f: self.choose(f"filter:{f['id']}"))
+
+        async def take(f):
+            if await self.tui.ui.confirm(f'Remove the filter "{f.get("title") or f["id"]}"?', "Remove", "Keep"):
+                await self.tui.backend.call("config_delete", {"table": "filters", "id": f["id"]})
+                if self.filter == f["id"]:
+                    self.choose("all")
+                else:
+                    await self.action_reload()
+        self.tui.ui.pick("Remove a quick filter", src, lambda f, q: Text(f.get("title") or f["id"]), take)
 
     def ns_context(self) -> dict:
         """For the agent, while the user speaks: what of the board they look at (the window's nsContext)."""
@@ -516,6 +548,145 @@ class Board(Screen):
 
     async def open_candidate(self, cid: int):
         self.app.push_screen(CandidateWindow(self.tui, cid), lambda changed: changed and self.app.call_later(self.action_reload))
+
+
+OPS = {"eq": "=", "ne": "≠", "in": "in", "contains": "contains", "empty": "is empty", "set": "is set"}
+FIELDS = ["status", "substatus", "sources", "assignee", "type", "priority", "component", "epic", "tracker", "autofix", "mine"]
+
+
+class FilterWindow(ModalScreen):
+    """New quick filter, as the window's: Title; By the fields here (rules: field, op, value; + Rule) or A query of
+    the tracker (tracker, query); Show as the board narrowed or a list; Group by; Cancel / Save. Esc cancels."""
+    BINDINGS = [Binding("escape", "close", show=False)]
+    DEFAULT_CSS = """
+    FilterWindow { align: center middle; background: $background 50%; }
+    FilterWindow > Vertical { width: 90; max-width: 96%; height: auto; max-height: 92%; border: double $accent;
+                              background: $panel; padding: 0 1; border-title-style: bold; }
+    FilterWindow VerticalScroll { height: auto; max-height: 30; }
+    FilterWindow .lbl { margin: 1 0 0 0; color: $text-muted; height: 1; }
+    FilterWindow .rule { height: auto; }
+    FilterWindow .rule Input { width: 1fr; }
+    FilterWindow .rule Select { width: 16; }
+    FilterWindow .rule Button { min-width: 3; width: 5; }
+    FilterWindow RadioSet { width: 100%; height: auto; layout: horizontal; border: none; background: $panel; }
+    FilterWindow #fw-btns { height: auto; align-horizontal: right; margin: 1 0 0 0; }
+    FilterWindow #fw-btns Button { margin-left: 1; }
+    FilterWindow #fw-tracker { height: auto; }
+    """
+
+    def __init__(self, tui):
+        super().__init__()
+        self.tui = tui
+        self.rules = [{"field": "status", "op": "eq", "value": ""}]
+        self.n = 0
+
+    def compose(self) -> ComposeResult:
+        from textual.widgets import Input, RadioButton, RadioSet
+        with Vertical() as v:
+            v.border_title = " New quick filter "
+            v.border_subtitle = " Esc cancel "
+            with VerticalScroll():
+                yield Static("Title", classes="lbl")
+                yield Input(placeholder="My reviews", id="fw-title")
+                with RadioSet(id="fw-kind"):
+                    yield RadioButton("By the fields here", value=True, id="k-local")
+                    yield RadioButton("A query of the tracker", id="k-tracker")
+                yield Static("Show as", classes="lbl")
+                with RadioSet(id="fw-view"):
+                    yield RadioButton("The board, narrowed", value=True, id="v-board")
+                    yield RadioButton("A list of the tickets it selects", id="v-list")
+                yield Static("Group by (the board's lanes, the list's sections)", classes="lbl")
+                yield Input(placeholder="nothing; or status, substatus, assignee, priority, data.sprint…", id="fw-group")
+                with Vertical(id="fw-local"):
+                    yield Static("All of these hold (field: " + ", ".join(FIELDS) + " or data.<name>)", classes="lbl")
+                    yield Vertical(id="fw-rules")
+                    yield Button("＋ Rule", id="fw-add", compact=True)
+                with Vertical(id="fw-tracker"):
+                    yield Static("Tracker", classes="lbl")
+                    yield Input(placeholder="jira", id="fw-trk")
+                    yield Static("Query (the collector of that tracker runs it: JQL, a saved filter's id…)", classes="lbl")
+                    yield Input(placeholder="project = CORE AND type = Bug", id="fw-query")
+            with Horizontal(id="fw-btns"):
+                yield Button("Cancel", id="fw-cancel", compact=True)
+                yield Button("Save", id="fw-save", variant="primary", compact=True)
+
+    async def on_mount(self):
+        self.query_one("#fw-tracker").display = False
+        await self.draw_rules()
+        self.query_one("#fw-title").focus()
+
+    def _rule_row(self, i: int, r: dict):
+        from textual.widgets import Input, Select
+        self.n += 1                                       # fresh ids: a redraw does not meet the old ones
+        return Horizontal(Input(r["field"], placeholder="field", id=f"rf-{self.n}-{i}"),
+                          Select([(t, k) for k, t in OPS.items()], value=r["op"], allow_blank=False, id=f"ro-{self.n}-{i}"),
+                          Input(r["value"] if isinstance(r["value"], str) else ", ".join(r["value"]),
+                                placeholder="value (in: a, b)", id=f"rv-{self.n}-{i}", disabled=r["op"] in ("empty", "set")),
+                          Button("✕", id=f"rm-{self.n}-{i}", compact=True, tooltip="Remove the rule"), classes="rule")
+
+    async def draw_rules(self):
+        box = self.query_one("#fw-rules")
+        await box.remove_children()
+        await box.mount_all([self._rule_row(i, r) for i, r in enumerate(self.rules)])
+
+    def on_input_changed(self, ev):
+        wid = ev.input.id or ""
+        if wid.startswith(("rf-", "rv-")):
+            i = int(wid.rsplit("-", 1)[1])
+            if i < len(self.rules):
+                self.rules[i]["field" if wid.startswith("rf-") else "value"] = ev.value
+
+    async def on_select_changed(self, ev):
+        wid = ev.select.id or ""
+        if wid.startswith("ro-"):
+            i = int(wid.rsplit("-", 1)[1])
+            if i < len(self.rules) and self.rules[i]["op"] != ev.value:
+                self.rules[i]["op"] = ev.value
+                await self.draw_rules()
+
+    def on_radio_set_changed(self, ev):
+        if ev.radio_set.id == "fw-kind":
+            tr = ev.pressed.id == "k-tracker"
+            self.query_one("#fw-tracker").display = tr
+            self.query_one("#fw-local").display = not tr
+
+    @on(Button.Pressed)
+    async def pressed(self, ev):
+        bid = ev.button.id or ""
+        if bid == "fw-cancel":
+            return self.action_close()
+        if bid == "fw-add":
+            self.rules.append({"field": "", "op": "eq", "value": ""})
+            return await self.draw_rules()
+        if bid.startswith("rm-"):
+            del self.rules[int(bid.rsplit("-", 1)[1])]
+            return await self.draw_rules()
+        if bid == "fw-save":
+            await self.save()
+
+    async def save(self):
+        from textual.widgets import Input, RadioButton
+        title = self.query_one("#fw-title", Input).value.strip()
+        if not title:
+            self.tui.ui.notify("The filter needs a title", severity="warning")
+            return self.query_one("#fw-title").focus()
+        tracker = self.query_one("#k-tracker", RadioButton).value
+        args = {"title": title, "view": "list" if self.query_one("#v-list", RadioButton).value else "board",
+                "group_by": self.query_one("#fw-group", Input).value.strip() or None}
+        if tracker:
+            args.update(kind="tracker", tracker=self.query_one("#fw-trk", Input).value.strip(),
+                        query=self.query_one("#fw-query", Input).value.strip())
+        else:
+            args.update(kind="local", rules=[{**r, "value": [x.strip() for x in str(r["value"]).split(",")] if r["op"] == "in"
+                                              else r["value"]} for r in self.rules if r["field"].strip()])
+        try:
+            f = await self.tui.backend.call("filter_save", args)
+        except Exception as e:  # noqa: BLE001
+            return self.tui.ui.notify(str(e), severity="error")
+        self.dismiss(f["id"])
+
+    def action_close(self):
+        self.dismiss(None)
 
 
 REMOVE_TEXT = ("Remove the ticket candidate \"{title}\"?\n\n"
@@ -729,6 +900,15 @@ class TicketWindow(ModalScreen):
             w.append(kv("Sub-status", sel if subs else Static(Text("none configured", style="dim")),
                         Static(Text(note or "", style="dim"))))
             w.append(kv("Assignee", Static(t.get("assignee_name") or t.get("assignee") or "—")))
+            revs = Text()                                   # several: the tracker's and the PRs' reviewers
+            for i, r in enumerate(t.get("reviewers") or []):
+                if i:
+                    revs.append(", ")
+                revs.append(r["name"] + (" (you)" if r.get("me") else ""), style="bold" if r.get("me") else "")
+                if r.get("state"):
+                    st = {"approved": ("✓ approved", "green"), "changes_requested": ("✗ changes", "red")}.get(r["state"], (r["state"], "dim"))
+                    revs.append(f" {st[0]}", style=st[1])
+            w.append(kv("Reviewers", Static(revs if t.get("reviewers") else Text("none", style="dim"))))
             prs = Text()
             for p in t.get("prs") or []:
                 prs.append(f"{p.get('id')}", style="bold")

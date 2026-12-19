@@ -127,6 +127,10 @@ class Scheduler:
         self._tasks: set[asyncio.Task] = set()
         self._mem_runs: list[dict] = []
         self._started = time.time()
+        # problems of others (plugins): name -> (list(): [problem], dismiss(rest of the id) | None); ids "name:..."
+        self.sources: dict[str, tuple] = {}
+        self._count = None
+        self._checked = 0.0
 
     def add(self, name: str, spec: str, owner: str = "") -> None:
         parse(spec)
@@ -234,9 +238,28 @@ class Scheduler:
         self._wake.set()
         await self._changed()
 
+    def add_problems(self, name: str, list_fn, dismiss_fn=None) -> None:
+        """A plugin's problems on the red light too: list_fn() -> [{id: "<name>:..", kind, title, detail, at, open?:
+        {command, args} (what Open does), dismiss_text? (asked before Dismiss)}], dismiss_fn(the id after "<name>:").
+        Call problems_changed() when they change; time-made ones (a message nobody took) are noticed each tick."""
+        self.sources[name] = (list_fn, dismiss_fn)
+
+    def remove_problems(self, name: str) -> None:
+        self.sources.pop(name, None)
+
+    async def problems_changed(self) -> None:
+        await self._changed()
+
     async def problems(self) -> list[dict]:
-        """What needs the user: failed tasks, tasks nobody handles, tasks that should have run and did not."""
+        """What needs the user: failed tasks, tasks nobody handles, tasks that should have run and did not; and the
+        problems plugins add (add_problems)."""
         out = []
+        for name, (fn, dfn) in list(self.sources.items()):
+            try:
+                for p in await fn() or []:
+                    out.append({"severity": "error", **p, "dismiss": dfn is not None})
+            except Exception:  # noqa: BLE001 - a plugin's bad source: logged, the light goes on
+                log.exception("problems of %s", name)
         now = time.time()
         for r in await self.rows():
             name = r["name"]
@@ -244,7 +267,7 @@ class Scheduler:
                 continue
             last = (await self.runs(name, limit=1) or [None])[0]
             if last and last["status"] in ("error", "interrupted") and not last.get("seen"):
-                out.append({"id": f"run:{last['id']}", "kind": "schedule.failed", "severity": "error",
+                out.append({"id": f"run:{last['id']}", "kind": "schedule.failed", "severity": "error", "dismiss": True,
                             "title": f"Scheduled task {name} failed" if last["status"] == "error"
                             else f"Scheduled task {name} was interrupted",
                             "detail": (last.get("error") or "").strip().splitlines()[-1:][0] if last.get("error") else "",
@@ -265,6 +288,11 @@ class Scheduler:
 
     async def dismiss(self, problem_id: str) -> bool:
         """The user has looked at a failed run: it is no longer a problem (the next failure is)."""
+        name, _, rest = problem_id.partition(":")
+        if name in self.sources and self.sources[name][1]:
+            await self.sources[name][1](rest)
+            await self._changed()
+            return True
         if not problem_id.startswith("run:"):
             return False
         rid = int(problem_id[4:])
@@ -281,8 +309,15 @@ class Scheduler:
         if run is not None:
             await self.bus.emit("scheduler.run", {k: v for k, v in run.items() if k != "outcomes"},
                                 source="scheduler", persist=False)
-        await self.bus.emit("problems.changed", {"count": len(await self.problems())}, source="scheduler",
-                            persist=False)
+        self._count = len(await self.problems())
+        await self.bus.emit("problems.changed", {"count": self._count}, source="scheduler", persist=False)
+
+    async def _check_problems(self) -> None:
+        """Each tick: problems time makes (a task overdue, a message nobody took) light the light without an event."""
+        n = len(await self.problems())
+        if n != self._count:
+            self._count = n
+            await self.bus.emit("problems.changed", {"count": n}, source="scheduler", persist=False)
 
     async def _run_start(self, name: str, started: float, manual: bool, missed: bool) -> dict:
         row = {"name": name, "started_at": started, "finished_at": None, "status": "running", "manual": int(manual),
@@ -336,6 +371,9 @@ class Scheduler:
                         self._spawn(self._fire(name, missed=missed))
                     else:
                         soonest = min(soonest, r["next_run"])
+                if now - self._checked >= self.tick:
+                    self._checked = now
+                    await self._check_problems()
                 self._wake.clear()
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=max(0.05, soonest - time.time()))

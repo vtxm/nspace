@@ -2807,17 +2807,20 @@ function problemsList() {
     <div class="pr-list">${problemsNow.length ? problemsNow.map((p, i) => `<div class="pr-row" data-i="${i}">
         <i class="led on"></i><div class="grow"><div class="pr-title">${esc(p.title)}</div>
         <div class="mut ell">${esc(p.detail || '')}</div><div class="mut">${fmtT(p.at)}${p.run ? ` · run #${p.run}` : ''}</div></div>
-        <button class="btn" data-a="open">Open</button>${String(p.id).startsWith('run:') ? '<button class="btn" data-a="dismiss" title="Seen: not a problem any more (the next failure is)">Dismiss</button>' : ''}</div>`).join('')
+        <button class="btn" data-a="open">Open</button>${p.dismiss ? '<button class="btn" data-a="dismiss" title="Seen: not a problem any more (the next failure is)">Dismiss</button>' : ''}</div>`).join('')
       : '<div class="mut" style="padding:12px">No problems</div>'}</div>`;
   overlay(el);
   $('[data-a=close]', el).onclick = () => closePopup();
   $('[data-a=tasks]', el).onclick = () => scheduledTasks().catch(fail);
   el.querySelectorAll('.pr-row').forEach((row) => {
     const p = problemsNow[+row.dataset.i];
-    $('[data-a=open]', row).onclick = () => scheduledTasks({ schedule: p.schedule, run: p.run }).catch(fail);
+    $('[data-a=open]', row).onclick = () => {
+      if (p.open) { closePopup(); Promise.resolve(runAction(p.open.command, p.open.args)).catch(fail); }   // a plugin's: its window
+      else scheduledTasks({ schedule: p.schedule, run: p.run }).catch(fail);
+    };
     const d = $('[data-a=dismiss]', row);
     if (d) d.onclick = async () => {
-      const yes = await askDismiss(p.schedule, p.run);
+      const yes = p.dismiss_text ? await confirmDialog(p.dismiss_text, 'Dismiss', 'Keep') : await askDismiss(p.schedule, p.run);
       if (yes) await call('problem_dismiss', { id: p.id }).catch(fail);
       await refreshProblems();
       problemsList();
@@ -2944,7 +2947,7 @@ const ACTIONS = [
   ...THEMES.map((t) => ({ id: `theme-${t}`, title: `Color Scheme: ${t}`, keys: [], run: () => setTheme(t) })),
   { id: 'settings', title: 'Settings…', keys: ['Ctrl+Alt+S'], run: () => settingsDialog() },
   { id: 'scheduled-tasks', title: 'Scheduled Tasks…', keys: [], run: () => scheduledTasks().catch(fail) },
-  { id: 'problems', title: 'Problems (failed scheduled tasks…)', keys: [], run: () => problemsList() },
+  { id: 'problems', title: 'Problems (failed scheduled tasks, auto-fix…)', keys: [], run: () => problemsList() },
   { id: 'settings-appearance', title: 'Settings: Color Scheme and Fonts', keys: [], run: () => settingsDialog('appearance') },
   { id: 'languages', title: 'Settings: Languages and Language Servers', keys: [], run: () => settingsDialog('languages') },
   { id: 'appearance', title: 'Set Appearance (args: theme, editorFont, editorSize, lineHeight, uiFont, uiSize)', keys: [],

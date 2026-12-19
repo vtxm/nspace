@@ -756,6 +756,25 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await pilot.pause(0.4)
             self.assertEqual(type(app.screen).__name__, "TasksScreen")
+            await pilot.press("escape")
+            await pilot.pause(0.2)
+            # a plugin's problem (auto-fix): Open (the ticket) or Dismiss…, asked first
+            problems.append({"id": "autofix:4", "kind": "autofix.unanswered", "title": "Auto-fix of A-1: session x has not "
+                             "taken “CI red”", "detail": "", "at": 1.7e9, "ticket": "A-1", "dismiss": True,
+                             "open": {"command": "tickets.open", "args": {"key": "A-1"}}, "dismiss_text": "Dismiss it?"})
+            await app.refresh_problems()
+            app.action_problems()
+            await pilot.pause(0.3)
+            await pilot.press("enter")
+            await pilot.pause(0.3)
+            ol = app.screen.query_one(OptionList)
+            self.assertEqual([str(ol.get_option_at_index(i).prompt) for i in range(ol.option_count)], ["Open", "Dismiss…"])
+            await pilot.press("down", "enter")
+            await pilot.pause(0.4)
+            self.assertEqual(type(app.screen).__name__, "Confirm")
+            await pilot.press("y")
+            await pilot.pause(0.4)
+            self.assertEqual(dismissed, ["run:7", "autofix:4"])
 
     async def test_a_tickets_autofix_in_the_terminal_as_in_the_window(self):
         """Auto-fix had no switch in the terminal: on/off, the session it sends to, what the collectors sent."""
@@ -873,6 +892,64 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.4)
             self.assertIn(("filter_group", {"id": "lst", "group_by": "priority"}), calls)
 
+    async def test_a_new_quick_filter_in_the_terminal(self):
+        """The window's New quick filter in the terminal: title, rules, show as, group by; Save; Esc cancels;
+        Remove a filter… asks first."""
+        from textual.widgets import Input, RadioButton
+        calls, filters = [], []
+        board = {"columns": [], "lanes": [], "view": "board", "people": [], "filters": filters, "substatuses": [],
+                 "configured": True, "queue": [], "candidates": []}
+
+        async def rpc(plugin, method, args=None):
+            calls.append((method, args))
+            if method == "filter_save":
+                filters.append({"id": "mine", **args})
+                return {"id": "mine", **args}
+            return board if method == "board" else {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 44)) as pilot:
+            await pilot.press("ctrl+e", "5")
+            await pilot.pause(0.5)
+            scr = app.screen
+            scr.pick_filter()
+            await pilot.pause(0.3)
+            await pilot.press(*"Add a", "enter")
+            await pilot.pause(0.4)
+            w = app.screen
+            self.assertEqual(type(w).__name__, "FilterWindow")
+            await pilot.press("escape")                                   # changed their mind: nothing saved
+            await pilot.pause(0.3)
+            self.assertIs(app.screen, scr)
+            scr.pick_filter()
+            await pilot.pause(0.3)
+            await pilot.press(*"Add a", "enter")
+            await pilot.pause(0.4)
+            w = app.screen
+            w.query_one("#fw-title", Input).value = "My open"
+            rf = next(x for x in w.query(Input) if (x.id or "").startswith("rf-"))
+            rv = next(x for x in w.query(Input) if (x.id or "").startswith("rv-"))
+            rf.value, rv.value = "assignee", "me"
+            w.query_one("#v-list", RadioButton).value = True
+            w.query_one("#fw-group", Input).value = "status"
+            await pilot.pause(0.2)
+            await pilot.click("#fw-save")
+            await pilot.pause(0.5)
+            self.assertIs(app.screen, scr)
+            saved = next(a for m, a in calls if m == "filter_save")
+            self.assertEqual(saved, {"title": "My open", "view": "list", "group_by": "status", "kind": "local",
+                                     "rules": [{"field": "assignee", "op": "eq", "value": "me"}]})
+            self.assertEqual(scr.filter, "mine")
+            # Remove a filter…: asked first
+            scr.remove_filter()
+            await pilot.pause(0.3)
+            await pilot.press("enter")
+            await pilot.pause(0.4)
+            self.assertEqual(type(app.screen).__name__, "Confirm")
+            await pilot.press("y")
+            await pilot.pause(0.4)
+            self.assertIn(("config_delete", {"table": "filters", "id": "mine"}), calls)
+
     async def test_the_ticket_window_is_the_windows(self):
         """"модалка тикета не соответствует": the window's layout - key, title and ✕; tabs Overview, Description,
         History; the message to the agent inside Overview (no window of its own); M on the board puts the cursor
@@ -894,7 +971,9 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
                         "actions": [], "substatuses": [{"id": "wait", "title": "Waiting"}], "substatus": "wait",
                         "history": [{"at": 1.7e9, "event": "set", "from_sub": None, "to_sub": "wait", "note": "blocked"}],
                         "fields": [], "sessions": [{"id": "s1", "name": "fix it"}], "autofix": False, "reasons": [],
-                        "description": "# Steps\n\nrun it", "state": {}}
+                        "description": "# Steps\n\nrun it", "state": {},
+                        "reviewers": [{"id": "ann", "name": "Ann", "sources": ["tracker"], "state": "approved", "me": False},
+                                      {"id": "me", "name": "Me", "sources": ["o/r#5"], "state": None, "me": True}]}
             return {}
         self.core.plugin_rpc = rpc
         app = await self.app()
@@ -910,7 +989,9 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             tabs = w.query_one("#tw-tabs", TabbedContent)
             self.assertEqual([str(t.label) for t in tabs.query("Tab")], ["Overview", "Description", "History 1"])
             self.assertIn("Waiting", str(w.query_one("#hist").render()))
-            self.assertIn("Needs attention", " ".join(str(x.render()) for x in w.query("#ov-body Static")))
+            ov = " ".join(str(x.render()) for x in w.query("#ov-body Static"))
+            self.assertIn("Needs attention", ov)
+            self.assertIn("Ann ✓ approved, Me (you)", ov)                 # the reviewers, several
             await pilot.press(*"look at it")
             await pilot.press("ctrl+s")
             await pilot.pause(0.3)

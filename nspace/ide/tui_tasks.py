@@ -3,6 +3,7 @@ schedule, handlers, runs; a run's outcome per handler (the error, the traceback)
 of the status line (failed / unhandled / overdue tasks) opens their list; a problem opens its run here."""
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 
 from rich.markup import escape
@@ -237,8 +238,27 @@ class TasksMixin:
             return [p for p in rows if not q or q.lower() in (p["title"] + (p.get("detail") or "")).lower()]
 
         def take(p):
-            self.action_scheduled_tasks(p.get("schedule"), p.get("run"))
-        self._pick("Problems (Enter: open the run; d there dismisses it)", src,
+            if not p.get("open"):
+                return self.action_scheduled_tasks(p.get("schedule"), p.get("run"))   # its run; d there dismisses it
+            # a plugin's problem (auto-fix): Open (its window: the ticket's) or Dismiss, asked first
+            acts = [{"id": "open", "title": "Open"}] + ([{"id": "dismiss", "title": "Dismiss…"}] if p.get("dismiss") else [])
+
+            async def asrc(q):
+                return acts
+
+            async def act(a):
+                from nspace.ide.tui import Confirm
+                if a["id"] == "open":
+                    await self.plugins.run_command(p["open"]["command"], p["open"].get("args") or {})
+                    return
+                fut = asyncio.get_running_loop().create_future()
+                self.push_screen(Confirm(p.get("dismiss_text") or f"Dismiss the problem: {p['title']}?", "Dismiss", "Keep",
+                                         fut), lambda v: fut.done() or fut.set_result(v))
+                if await fut:
+                    await self.core.problem_dismiss(p["id"])
+                    await self.refresh_problems()
+            self._pick(p["title"], asrc, lambda a, q: Text(a["title"]), act, allow_empty=True)
+        self._pick("Problems (Enter: open it: the run, or Open / Dismiss…)", src,
                    lambda p, q: Text.assemble(("● ", "bold red"), (p["title"], "bold"),
                                               (f"  {when(p.get('at'))}  {p.get('detail') or ''}", "dim")),
                    take, allow_empty=True)

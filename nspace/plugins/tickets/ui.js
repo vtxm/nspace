@@ -17,6 +17,7 @@ const groupOptions = (cur) => {
   const list = GROUPS.some(([k]) => k === (cur || '')) ? GROUPS : [...GROUPS, [cur, cur]];
   return list.map(([k, t]) => `<option value="${esc(k)}" ${k === (cur || '') ? 'selected' : ''}>${esc(t)}</option>`).join('') + '<option value="?">data.… (a field of the tracker)</option>';
 };
+const REVIEW = { approved: '✓ approved', changes_requested: '✗ changes', commented: 'commented', pending: 'pending', dismissed: 'dismissed' };
 const EVENTS = { set: 'sub-status', renew: 'renewed', queued: 'into Needs attention', seen: 'seen', left: 'left Needs attention' };
 const subTitle = (t, id) => (id ? t.substatuses.find((x) => x.id === id)?.title || id : '—');
 const OPS = { eq: '=', ne: '≠', in: 'in', contains: 'contains', empty: 'is empty', set: 'is set' };
@@ -188,7 +189,12 @@ const CSS = `
 .tk-qitem { display: flex; align-items: center; gap: 10px; background: color-mix(in srgb, #f59e0b 12%, transparent);
   border: 1px solid color-mix(in srgb, #f59e0b 45%, transparent); border-radius: 8px; padding: 8px 10px; }
 .tk-qitem .r { flex: 1; }
-.tk-modal select, .tk-modal input[type=text], .tk-modal textarea { background: var(--bg2); color: var(--fg); border: 1px solid var(--border);
+.tk-modal select, .tk-modal input[type=text], .tk-revs { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.tk-rev { background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; padding: 0 8px; }
+.tk-rev.me { border-color: var(--acc); }
+.tk-rev .st { color: var(--mut); font-size: .9em; } .tk-rev .st.approved { color: #4ade80; } .tk-rev .st.changes_requested { color: #f87171; }
+.tk-q .more-r { color: var(--mut); font-size: .9em; margin-top: 2px; }
+.tk-modal textarea { background: var(--bg2); color: var(--fg); border: 1px solid var(--border);
   border-radius: 5px; padding: 4px 6px; font: inherit; }
 .tk-modal textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 4em; }
 .tk-form { display: flex; flex-direction: column; gap: 8px; }
@@ -317,6 +323,7 @@ export function activate(ide) {
           <div class="tk-q" data-q="${q.id}" data-key="${esc(q.ticket_key)}">
             <div class="h"><span class="k">${esc(q.ticket_key)}</span>${esc(q.title || '')}</div>
             <div class="r">${q.kind === 'substatus' && q.substatus_title ? `<span class="tk-chip" style="--c:${esc(q.substatus_color || AGENT)}">${esc(q.substatus_title)}</span> ` : ''}${esc(q.reason !== q.substatus_title ? q.reason : '')}</div>
+            ${q.count > 1 ? `<div class="more-r" title="${esc(q.reasons.slice(1).join('\n'))}">+ ${q.count - 1} more reason${q.count > 2 ? 's' : ''}: in the ticket</div>` : ''}
             ${(q.actions || []).length ? `<div class="tk-acts">${q.actions.map((a, i) => actBtn(a, `data-qa="${i}"`)).join('')}</div>` : ''}
             <button class="more" data-more="${q.id}" title="Move, mark as seen">⋯</button>
           </div>`).join('') : '<div class="tk-empty">Nothing needs your reaction</div>'}</div>`}
@@ -639,6 +646,8 @@ export function activate(ide) {
               ${t.state.note ? `<span class="mut">${esc(t.state.note)}</span>` : ''}
               ${!t.substatuses.length ? '<span class="mut">none configured</span>' : ''}</span>
             <span class="l">Assignee</span><span>${esc(t.assignee_name || t.assignee || '—')}</span>
+            <span class="l">Reviewers</span><span class="tk-revs">${(t.reviewers || []).length ? t.reviewers.map((r) => `<span class="tk-rev ${r.me ? 'me' : ''}" title="${esc(r.sources.join(', '))}">${esc(r.me ? `${r.name} (you)` : r.name)}${r.state ? ` <span class="st ${esc(r.state)}">${esc(REVIEW[r.state] || r.state)}</span>` : ''}</span>`).join('')
+              : '<span class="mut">none</span>'}</span>
             <span class="l">Pull requests</span><span>${t.prs.length ? t.prs.map((p) => `<div><a data-url="${esc(p.url || '')}">${esc(p.id)}</a>
                 <span class="mut">${esc([p.state, p.ci_state && `CI ${p.ci_state}`, p.review_state].filter(Boolean).join(' · '))}</span></div>`).join('') : '<span class="mut">none</span>'}</span>
             <span class="l">Sources</span><span>${t.reasons.length ? t.reasons.map((r) => `<div>${esc(r.source)}${r.reason && r.reason !== r.source ? ` <span class="mut">— ${esc(r.reason)}</span>` : ''}</div>`).join('') : '<span class="mut">not on the board</span>'}</span>
@@ -876,10 +885,11 @@ export function activate(ide) {
           e.stopPropagation();
           const id = +more.dataset.more, key = more.closest('[data-key]').dataset.key;
           ide.ui.menu([
-            { title: 'To the top of the queue', run: () => call('queue_move', { id, to: 'top' }).then(load, fail) },
-            { title: 'To the end of the queue', run: () => call('queue_move', { id, to: 'bottom' }).then(load, fail) },
+            { title: 'To the top of the queue', run: () => call('queue_move', { key, to: 'top' }).then(load, fail) },
+            { title: 'To the end of the queue', run: () => call('queue_move', { key, to: 'bottom' }).then(load, fail) },
             '-',
-            { title: 'Seen', run: () => call('queue_seen', { id }).then(load, fail) },
+            { title: (b().queue.find((x) => x.ticket_key === key)?.count || 1) > 1 ? 'Seen: every reason of it' : 'Seen',
+              run: () => call('queue_seen', { key }).then(load, fail) },
             { title: `Open ${key}`, run: () => openTicket(key) },
           ], more);
           return;
