@@ -30,6 +30,7 @@ from textual.widgets.text_area import Selection
 
 from nspace.ide.core import IdeCore
 from nspace.ide.tui_host import TuiPlugins
+from nspace.ide.tui_split import Splitter
 from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
 
 
@@ -255,14 +256,14 @@ class IdeTui(Extra, App):
     Screen { layout: vertical; }
     #top { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
     #main { height: 1fr; }
-    #left { width: 34; border-right: solid $panel-lighten-2; }
+    #left { width: 34; }
     #left.hidden, #bottom.hidden { display: none; }
     #left-title { height: 1; background: $panel; padding: 0 1; text-style: bold; }
     #tree { height: 1fr; }
     #center { width: 1fr; }
     #tabs { height: 1; background: $panel; }
     #editors { height: 1fr; }
-    #bottom { height: 14; border-top: solid $panel-lighten-2; }
+    #bottom { height: 14; }
     #bottom-bar { height: 1; }
     #bottom-title { height: 1; width: 1fr; background: $panel; padding: 0 1; text-style: bold; }
     #bottom-close { height: 1; width: 3; background: $panel; }
@@ -338,6 +339,7 @@ class IdeTui(Extra, App):
         yield Static("", id="top")
         with Horizontal(id="main"):
             with Vertical(id="left"):
+                yield Splitter("#left", side="right", min_size=12, on_change=lambda n: self.keep_size("left", n))
                 yield Static("Project", id="left-title")
                 yield Tree("", id="tree")
             with Vertical(id="center"):
@@ -346,6 +348,7 @@ class IdeTui(Extra, App):
                     yield Static("nspace — F1 actions · Ctrl+N class · Alt+N file · F2 find · Ctrl+E recent and panels · Alt+H history", id="welcome")
                 yield FindBar(self)
         with Vertical(id="bottom", classes="hidden"):
+            yield Splitter("#bottom", side="top", min_size=4, on_change=lambda n: self.keep_size("bottom", n))
             with Horizontal(id="bottom-bar"):
                 yield Static("", id="bottom-title")
                 yield Static(Text(" × ", style=click("hide_bottom")), id="bottom-close")
@@ -354,6 +357,11 @@ class IdeTui(Extra, App):
 
     async def on_mount(self):
         self.theme = self.core.state.get("settings", {}).get("tui_theme", "textual-dark")
+        sizes = self.core.state.get("settings", {}).get("tui_sizes", {})
+        if sizes.get("left"):
+            self.query_one("#left").styles.width = int(sizes["left"])
+        if sizes.get("bottom"):
+            self.query_one("#bottom").styles.height = int(sizes["bottom"])
         self.core.listen(self.on_core)
         snap = self.core.restore()
         if self.paths:
@@ -803,6 +811,11 @@ class IdeTui(Extra, App):
             return [a for a in acts if not q or q.lower() in f"{a[0]} {a[2]}".lower()]
         self._pick("Actions", src, lambda a, q: Text.assemble((a[0], "bold"), (f"  {a[1]}", "dim")),
                    lambda a: self.call_later(self.run_action, a[2]), allow_empty=True)
+
+    def keep_size(self, panel: str, n: int):
+        """A panel's size dragged with its splitter: kept with the IDE's state."""
+        self.core.state.setdefault("settings", {}).setdefault("tui_sizes", {})[panel] = n
+        self.core.save_soon()
 
     def action_theme(self, name):
         self.theme = name

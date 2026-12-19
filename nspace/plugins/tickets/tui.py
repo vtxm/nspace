@@ -19,6 +19,8 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Static
 
+from nspace.ide.tui_split import Splitter
+
 PRIO = {"critical": "bold red", "blocker": "bold red", "highest": "bold red", "high": "dark_orange", "medium": "yellow",
         "low": "green", "lowest": "green"}
 
@@ -140,12 +142,17 @@ class Board(Screen):
                 yield Vertical(id="nav")
                 yield VerticalScroll(id="sidelist")
                 yield Item("＋ Queue a ticket…", "queue_new", id="add")
+            yield Splitter("#side", dock=False, min_size=20, initial=self.tui.storage.get("side"), on_change=self._side_size)
             with Vertical(id="right"):
                 yield Horizontal(id="people")
                 yield Horizontal(id="cols")
                 yield VerticalScroll(id="lanes")
         yield Static("↑↓←→ cards · Enter/click open · P person · M message its agent · Ctrl+U queue · Tab filters · F5 reload · Esc back",
                          id="keys")
+
+    def _side_size(self, n: int):
+        self.tui.storage["side"] = n
+        self.tui.save()
 
     async def on_mount(self):
         self.tui.backend.on("*", self._changed)

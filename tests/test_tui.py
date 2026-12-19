@@ -242,6 +242,23 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await app.ide_command("ide.command", {"id": "exec.graph.show", "args": {"graph": {
                 "root": "a", "nodes": [{"id": "a", "label": "A.run", "path": "B.txt", "line": 1}], "edges": []}}})
             await pilot.pause(0.1)
+            # the splitters: the left panel's right edge and the bottom panel's top edge follow the mouse
+            left, bottom = app.query_one("#left"), app.query_one("#bottom")
+            w, h = left.outer_size.width, bottom.outer_size.height
+            sl, sb = app.query("Splitter").filter("#left Splitter").first(), app.query("Splitter").filter("#bottom Splitter").first()
+            x, y = sl.region.x, sl.region.y + 5                                  # screen coordinates: the line moves
+            await pilot.mouse_down(None, offset=(x, y))
+            await pilot.hover(None, offset=(x + 10, y))
+            await pilot.mouse_up(None, offset=(x + 10, y))
+            await pilot.pause(0.1)
+            self.assertEqual(left.outer_size.width, w + 10)
+            x, y = sb.region.x + 20, sb.region.y
+            await pilot.mouse_down(None, offset=(x, y))
+            await pilot.hover(None, offset=(x, y - 4))
+            await pilot.mouse_up(None, offset=(x, y - 4))
+            await pilot.pause(0.1)
+            self.assertEqual(bottom.outer_size.height, h + 4)
+            self.assertEqual(self.core.state["settings"]["tui_sizes"], {"left": w + 10, "bottom": h + 4})
             await pilot.click("#bottom-close")
             await pilot.pause(0.1)
             self.assertTrue(app.query_one("#bottom").has_class("hidden"))

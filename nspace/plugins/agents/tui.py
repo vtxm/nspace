@@ -19,6 +19,8 @@ from textual.screen import Screen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
+from nspace.ide.tui_split import Splitter
+
 
 def _when(t) -> str:
     try:
@@ -88,12 +90,17 @@ class AgentsScreen(Screen):
     def compose(self) -> ComposeResult:
         with Horizontal(id="ag-main"):
             yield OptionList(id="ag-list")
+            yield Splitter("#ag-list", dock=False, min_size=16, initial=self.tui.storage.get("list"), on_change=self._list_size)
             with Vertical(id="ag-right"):
                 yield VerticalScroll(Static("", id="ag-log"), id="ag-chat")
                 yield Static("", id="ag-act")
                 yield Input(placeholder="message to the agent (Enter: send; /skill args)", id="ag-input")
         yield Static("Enter/click choose · Tab list / chat / input · Ctrl+O visualizations · Ctrl+N new · Ctrl+A archived · Esc back",
                      id="ag-keys")
+
+    def _list_size(self, n: int):
+        self.tui.storage["list"] = n
+        self.tui.save()
 
     async def on_mount(self):
         self.query_one("#ag-list").border_title = "Agent sessions"
