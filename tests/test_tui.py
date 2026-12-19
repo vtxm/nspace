@@ -47,6 +47,27 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.02)
         return app.active_editor()
 
+    async def test_a_tab_opened_after_one_closed_gets_its_own_widget(self):
+        """Three files, the first closed, a fourth opened: its widget's id was the count of the tabs - the third's
+        (DuplicateIds, the IDE's end)."""
+        for n in "BCD":
+            (self.repo / f"src/{n}.java").write_text(f"class {n} {{}}\n")
+        app = await self.app()
+        async with app.run_test(size=(120, 36)) as pilot:
+            for n in "ABC":
+                await self.open(app, pilot, f"src/{n}.java")
+                await pilot.pause(0.1)
+            await app.show_tab(str(self.repo / "src/A.java"))
+            await app.action_close_tab()
+            await pilot.pause(0.2)
+            await self.core.open_tab(str(self.repo / "src/D.java"))
+            await pilot.pause(0.5)
+            self.assertTrue(app.is_running)
+            self.assertIsNone(app._exception)
+            ids = [w.id for w in app.query_one("#editors").children]
+            self.assertEqual(len(ids), len(set(ids)))
+            self.assertTrue(app.active.endswith("D.java"))
+
     async def test_find_replace_comment_bookmarks(self):
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
@@ -886,3 +907,99 @@ class TuiPluginListTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAVE_TEXTUAL, "needs textual")
+class SafetyNetTest(unittest.IsolatedAsyncioTestCase):
+    """"сколько раз у меня это падало на элементарных операциях": an error in a handler, a callback or a worker is
+    reported (tui.log, a notification) and the IDE goes on - Textual alone ends the app on any of them."""
+
+    async def test_errors_of_handlers_and_workers_do_not_end_the_ide(self):
+        import os
+        from nspace.ide import tui_safety
+        from nspace.ide.tui import IdeTui
+        tmp = Path(tempfile.mkdtemp(prefix="nspace-tui-"))
+        os.environ["NSPACE_TUI_SAFETY"] = "1"
+        home = os.environ.get("NSPACE_HOME")
+        os.environ["NSPACE_HOME"] = str(tmp / "home")                     # its tui.log: not the user's
+        try:
+            app = IdeTui(IdeCore(tmp / "ide"), [], connect=False)
+            async with app.run_test(size=(100, 30)) as pilot:
+                app.call_later(lambda: 1 / 0)                             # a callback of the app's own loop
+
+                async def broken():
+                    raise RuntimeError("worker broke")
+                app.run_worker(broken())                                  # a worker (exit_on_error by default)
+                app.query_one("#tabs").call_later(lambda: {}["missing"])  # a widget's loop
+                await pilot.pause(0.3)
+                self.assertTrue(app.is_running)
+                self.assertIsNone(app._exception)
+                said = " ".join(str(n.message) for n in app._notifications)
+                for x in ("ZeroDivisionError", "worker broke", "KeyError"):
+                    self.assertIn(x, said)
+                app.query_one("#tabs").call_later(lambda: setattr(app, "_probe", 1))   # that loop still works
+                await pilot.pause(0.1)
+                self.assertEqual(getattr(app, "_probe", None), 1)
+            self.assertIn("worker broke", (tmp / "home" / "logs" / "tui.log").read_text(encoding="utf-8"))
+        finally:
+            del os.environ["NSPACE_TUI_SAFETY"]
+            if home is None:
+                os.environ.pop("NSPACE_HOME", None)
+            else:
+                os.environ["NSPACE_HOME"] = home
+            tui_safety.uninstall()
+            shutil.rmtree(tmp, True)
+
+
+@unittest.skipUnless(HAVE_TEXTUAL, "needs textual")
+class NoFreezeTest(unittest.IsolatedAsyncioTestCase):
+    """A window that asks the user, awaited where no key could reach it, froze the IDE (Queue a ticket, Esc did
+    nothing): the agent's commands and an async choice of a picker run in workers; a prompt awaited in the IDE's own
+    loop is an error, not a frozen IDE."""
+
+    async def test_a_command_that_asks_the_user_answers_keys(self):
+        from nspace.ide.tui import IdeTui, Prompt
+        tmp = Path(tempfile.mkdtemp(prefix="nspace-tui-"))
+        try:
+            core = IdeCore(tmp / "ide")
+            results = []
+
+            async def view_result(cid, result):
+                results.append((cid, result))
+            core.view_result = view_result
+            app = IdeTui(core, [], connect=False)
+            async with app.run_test(size=(100, 30)) as pilot:
+                # the agent: Send to the Chat with no text - it asks for the text
+                app.on_core("agent.command", {"id": "c1", "command": "ide.command", "args": {"id": "agents.chat.send"}})
+                await pilot.pause(0.3)
+                self.assertIsInstance(app.screen, Prompt)
+                await pilot.press("escape")
+                await pilot.pause(0.3)
+                self.assertNotIsInstance(app.screen, Prompt)
+                # a picker whose choice is async and asks again: the second window gets its keys too
+                async def src(q):
+                    return [{"t": "one"}]
+
+                async def take(x):
+                    v = await app.plugins.loaded["agents"].api.ui.prompt("again?", "")
+                    results.append(("take", v))
+                app._pick("pick", src, lambda x, q: x["t"], take, allow_empty=True)
+                await pilot.pause(0.3)
+                await pilot.press("enter")
+                await pilot.pause(0.3)
+                self.assertIsInstance(app.screen, Prompt)
+                await pilot.press(*"yes", "enter")
+                await pilot.pause(0.3)
+                self.assertIn(("take", "yes"), results)
+                # awaited in the IDE's own loop: an error at once, not a freeze
+                async def in_app_loop():
+                    try:
+                        await app.plugins.loaded["agents"].api.ui.prompt("never", "")
+                    except RuntimeError as e:
+                        results.append(("refused", str(e)))
+                app.call_later(in_app_loop)
+                await pilot.pause(0.3)
+                self.assertTrue(any(r[0] == "refused" for r in results))
+                self.assertNotIsInstance(app.screen, Prompt)
+        finally:
+            shutil.rmtree(tmp, True)

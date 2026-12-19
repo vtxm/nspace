@@ -35,6 +35,24 @@ def _style(color: str | None) -> str:
         return ""
 
 
+
+async def serial(w, fn):
+    """fn once at a time for the widget w: called while it runs - one more run after it, however many calls."""
+    if getattr(w, "_ns_running", False):
+        w._ns_again = True
+        return
+    w._ns_running = True
+    try:
+        while True:
+            w._ns_again = False
+            if not w.is_attached:
+                return
+            await fn()
+            if not w._ns_again:
+                return
+    finally:
+        w._ns_running = False
+
 class Item(Static):
     """A line of the sidebar or a person on top: clickable, focusable."""
     can_focus = True
@@ -183,6 +201,11 @@ class Board(Screen):
 
     # ---------------------------------------------------------------- drawing
     async def action_reload(self):
+        """Once at a time: the reloads asked for while one runs (an event of the service each) are one more after
+        it - not two drawings mixed (the same rows twice, two #empty: DuplicateIds), not one per event."""
+        await serial(self, self._reload)
+
+    async def _reload(self):
         args = {k: v for k, v in (("filter", self.filter), ("person", self.person)) if v}
         try:
             self.b = b = await self.tui.backend.call("board", args)
@@ -476,6 +499,9 @@ class TicketWindow(ModalScreen):
         await self.load()
 
     async def load(self):
+        await serial(self, self._load)                       # once at a time (Board.action_reload)
+
+    async def _load(self):
         try:
             t = self.t = await self.tui.backend.call("ticket", {"key": self.key})
         except Exception as e:  # noqa: BLE001

@@ -178,9 +178,15 @@ class _Ui:
         app._pick(title, source, render, lambda r: self.api.host.fire(self.api._guard(take), r), allow_empty=allow_empty)
 
     async def prompt(self, title: str, value: str = "") -> str | None:
+        """The user's answer. Awaited in the IDE's own loop (an app handler, app.call_later) it would never come -
+        no key reaches the window while that loop waits: an error says so instead of a frozen IDE (run it from a
+        key of a widget, or in a worker: host.fire)."""
         from nspace.ide.tui import Prompt
+        app = self.api.app
+        if app._task is not None and asyncio.current_task() is app._task:       # the IDE's own loop itself
+            raise RuntimeError(f"prompt {title!r} awaited in the IDE's own loop: it would freeze the IDE")
         fut = asyncio.get_running_loop().create_future()
-        self.api.app.push_screen(Prompt(title, value), lambda v: fut.done() or fut.set_result(v))
+        app.push_screen(Prompt(title, value), lambda v: fut.done() or fut.set_result(v))
         return await fut
 
     def doc(self, title: str, markdown: str):

@@ -13,6 +13,7 @@ tickets, the execution graph, the terminal, the visualizer) are in tui_extra.py;
 from __future__ import annotations
 
 import asyncio
+import inspect
 import difflib
 import os
 import sys
@@ -371,6 +372,8 @@ class IdeTui(CommitMixin, Extra, App):
 
     def __init__(self, core: IdeCore, paths: list[str] | None = None, connect: bool = True):
         super().__init__()
+        from nspace.ide import tui_safety
+        tui_safety.install()                 # an error of a handler: reported, not the IDE's end (tui_safety.py)
         # dim text drawn by the IDE, not by the terminal (Windows Terminal's faint is half the color: unreadable on
         # the dark themes): 70% of the color over its background (nspace/ide/tui_theme.py checks it)
         from textual.filter import DimFilter
@@ -461,7 +464,8 @@ class IdeTui(CommitMixin, Extra, App):
         elif ev == "tab.closed":
             self.drop_tab(data["path"])
         elif ev == "agent.command":
-            self.call_later(self._agent, data)
+            # a worker, not the IDE's own loop: a command that asks the user (a prompt) waits there for the answer
+            self.run_worker(self._agent(data), group="agent", exit_on_error=False)
         elif ev in ("service", "voice", "speech"):
             if ev == "speech":
                 self._speaking = (data or {}).get("state") == "speaking"
@@ -515,9 +519,9 @@ class IdeTui(CommitMixin, Extra, App):
             f = await self.core.read_file(path)
             t.version, t.eol, t.language = f.get("version"), f.get("eol", "\n"), f["language"]
             if f.get("binary") or f.get("too_large"):
-                t.widget = Static("binary file" if f.get("binary") else "too large", id=f"t{len(sw.children)}")
+                t.widget = Static("binary file" if f.get("binary") else "too large", id=self.tab_wid())
             else:
-                ta = CodeArea.code_editor(f.get("text", ""), id=f"t{len(sw.children)}",
+                ta = CodeArea.code_editor(f.get("text", ""), id=self.tab_wid(),
                                           soft_wrap=is_markdown(path, f["language"]),          # Markdown: wrapped
                                           read_only=bool(f.get("readonly")), tab_behavior="indent")
                 self.set_language(ta, f["language"])
@@ -615,6 +619,12 @@ class IdeTui(CommitMixin, Extra, App):
         if 0 <= i < len(self._tab_paths):
             await self.show_tab(self._tab_paths[i])
             await self.action_close_tab()
+
+    def tab_wid(self) -> str:
+        """A new id for a tab's widget: never one of before - the count of the tabs repeats one still there once a
+        tab before it is closed (three files open, the first closed, another opened: DuplicateIds, the IDE's end)."""
+        self._wid = getattr(self, "_wid", 0) + 1
+        return f"tw{self._wid}"
 
     def drop_tab(self, path):
         t = self.tabs.pop(path, None)
@@ -962,7 +972,13 @@ class IdeTui(CommitMixin, Extra, App):
             self.call_later(self.core.open_tab, row.get("abs_path") or row["path"], row.get("line"), row.get("col"))
 
     def _pick(self, title, source, render, accept, **kw):
-        self.push_screen(Picker(title, source, render, **kw), lambda r: r is not None and accept(r))
+        def done(r):
+            if r is None:
+                return
+            res = accept(r)
+            if inspect.isawaitable(res):      # async: a worker of its own - waited for in the loop of the one who
+                self.run_worker(res, group="pick")   # opened the picker, a prompt in it would freeze the IDE
+        self.push_screen(Picker(title, source, render, **kw), done)
 
     def action_classes(self, kind="classes", title="Class"):
         async def src(q):
@@ -1315,7 +1331,7 @@ class IdeTui(CommitMixin, Extra, App):
             text, hunks = render_diff(d["left"], d["right"], d["left_title"], d["right_title"])
             t.hunks = hunks
             sw = self.query_one("#editors", ContentSwitcher)
-            t.widget = VerticalScroll(Static(text, classes="diff"), id=f"t{len(sw.children)}")
+            t.widget = VerticalScroll(Static(text, classes="diff"), id=self.tab_wid())
             await sw.mount(t.widget)
         await self.show_tab(key)
         self.action_next_change()
@@ -1459,6 +1475,17 @@ def render_diff(left: str, right: str, lt: str, rt: str) -> tuple[Text, list[int
                 out.append(f"{'':>5} {k + 1:>5} + {b[k]}\n", style="on #1f3a22" if tag == "insert" else "on #263c66")
                 row += 1
     return out, hunks
+
+
+def _handle_exception(self, error: Exception) -> None:
+    """A failed worker: reported, the IDE goes on (tui_safety); anything else as Textual does - the end."""
+    from nspace.ide import tui_safety
+    if tui_safety.handle_worker_error(self, error):
+        return
+    App._handle_exception(self, error)
+
+
+IdeTui._handle_exception = _handle_exception
 
 
 def run(paths: list[str], service: bool = True) -> int:

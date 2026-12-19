@@ -664,7 +664,7 @@ class Extra:
         sw = self.query_one("#editors", ContentSwitcher)
         if tab.widget is not None:
             tab.widget.remove()
-        tab.widget = VerticalScroll(Shown(out), id=f"t{len(sw.children)}x")
+        tab.widget = VerticalScroll(Shown(out), id=self.tab_wid())
         tab.source = t.path
         await sw.mount(tab.widget)
         await self.show_tab(key)

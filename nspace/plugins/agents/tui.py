@@ -275,16 +275,21 @@ class FilesView(Vertical):
     async def load(self):
         sid = self._session()
         ol = self.query_one("#fv-list", OptionList)
-        ol.clear_options()
-        self.rows = []
         if not sid:
+            ol.clear_options()
+            self.rows = []
             self.query_one("#fv-head", Static).update("Visualizations: choose a session in Agents (Ctrl+E, 2)")
             return
         try:
             r = await self.tui.backend.call("files", {"id": sid})
         except Exception as e:  # noqa: BLE001
+            ol.clear_options()
+            self.rows = []
             self.query_one("#fv-head", Static).update(str(e))
             return
+        if not self.is_attached:
+            return
+        ol.clear_options()                      # after the answer: two loads at once do not list the rows twice
         self.rows = r.get("visualizations") or []
         self.query_one("#fv-head", Static).update(f"Visualizations of the session · {len(self.rows)}")
         ol.add_options([Option(Text.assemble(("▶ " + (v.get("title") or v["id"]), "bold" if v.get("exists") else "dim"),
