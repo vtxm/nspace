@@ -983,7 +983,12 @@
     const si = slotAt(st.sp).i, ss = st.story[si];
     // the time of the story, at 1× (with the voice-over: as long as it is spoken); the step is in the tooltip
     const tm = timeAt(), cEl = $('.ev-counter'), ct = `${mmss(tm[0])} / ${mmss(tm[1])}`;
-    if (cEl.textContent !== ct) cEl.textContent = ct;
+    if (cEl.textContent !== ct) {
+      cEl.textContent = ct;
+      // the host shows how far the story is (and how long is left): once a second while it plays
+      emit('time', { scenario: st.model ? st.model.meta.id || null : null, t: Math.round(tm[0]), total: Math.round(tm[1]), playing: st.playing,
+        step: fr.introText != null ? 0 : fr.caption, steps: n });
+    }
     cEl.title = T.stepOf(fr.introText != null ? `0.${fr.introK + 1} / ${S()}` : st.alt && !st.single ? `${st.sp >= S() ? S() : st.sp > 0 || (ss && ss.t === 'say') ? si + 1 : 0} / ${S()}` : `${fr.caption} / ${n}`);
     $('.ev-play').textContent = st.playing ? '❚❚' : '▶';
     const say = st.say && fr.introText == null ? st.say : null;
@@ -1197,7 +1202,7 @@
       scenario: st.model ? st.model.meta.id || null : null, title: st.model ? st.model.meta.title : null,
       step: fr ? (fr.introText != null ? 0 : fr.caption) : 0, total: st.model ? st.model.steps.length : 0,
       version: st.alt ? st.branch : null, versions: st.alt ? st.alt.runs.slice() : null, alternative: st.alt ? st.branch : null, alternatives: altList(), narration: narrState(), slot: slotAt(st.sp).i + 1, slots: S(), mode: st.mode, playing: st.playing,
-      speed: st.speed, voice: !!(st.voice && st.voiceOn), panels: panels(), theme: root.dataset.theme,
+      speed: st.speed, voice: !!(st.voice && st.voiceOn), panels: panels(), theme: root.dataset.theme, time: timeAt().map(Math.round),
       scenarios: scenarios.map((s) => s.id || null)
     };
   }

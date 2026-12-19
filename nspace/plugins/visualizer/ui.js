@@ -4,6 +4,7 @@
 
 export function activate(ide) {
   let frame = null, ready = false, pending = [], handle = null, chain = Promise.resolve();
+  let vstate = null;                  // the player now: {scenario, title, playing, step, steps, t, total, ended}
 
   // what the player is to show: kept until it is ready (a load starts the list again), sent again when it reloads
   // (a hidden view is out of the page: its iframe has no window until it is shown again, then it reloads and says
@@ -36,8 +37,8 @@ export function activate(ide) {
       handle = view;
       const last = ide.storage.get('last', null);
       if (pending.length && last) view.setTitle(`Visualization: ${last}`);
-      return { dispose() { frame = null; ready = false; handle = null; }, focus() { frame?.focus(); },
-        hidden() { ready = false; } };
+      return { dispose() { frame = null; ready = false; handle = null; vstate = null; ide.events.emit('state', null); }, focus() { frame?.focus(); },
+        hidden() { ready = false; if (vstate) { vstate = null; ide.events.emit('state', null); } } };
     },
   });
 
@@ -58,6 +59,18 @@ export function activate(ide) {
     if (m.type === 'execviz.load' && playWhenLoaded && m.scenario === playWhenLoaded) { playWhenLoaded = null; send({ type: 'execviz.play' }); }
     // one voice at a time: the visualization plays, the agent stops speaking
     if (m.type === 'execviz.play') ide.backend.tool('speech_stop', {}).catch(() => {});
+    // what the player is doing, for the agent's chat (its progress line): playing, the step, the time, what is left
+    if (['execviz.load', 'execviz.time', 'execviz.play', 'execviz.pause', 'execviz.ended', 'execviz.error'].includes(m.type)) {
+      const k = m.type.slice(8);
+      if (k === 'load') vstate = { scenario: m.scenario, title: m.title, steps: m.steps, t: 0, total: 0, playing: false };
+      else if (k === 'error') vstate = null;
+      else if (vstate) {
+        if (k === 'time') Object.assign(vstate, { t: m.t, total: m.total, step: m.step, playing: m.playing });
+        else vstate.playing = k === 'play';
+        if (k === 'ended') vstate.ended = true; else if (k === 'play') vstate.ended = false;
+      }
+      ide.events.emit('state', vstate && { ...vstate, at: Date.now() });
+    }
     // a diff's code: its diff tabs; any other scenario tied to code: the project's files in editor tabs
     if (m.type === 'execviz.code' && m.diff === false) { codeSeen.add(m.scenario); walkFiles(m); }
     else if (m.type === 'execviz.code' && m.focus) chain = chain.then(() => showCode(m)).catch((err) => console.warn('visualizer: code', err));

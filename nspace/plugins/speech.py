@@ -309,7 +309,7 @@ def setup(ctx):
         audio, rate = await asyncio.to_thread(voice.engine(lang).synth, prepared)
         await job.stage("synthesized", {"lang": lang, "translit": translit, "seconds": round(len(audio) / rate, 1)})
         state["speaking"] = True
-        await ctx.emit("speech.speaking", {"text": text})
+        await ctx.emit("speech.speaking", {"text": text, "seconds": round(len(audio) / rate, 1)})
         try:
             await asyncio.to_thread(player.play, audio, rate)
         finally:
