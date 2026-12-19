@@ -39,6 +39,7 @@ const CSS = `
 .tk-q { position: relative; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 30px 8px 10px;
   cursor: pointer; line-height: 1.35; }
 .tk-q.cand { border-left: 3px solid #0ea5e9; }
+.tk .kb { outline: 2px solid var(--acc); outline-offset: -2px; }
 .tk-q .src { color: var(--mut); font-size: .88em; margin-top: 2px; }
 .tk-q:hover { border-color: var(--acc); }
 .tk-q .h { font-weight: 600; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; display: -webkit-box;
@@ -239,7 +240,7 @@ export function activate(ide) {
   document.head.appendChild(style);
   ide.onDispose(() => style.remove());
 
-  const st = { board: null, filter: ide.storage.get('filter', null), person: ide.storage.get('person', null),
+  const st = { kbd: null, board: null, filter: ide.storage.get('filter', null), person: ide.storage.get('person', null),
                folded: new Set(ide.storage.get('folded', [])), root: null, modal: null, open: null, timer: null,
                tab: 'overview', section: ide.storage.get('section', 'board') };   // section: board | cands
   const call = (m, a) => ide.backend.call(m, a);
@@ -298,6 +299,48 @@ export function activate(ide) {
       </div>
       <button class="tk-add" data-nav="queue-add">＋ Queue a ticket</button>`;
     side.querySelector('.tk-sbody').scrollTop = keepScroll;
+    markKbd();
+  }
+
+  // Ctrl+Q, W: the main menu (Tickets, Quick filters, Ticket candidates); Ctrl+Q, Q: the queue (Needs attention).
+  // Then Up/Down move the mark, Enter takes it (as a click), Tab goes to the other one, Esc leaves.
+  function kbdItems(where) {
+    if (!st.root) return [];
+    return [...st.root.querySelectorAll(where === 'nav' ? '.tk-nav .it[data-nav]' : '.tk-queue .tk-q, .tk-side .tk-add')];
+  }
+  function kbd(where) {
+    if (where === 'queue' && st.folded.has('side:queue')) { st.folded.delete('side:queue'); ide.storage.set('folded', [...st.folded]); drawSide(); }
+    const items = kbdItems(where);
+    const on = where === 'nav' ? items.findIndex((x) => x.classList.contains('on')) : 0;
+    st.kbd = { where, i: Math.max(0, on) };
+    markKbd();
+    st.root?.focus({ preventScroll: true });
+  }
+  function markKbd() {
+    if (!st.root) return;
+    st.root.querySelectorAll('.kb').forEach((x) => x.classList.remove('kb'));
+    if (!st.kbd) return;
+    const items = kbdItems(st.kbd.where);
+    if (!items.length) return;
+    st.kbd.i = Math.min(Math.max(0, st.kbd.i), items.length - 1);
+    items[st.kbd.i].classList.add('kb');
+    items[st.kbd.i].scrollIntoView({ block: 'nearest' });
+  }
+  function kbdKey(e) {
+    if (!st.kbd || st.modal || e.ctrlKey || e.altKey || e.metaKey) return;
+    const items = kbdItems(st.kbd.where);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') st.kbd.i += e.key === 'ArrowDown' ? 1 : -1;
+    else if (e.key === 'Home' || e.key === 'End') st.kbd.i = e.key === 'Home' ? 0 : items.length - 1;
+    else if (e.key === 'Tab') return (e.preventDefault(), e.stopPropagation(), kbd(st.kbd.where === 'nav' ? 'queue' : 'nav'));
+    else if (e.key === 'Escape') { st.kbd = null; markKbd(); }
+    else if (e.key === 'Enter') {
+      const it = items[st.kbd.i];
+      if (st.kbd.where === 'nav') st.kbd = null;          // a menu item: done with the menu
+      markKbd();
+      it?.click();
+    } else return;
+    e.preventDefault(); e.stopPropagation();
+    markKbd();
   }
 
   function cardHtml(c) {
@@ -792,8 +835,12 @@ export function activate(ide) {
         const card = e.target.closest('.tk-card, .tk-li, .tk-q[data-key]');
         if (card && !st.root.querySelector('.tk-modal-bg')?.contains(card)) openTicket(card.dataset.key);
       });
+      st.root.addEventListener('keydown', kbdKey);
+      st.root.addEventListener('mousedown', () => { if (st.kbd) { st.kbd = null; markKbd(); } });
       load();
       return {
+        leader: [['W', 'Tickets: the main menu (then arrows, Enter)', () => kbd('nav')],
+                 ['Q', 'Tickets: Needs attention, the queue (then arrows, Enter)', () => kbd('queue')]],
         shown() { load(); clearInterval(st.timer); st.timer = setInterval(() => { if (!st.modal) load(); }, 60000); },
         hidden() { clearInterval(st.timer); closeFly(); },
         focus() { st.root.focus(); },

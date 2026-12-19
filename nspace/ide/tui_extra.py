@@ -397,17 +397,52 @@ class Extra:
 
     # ---------------------------------------------------------------- Ctrl+Q, F1 and the keys of any layout
     def action_leader(self):
-        from nspace.ide.tui_keys import LEADER, leader_window
+        from nspace.ide.tui_keys import LEADER, KeyWindow, _rows
+        scr = self.screen
+        own = list(getattr(scr, "LEADER", None) or [])      # the shown screen's own keys (Tickets: W, Q) come first
+        rows = own + [r for r in LEADER if r[0] not in {o[0] for o in own}]
 
         def chosen(k):
             if not k:
                 return
+            if any(k == o[0] for o in own):
+                act = next(a for key, _, a in own if key == k)
+                return self.call_later(scr.run_action, act)
             if k in "123456789":
                 return self.call_later(self.action_goto_bookmark, k)
             act = next((a for key, _, a in LEADER if key == k), None)
             if act:
                 self.call_later(self.run_action, act)
-        self.push_screen(leader_window(), chosen)
+        title = "Ctrl+Q" + (f" · {getattr(scr, 'title_', None) or getattr(scr, 'plugin_screen', '')}" if own else "")
+        self.push_screen(KeyWindow(title, _rows([(k.upper(), t) for k, t, _ in rows])), chosen)
+
+    def _cycle_pick(self, title: str, rows: list[str], cur: int, d: int, keys: dict, take):
+        from nspace.ide.tui_keys import PickWindow
+        n = len(rows)
+        if n < 2:
+            return
+        first = (max(cur, 0) + d) % n
+        self.push_screen(PickWindow(title, rows, cur, first, keys),
+                         lambda i: i is not None and i != cur and self.call_later(take, i))
+
+    def action_pick_project(self, d: int):
+        ps = self.core.snapshot()["projects"]
+        ids = [p["id"] for p in ps]
+
+        async def take(i):
+            await self._switch_project(ids[i])
+        self._cycle_pick("Projects", [f"{p.get('name') or p['id']}  {p.get('root') or ''}" for p in ps],
+                   ids.index(self.project) if self.project in ids else 0, d, {"]": 1, "[": -1}, take)
+
+    def action_pick_view(self, d: int):
+        views = [(None, "Code")] + [(s.id, s.title) for s in self.plugins.screens.values()]
+        cur = getattr(self.screen, "plugin_screen", None)
+        i = next((k for k, (v, _) in enumerate(views) if v == cur), 0)
+
+        def take(k):
+            v = views[k][0]
+            self.plugins.show_screen(v) if v else self.plugins.hide_screen()
+        self._cycle_pick("Views", [t for _, t in views], i, d, {"=": 1, "+": 1, "-": -1}, take)
 
     def action_keys_help(self):
         from nspace.ide.tui_keys import help_window
@@ -796,44 +831,56 @@ class Extra:
     def action_show_bottom(self):
         if not self.query_one("#bottom-tree", Tree).root.children:
             return self.notify("No Find Usages yet (Alt+F7 / Ctrl+Q, G)")
-        self.query_one("#bottom").remove_class("hidden")
-        self.query_one("#bottom-tree", Tree).focus()
+        self.show_results()
 
     # ---------------------------------------------------------------- the plugins (tui_host.py)
     def action_plugin(self, what: str):
         self.plugins.fire(self.plugins.do, what)
 
-    # ---------------------------------------------------------------- the right area: the plugins' panels as tabs
+    # ------------------------------------------------- the right and bottom areas: the plugins' panels as tabs
+    # right: Chat, Files (agents); bottom: the IDE's own results (Usages, a plugin's tree) and Terminal.
+    _AREAS = {"right": ("#right", "#right-views", "#right-tabs"), "bottom": ("#bottom", "#bottom-views", "#bottom-title")}
+
     def _right_panels(self) -> dict:
         if not hasattr(self, "_rpanels"):
             self._rpanels = {}
         return self._rpanels
 
+    def _area_cur(self) -> dict:
+        if not hasattr(self, "_acur"):
+            self._acur = {}
+        return self._acur
+
+    @property
+    def _right_current(self):
+        return self._area_cur().get("right")
+
     def show_panel(self, id: str, focus: bool = True, **args):
-        """Shows a plugin's panel in the right area (made on first use; its tab stays while the area is open)."""
+        """Shows a plugin's panel in its area (made on first use; its tab stays while the area is open)."""
         spec = self.plugins.panels_.get(id)
         if not spec:
             raise KeyError(f"no panel {id}")
-        sw = self.query_one("#right-views", ContentSwitcher)
+        box, views, _ = self._AREAS[spec.area]
         w = self._right_panels().get(id)
         if w is None:
             w = spec.create(self.plugins.loaded[spec.plugin].api, **args)
             w.id = "rp-" + id.replace(".", "-")
             self._right_panels()[id] = w
-            sw.mount(w)
+            self.query_one(views, ContentSwitcher).mount(w)
             args = {}
         elif args and hasattr(w, "update_args"):
             w.update_args(**args)
-        self.query_one("#right").remove_class("hidden")
+        self.query_one(box).remove_class("hidden")
         self.call_after_refresh(self._front_panel, id, focus)
 
     def _front_panel(self, id: str, focus: bool):
         w = self._right_panels().get(id)
-        if w is None or not w.is_attached:
+        spec = self.plugins.panels_.get(id)
+        if w is None or spec is None or not w.is_attached:
             return
-        self.query_one("#right-views", ContentSwitcher).current = w.id
-        self._right_current = id
-        self.render_right_tabs()
+        self.query_one(self._AREAS[spec.area][1], ContentSwitcher).current = w.id
+        self._area_cur()[spec.area] = id
+        self.render_area_tabs(spec.area)
         if hasattr(w, "shown"):
             w.shown()
         if focus:
@@ -841,42 +888,73 @@ class Extra:
             (target() if callable(target) else w).focus()
 
     def toggle_panel(self, id: str):
-        right = self.query_one("#right")
-        if not right.has_class("hidden") and getattr(self, "_right_current", None) == id and self.focused is not None \
-                and right in self.focused.ancestors_with_self:
-            return self.hide_right()
+        spec = self.plugins.panels_.get(id)
+        box = self.query_one(self._AREAS[spec.area if spec else "right"][0])
+        if not box.has_class("hidden") and self._area_cur().get(spec.area if spec else "right") == id \
+                and self.focused is not None and box in self.focused.ancestors_with_self:
+            return self.hide_area(spec.area)
         self.show_panel(id)
 
-    def hide_right(self):
-        right = self.query_one("#right")
-        if self.focused is not None and right in self.focused.ancestors_with_self:
+    def hide_area(self, area: str):
+        box = self.query_one(self._AREAS[area][0])
+        if self.focused is not None and box in self.focused.ancestors_with_self:
             ed = self.active_editor()
             if ed:
                 ed.focus()
-        right.add_class("hidden")
+        box.add_class("hidden")
+
+    def hide_right(self):
+        self.hide_area("right")
 
     def drop_panel(self, id: str):
         w = self._right_panels().pop(id, None)
         if w is not None:
             w.remove()
-        if getattr(self, "_right_current", None) == id:
-            self._right_current = None
-            if not self._right_panels():
-                self.query_one("#right").add_class("hidden")
-        self.render_right_tabs()
+        for area, cur in list(self._area_cur().items()):
+            if cur == id:
+                self._area_cur()[area] = None
+                if area == "right" and not any(p.area == "right" for k, p in self.plugins.panels_.items() if k in self._right_panels()):
+                    self.query_one("#right").add_class("hidden")
+                if area == "bottom":
+                    self.show_results()
+        self.render_area_tabs("right")
+        self.render_area_tabs("bottom")
 
     def render_right_tabs(self):
+        self.render_area_tabs("right")
+
+    def render_area_tabs(self, area: str):
         out = Text()
-        cur = getattr(self, "_right_current", None)
+        cur = self._area_cur().get(area)
+        if area == "bottom" and (cur is None or self.query_one("#bottom-tree", Tree).root.children):   # Usages, a tree
+            title = getattr(self, "_results_title", "") or "Results"
+            out.append(f" {title} ", style=Style.parse("reverse bold" if cur is None else "none") + Style(meta={"@click": "app.results"}))
+            out.append("│", style="dim")
         for id, spec in self.plugins.panels_.items():          # every panel of the area: a tab (made when chosen)
-            on = id == cur
-            out.append(f" {spec.title} ", style=Style.parse("reverse bold" if on else "none")
+            if spec.area != area:
+                continue
+            out.append(f" {spec.title} ", style=Style.parse("reverse bold" if id == cur else "none")
                        + Style(meta={"@click": f"app.right_tab({id!r})"}))
             out.append("│", style="dim")
-        pad = max(0, self.query_one("#right").size.width - out.cell_len - 3)
-        out.append(" " * pad)
-        out.append(" × ", style=Style(meta={"@click": "app.hide_right"}))
-        self.query_one("#right-tabs", Static).update(out)
+        if area == "right":
+            pad = max(0, self.query_one("#right").size.width - out.cell_len - 3)
+            out.append(" " * pad)
+            out.append(" × ", style=Style(meta={"@click": "app.hide_right"}))
+        self.query_one(self._AREAS[area][2], Static).update(out)
+
+    def show_results(self, title: str | None = None, focus: bool = True):
+        """The bottom area's own tab: the Usages tree (or a plugin's tree) in front."""
+        if title is not None:
+            self._results_title = title
+        self.query_one("#bottom-views", ContentSwitcher).current = "bottom-tree"
+        self._area_cur()["bottom"] = None
+        self.render_area_tabs("bottom")
+        self.query_one("#bottom").remove_class("hidden")
+        if focus:
+            self.query_one("#bottom-tree", Tree).focus()
+
+    def action_results(self):
+        self.show_results()
 
     def action_right_tab(self, id: str):
         self.show_panel(id)
@@ -898,9 +976,7 @@ class Extra:
                 add(c, k)
         for r in roots:
             add(bt.root, r)
-        self.query_one("#bottom-title", Static).update(title)
-        self.query_one("#bottom").remove_class("hidden")
-        bt.focus()
+        self.show_results(title)
 
     # ---------------------------------------------------------------- what plugins push to the window
     def on_plugin_event(self, ev: dict):

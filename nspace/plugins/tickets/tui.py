@@ -94,6 +94,9 @@ class Board(Screen):
                 Binding("m", "message", "Message", show=False), Binding("tab", "side", show=False, priority=True),
                 Binding("left", "move(0,-1)", show=False), Binding("right", "move(0,1)", show=False),
                 Binding("up", "move(-1,0)", show=False), Binding("down", "move(1,0)", show=False)]
+    # Ctrl+Q, then: keys of this screen (they win over the IDE's own while it is shown)
+    LEADER = [("w", "Tickets: the main menu (then arrows, Enter)", "side_nav"),
+              ("q", "Tickets: Needs attention, the queue (then arrows, Enter)", "side_queue")]
     DEFAULT_CSS = """
     Board { background: $background; }
     Board #split { height: 1fr; }
@@ -147,7 +150,7 @@ class Board(Screen):
                 yield Horizontal(id="people")
                 yield Horizontal(id="cols")
                 yield VerticalScroll(id="lanes")
-        yield Static("↑↓←→ cards · Enter/click open · P person · M message its agent · Ctrl+U queue · Tab filters · F5 reload · Esc back",
+        yield Static("↑↓←→ cards · Enter/click open · Ctrl+Q W menu · Ctrl+Q Q queue · P person · M message · Ctrl+U queue a ticket · F5 · Esc back",
                          id="keys")
 
     def _side_size(self, n: int):
@@ -262,8 +265,29 @@ class Board(Screen):
         self.tui.save()
         self.app.call_later(self.action_reload)
 
+    def _side(self) -> list:
+        return [w for w in self.query("#nav Item, #sidelist Card, #sidelist Item, #add") if w.display]
+
+    def action_side_nav(self):
+        on = self.query("#nav Item.on")
+        (on.first() if on else self.query_one("#nav Item")).focus()
+
+    def action_side_queue(self):
+        q = self.query("#sidelist Card")
+        (q.first() if q else self.query_one("#add")).focus()
+        self.focused.scroll_visible()
+
     def action_move(self, dl: int, dc: int):
         f = self.focused
+        side = self._side()
+        if f in side and dl:                          # the left side: up and down along its lines
+            k = side.index(f) + dl
+            if 0 <= k < len(side):
+                side[k].focus()
+                side[k].scroll_visible()
+            return
+        if f in side and dc < 0:
+            return
         if not isinstance(f, Card) or f.pos is None:
             first = next((c for lane in self.grid for col in lane for c in col), None)
             return first and first.focus()

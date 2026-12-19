@@ -397,6 +397,15 @@ def _run_webview(webview, paths, port, timing, service) -> int:
     win.events.resized += state.resized
     win.events.moved += state.moved
     win.events.closing += state.save
+    if state.st["maximized"]:
+        # Windows gives the first window of a process the show state its starter asked for: started from a console
+        # (nspace ide in a terminal) that is "normal", and the window came up small. Maximize it once it is shown.
+        def shown():
+            try:
+                win.maximize()
+            except Exception as e:  # noqa: BLE001
+                log.info("maximize: %s", e)
+        win.events.shown += shown
 
     server = box["server"]
 

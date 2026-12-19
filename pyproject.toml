@@ -24,6 +24,7 @@ dev = ["pytest", "playwright", "ruff"]
 
 [project.scripts]
 nspace = "nspace.cli:main"
+nspace-tui = "nspace.cli:tui_main"
 
 [project.gui-scripts]
 nspace-ide = "nspace.ide.launch:gui_main"

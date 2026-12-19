@@ -276,9 +276,10 @@ class IdeTui(Extra, App):
     #bottom-bar { height: 1; }
     #bottom-title { height: 1; width: 1fr; background: $panel; padding: 0 1; text-style: bold; }
     #bottom-close { height: 1; width: 3; background: $panel; }
-    #top, #tabs, #status, #bottom-close, #right-tabs { link-style: none; link-style-hover: bold; link-background-hover: $panel-lighten-2;
+    #top, #tabs, #status, #bottom-close, #right-tabs, #bottom-title { link-style: none; link-style-hover: bold; link-background-hover: $panel-lighten-2;
                                           link-color: $text; link-color-hover: $text; link-background: transparent; }
     #bottom-tree { height: 1fr; }
+    #bottom-views { height: 1fr; }
     #status { height: 1; background: $panel; color: $text-muted; padding: 0 1; }
     TextArea { border: none; padding: 0; }
     .diff { padding: 0 1; }
@@ -371,7 +372,7 @@ class IdeTui(Extra, App):
             with Horizontal(id="bottom-bar"):
                 yield Static("", id="bottom-title")
                 yield Static(Text(" × ", style=click("hide_bottom")), id="bottom-close")
-            yield Tree("", id="bottom-tree")
+            yield ContentSwitcher(Tree("", id="bottom-tree"), id="bottom-views", initial="bottom-tree")
         yield Static("", id="status")
 
     async def on_mount(self):
@@ -1034,9 +1035,7 @@ class IdeTui(Extra, App):
                     cn = fn.add(Text(c["container"], style="italic"), expand=True) if c["container"] else fn
                     for row in c["rows"]:
                         cn.add_leaf(Text.assemble((f"{row['line']:>5}  ", "dim"), (row.get("text", ""), "")), data=row)
-        self.query_one("#bottom-title", Static).update(f"Usages of {r.get('query', '') if r else ''} — {total} · {r.get('source', '') if r else ''}")
-        self.query_one("#bottom").remove_class("hidden")
-        bt.focus()
+        self.show_results(f"Usages of {r.get('query', '') if r else ''} — {total} · {r.get('source', '') if r else ''}")
 
     @on(Tree.NodeSelected, "#bottom-tree")
     def bottom_open(self, ev):

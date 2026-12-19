@@ -16,11 +16,12 @@ what the window's `ide` gives a ui.js, as far as a terminal has it:
                                                     the bottom panel ({label, path, line, children})
   tui.editor.open(path, line=None) / here()         open a file; the caret's file and line
   tui.project()                                     the active project's root
-  tui.run_external(argv, cwd=, env=, banner=)       a program in this terminal (the IDE suspends: a shell, a player)
-  tui.panels.register(id, title=, create=, key=)    a panel in the IDE's right area, a tab beside the others (the
-                                                    window's area 'right'): create(tui, **args) -> a widget; it may
-                                                    have update_args(**args) and shown(); key: its Ctrl+E digit
-  tui.panels.show(id, focus=True, **args) / hide()
+  tui.run_external(argv, cwd=, env=, banner=)       a program that needs a terminal (a player): on Windows in a console window of its own
+  tui.panels.register(id, title=, create=, key=, area="right"|"bottom")
+                                                    a panel of the IDE's right or bottom area, a tab beside the others
+                                                    (the window's areas): create(tui, **args) -> a widget; it may have
+                                                    update_args(**args), shown(), focus_target(); key: its Ctrl+E digit
+  tui.panels.show(id, focus=True, **args) / toggle(id) / hide(area)
   tui.storage                                       the plugin's own settings dict (saved with the IDE's state)
   tui.app / tui.core                                the Textual app and the IDE core, for what the API does not cover
 
@@ -97,6 +98,7 @@ class PanelSpec:
     create: Callable
     plugin: str
     key: str | None = None
+    area: str = "right"
 
 
 class _Panels:
@@ -105,9 +107,11 @@ class _Panels:
     def __init__(self, api):
         self.api = api
 
-    def register(self, id: str, *, title: str, create: Callable, key: str | None = None):
+    def register(self, id: str, *, title: str, create: Callable, key: str | None = None, area: str = "right"):
+        if area not in ("right", "bottom"):
+            raise ValueError(f"no area {area} (right, bottom)")
         h = self.api.host
-        h.panels_[id] = PanelSpec(id, title, self.api._guard(create), self.api.name, key)
+        h.panels_[id] = PanelSpec(id, title, self.api._guard(create), self.api.name, key, area)
 
         def undo():
             h.panels_.pop(id, None)
@@ -118,8 +122,11 @@ class _Panels:
     def show(self, id: str, focus: bool = True, **args):
         self.api.app.show_panel(id, focus=focus, **args)
 
-    def hide(self):
-        self.api.app.hide_right()
+    def toggle(self, id: str):
+        self.api.app.toggle_panel(id)
+
+    def hide(self, area: str = "right"):
+        self.api.app.hide_area(area)
 
 
 class _Commands:
@@ -296,10 +303,23 @@ class TuiPlugins:
             self.app.notify(f"{type(e).__name__}: {e}", severity="error", timeout=10)
 
     async def run_external(self, argv: list[str], cwd: str | None = None, env: dict | None = None, banner: str = "") -> int:
-        """A program in this terminal while the IDE steps aside. Ctrl+C there is the program's: the IDE ignores it
-        meanwhile (asyncio would cancel the IDE on it); the program goes when the IDE goes, never left behind."""
-        import signal
+        """A program that needs a terminal of its own (the visualizer). On Windows it gets a console window of its own
+        (Windows Terminal opens it as a window or a tab): sharing this console with a suspended IDE left the user
+        with no keyboard in it and no way back. Closing that window ends it; it ends with the IDE too. Elsewhere it
+        runs in this terminal while the IDE steps aside (Ctrl+C there is the program's)."""
         app = self.app
+        full_env = {**os.environ, **(env or {})}
+        if os.name == "nt":
+            p = subprocess.Popen(argv, cwd=cwd, env=full_env, creationflags=subprocess.CREATE_NEW_CONSOLE)
+            self.external.add(p)
+            app.notify(banner or "Opened in a window of its own: closing it stops it", timeout=6)
+            try:
+                return await asyncio.to_thread(p.wait)
+            finally:
+                self.external.discard(p)
+                if p.poll() is None:
+                    self._stop(p)
+        import signal
         prev = signal.getsignal(signal.SIGINT)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         p = None
@@ -307,7 +327,7 @@ class TuiPlugins:
             with app.suspend():
                 if banner:
                     print(f"\n  {banner}\n", flush=True)
-                p = subprocess.Popen(argv, cwd=cwd, env={**os.environ, **(env or {})})
+                p = subprocess.Popen(argv, cwd=cwd, env=full_env)
                 self.external.add(p)
                 try:
                     return await asyncio.to_thread(p.wait)
@@ -322,6 +342,10 @@ class TuiPlugins:
 
     @staticmethod
     def _stop(p: subprocess.Popen):
+        if os.name == "nt":                                # the program and what it started (a voice-over's player)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+            return
         try:
             p.terminate()
             p.wait(timeout=3)

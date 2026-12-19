@@ -30,7 +30,7 @@ def activate(tui):
         tui.save()
         argv = [node, tool, id] + (["--step", str(step)] if step else [])
         await tui.run_external(argv, cwd=r.get("viewer"), env={"EXECVIZ_DATA": r.get("data") or ""},
-                               banner=f"{id}: Space pause · ←/→ steps · V voice · Q back to the IDE")
+                               banner=f"{id} plays in a window of its own: Space pause · ←/→ steps · V voice · Q closes it")
         return {"played": id}
 
     async def choose(**a):

@@ -2654,8 +2654,10 @@ const LEADER = [
   ['C', 'Branches and worktrees', () => runAction('git-branches')],
   ['Q', 'Quick documentation', () => runAction('hover')],
   ['A', 'Find action', () => runAction('find-action')],
-  [']', 'Next project', () => cycleProject(1)],
-  ['[', 'Previous project', () => cycleProject(-1)],
+  [']', 'Next project (again: the one after)', () => pickProject(1)],
+  ['[', 'Previous project (again: the one before)', () => pickProject(-1)],
+  ['=', 'Next view of the window: Code, Tickets… (again: the one after)', () => pickView(1)],
+  ['-', 'Previous view of the window (again: the one before)', () => pickView(-1)],
   ['X', 'Exit', () => runAction('exit')],
   ['\\', 'Exit and stop the service', () => runAction('exit-stop')],
 ];
@@ -2669,7 +2671,50 @@ function historyHereOrFile() {
 function leaderKey(e) {
   const c = e.code || '';
   if (/^(Digit|Numpad)[1-9]$/.test(c)) return c.slice(-1);
-  return c.startsWith('Key') ? c.slice(3) : ({ BracketLeft: '[', BracketRight: ']', Backslash: '\\', IntlBackslash: '\\' }[c] || null);
+  return c.startsWith('Key') ? c.slice(3) : ({ BracketLeft: '[', BracketRight: ']', Backslash: '\\', IntlBackslash: '\\',
+    Minus: '-', NumpadSubtract: '-', Equal: '=', NumpadAdd: '=' }[c] || null);
+}
+// Ctrl+Q, ] [ (projects) and = - (the window's views): a list with the next one marked. The same key again moves the
+// mark on; 500 ms after the last press the marked one is taken (Enter: at once, Esc: none, a click: that one; with the
+// mouse over the list it waits for Enter or a click).
+const PICK_MS = 500;
+function cycler(title, items, cur, d, keys, take) {
+  const n = items.length;
+  if (n < 2) return;
+  let i = ((cur < 0 ? 0 : cur) + d + n) % n, timer = 0;
+  const el = document.createElement('div');
+  el.className = 'popup leader cycler';
+  el.innerHTML = `<div class="head"><span class="title">${esc(title)}</span><span class="mut">${esc(keys.hint)} · Enter · Esc</span></div>
+    <div class="cyc-rows">${items.map((x, k) => `<div class="cyc ${k === cur ? 'cur' : ''}" data-i="${k}">${x.icon ? `<span class="ic">${esc(x.icon)}</span>` : ''}<span>${esc(x.title)}</span>${x.sub ? `<span class="mut">${esc(x.sub)}</span>` : ''}</div>`).join('')}</div>`;
+  const draw = () => el.querySelectorAll('.cyc').forEach((r, k) => r.classList.toggle('on', k === i));
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => done(true), PICK_MS); };
+  const done = (ok) => {
+    clearTimeout(timer);
+    S.leader = null;
+    closePopup();
+    if (ok && i !== cur) { try { const r = take(items[i], i); if (r?.catch) r.catch(fail); } catch (err) { fail(err); } }
+  };
+  overlay(el, () => { clearTimeout(timer); S.leader = null; });
+  el.onmouseenter = () => clearTimeout(timer);
+  el.onclick = (e) => { const r = e.target.closest('.cyc'); if (r) { i = +r.dataset.i; done(true); } };
+  S.leader = (e) => {
+    if (/^(Control|Shift|Alt|Meta|CapsLock)/.test(e.key) || /^(Control|Shift|Alt|Meta|CapsLock)/.test(e.code)) return;
+    e.preventDefault(); e.stopPropagation();
+    const step = keys[e.code] ?? { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step) { i = (i + step + n) % n; draw(); arm(); return; }
+    done(e.key !== 'Escape');
+  };
+  draw(); arm();
+}
+function pickProject(d) {
+  const ps = S.snap.projects;
+  cycler('Projects', ps.map((p) => ({ title: p.name, sub: p.root })), ps.findIndex((p) => p.id === S.project), d,
+    { BracketRight: 1, BracketLeft: -1, hint: '] [' }, (p, k) => switchProject(ps[k].id));
+}
+function pickView(d) {
+  const vs = [{ id: '', title: 'Code', icon: '⌨' }, ...screens.list()];
+  cycler('Views of the window', vs, Math.max(0, vs.findIndex((v) => (v.id || null) === screens.current())), d,
+    { Equal: 1, NumpadAdd: 1, Minus: -1, NumpadSubtract: -1, hint: '= -' }, (v) => (v.id ? screens.show(v.id) : screens.hide()));
 }
 /** A small window that takes the next key (whatever the layout): run(key) gets 'A'..'Z', '1'..'9', '[' ']' '\\'. */
 function keyWindow(title, rows, run) {
@@ -2689,10 +2734,14 @@ function keyWindow(title, rows, run) {
   };
 }
 function leader() {
-  keyWindow('Ctrl+Q', LEADER.map(([k, t]) => [k, t]), (k) => {
+  // the shown screen (Tickets…) may give keys of its own: they come first and win over the same keys of the IDE
+  const own = screens.leader().map(([k, t, f]) => [String(k).toUpperCase(), t, f]);
+  const rows = [...own, ...LEADER.filter(([k]) => !own.some(([o]) => o === k))];
+  keyWindow(own.length ? `Ctrl+Q · ${screens.list().find((x) => x.open)?.title || ''}` : 'Ctrl+Q', rows.map(([k, t]) => [k, t]), (k) => {
+    const row = rows.find(([key]) => key === k);
+    if (row?.[2]) return row[2]();
     if (/^[1-9]$/.test(k)) return gotoBookmark(k);
-    const row = LEADER.find(([key]) => key === k);
-    return row?.[2]?.();
+    return null;
   });
 }
 function bookmarkAsk() {

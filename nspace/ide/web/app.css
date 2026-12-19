@@ -573,4 +573,11 @@ body.dragging iframe { pointer-events: none; }
 .popup.leader .leader-rows > div:not(.sec) { display: grid; grid-template-columns: 3.2em 1fr; gap: 10px; padding: 2px 8px; align-items: baseline; }
 .popup.leader.help .leader-rows > div:not(.sec) { grid-template-columns: 13em 1fr; }
 .popup.leader .leader-rows b { color: var(--fg2); font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+.popup.leader.cycler { width: min(520px, 92vw); }
+.popup.leader .cyc-rows { padding: 4px; max-height: 60vh; overflow: auto; }
+.popup.leader .cyc { display: flex; gap: 10px; align-items: baseline; padding: 4px 10px; border-radius: 6px; cursor: pointer; }
+.popup.leader .cyc:hover { background: var(--hover); }
+.popup.leader .cyc.on { background: var(--sel); color: var(--selfg, var(--fg2)); }
+.popup.leader .cyc.cur > span:not(.mut):not(.ic) { font-weight: 600; }
+.popup.leader .cyc .mut { margin-left: auto; font-size: .88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .popup.leader .leader-rows .sec { grid-column: 1 / -1; color: var(--mut); font-weight: 600; padding: 8px 8px 2px; }

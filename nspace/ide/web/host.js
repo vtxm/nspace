@@ -544,6 +544,12 @@ export class Screens {
     if (s.el) s.el.style.setProperty('--screen-size', px >= 8 && px <= 40 ? `${px}px` : 'var(--ui-size)');
   }
   toggle(id) { this.cur === id ? this.hide() : this.show(id); }
+  // keys the shown screen adds to Ctrl+Q: its instance's leader, [[key, title, run], ...] (or a function giving them)
+  leader() {
+    const s = this.cur && this.map.get(this.cur);
+    try { const l = s?.inst?.leader; return (typeof l === 'function' ? l() : l) || []; }
+    catch (e) { this.d.onError(s.owner, e); return []; }
+  }
   current() { return this.cur; }
   list() {
     return [...this.map.values()].map((s) => ({ id: s.id, title: s.title, owner: s.owner, icon: s.spec.icon || '',

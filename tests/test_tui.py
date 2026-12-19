@@ -236,6 +236,73 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.click(scr.query_one("#people").children[2])           # a person filters the board
             await pilot.pause(0.3)
             self.assertEqual(calls[-1], ("tickets", "board", {"person": "ann"}))
+            # Ctrl+Q, W: the main menu (arrows, Enter); Ctrl+Q, Q: the queue (in the Russian layout: й is Q)
+            await pilot.press("ctrl+q")
+            await pilot.pause(0.1)
+            self.assertIn("main menu", str(app.screen.rows))
+            await pilot.press("w")
+            await pilot.pause(0.2)
+            self.assertEqual(app.focused.what, "filter:")
+            await pilot.press("down", "enter")
+            await pilot.pause(0.3)
+            self.assertEqual(scr.filter, "rev")
+            await pilot.press("ctrl+q", "й")
+            await pilot.pause(0.2)
+            self.assertEqual(app.focused.queue["ticket_key"], "A-2")
+            await pilot.press("down")
+            self.assertEqual(getattr(app.focused, "what", None), "queue_new")
+            # Ctrl+Q, - : the views (Code, Tickets) in a list; 0.5 s after the last press the marked one is taken
+            from nspace.ide.tui_keys import PickWindow
+            await pilot.press("ctrl+q", "minus")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, PickWindow)
+            self.assertEqual(app.screen.query_one("OptionList").highlighted, 1)   # Code, Agents, [Tickets]: Agents
+            await pilot.press("minus")                                        # once more: Code
+            await pilot.pause(0.8)
+            self.assertIsNone(getattr(app.screen, "plugin_screen", None))
+            await pilot.press("ctrl+q", "equals_sign")
+            await pilot.pause(0.1)
+            await pilot.press("enter")                                        # Enter: at once (Code, [Agents])
+            await pilot.pause(0.2)
+            self.assertEqual(app.screen.plugin_screen, "agents")
+
+    async def test_the_terminal_is_a_bottom_panel(self):
+        calls = []
+
+        async def rpc(plugin, method, args=None):
+            calls.append((plugin, method, args))
+            if (plugin, method) == ("terminal", "run"):
+                return {"id": "t1", "cwd": args["cwd"]}
+            if method == "kill":
+                return {"killed": True}
+            return {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.open(app, pilot)
+            await pilot.press("ctrl+q", "t")                        # a panel of the bottom area, never the console
+            await pilot.pause(0.4)
+            self.assertFalse(app.query_one("#bottom").has_class("hidden"))
+            self.assertEqual(app.focused.id, "tv-input")
+            self.assertIn("Terminal", str(app.query_one("#bottom-title").render()))
+            await pilot.press(*"git status", "enter")
+            await pilot.pause(0.2)
+            self.assertEqual(calls[-1][:2], ("terminal", "run"))
+            self.assertEqual(calls[-1][2]["cmd"], "git status")
+            host = app.plugins
+            host.on_event({"topic": "ui.event", "data": {"plugin": "terminal", "topic": "out", "data": {"id": "t1", "text": "On branch main\nnothing"}}})
+            await pilot.pause(0.2)
+            host.on_event({"topic": "ui.event", "data": {"plugin": "terminal", "topic": "exit", "data": {"id": "t1", "code": 0, "cwd": str(self.repo / "src")}}})
+            await pilot.pause(0.2)
+            log = "\n".join(str(x.text) for x in app.query_one("#tv-log").lines)
+            self.assertIn("On branch main", log)
+            self.assertIn("nothing", log)                            # the unfinished line, flushed at the end
+            self.assertIn("src>", str(app.query_one("#tv-prompt").render()))   # cd carries over
+            await pilot.press("up")                                  # the history
+            self.assertEqual(app.query_one("#tv-input").value, "git status")
+            await pilot.press("escape")                              # Esc: the editor; Ctrl+Q, T again from there: hidden? shown
+            await pilot.pause(0.1)
+            self.assertIs(app.focused, app.active_editor())
 
     async def test_the_mouse_on_tabs_projects_and_panels(self):
         (self.repo / "B.txt").write_text("b\n")

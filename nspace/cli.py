@@ -572,7 +572,14 @@ def cmd_paths(a) -> int:
     return 0
 
 
+def tui_main(argv: list[str] | None = None) -> None:
+    """nspace-tui [paths]: the terminal IDE in this console."""
+    main(["ide", "--tui", *(sys.argv[1:] if argv is None else argv)])
+
+
 def main(argv: list[str] | None = None) -> None:
+    if argv is None and len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty():
+        argv = ["ide", "--tui"]                  # nspace alone, typed in a terminal: the terminal IDE
     from nspace.winproc import hide_console_windows
     hide_console_windows()
     ap = argparse.ArgumentParser(prog="nspace", description="workspace service for an engineer and many agent sessions")

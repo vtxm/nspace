@@ -12,7 +12,8 @@ from textual import events
 from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Static
+from textual.widgets import OptionList, Static
+from textual.widgets.option_list import Option
 
 # the letters of other layouts at their QWERTY places
 _ROWS = [
@@ -77,8 +78,10 @@ LEADER = [
     ("c", "Branches and worktrees", "branches"),
     ("q", "Quick documentation", "quick_doc"),
     ("a", "Find action", "find_action"),
-    ("]", "Next project", "cycle_project(1)"),
-    ("[", "Previous project", "cycle_project(-1)"),
+    ("]", "Next project (again: the one after)", "pick_project(1)"),
+    ("[", "Previous project (again: the one before)", "pick_project(-1)"),
+    ("=", "Next view: Code, Tickets… (again: the one after)", "pick_view(1)"),
+    ("-", "Previous view (again: the one before)", "pick_view(-1)"),
     ("x", "Exit", "quit"),
     ("\\", "Exit and stop the service", "exit_stop"),
 ]
@@ -95,6 +98,82 @@ HELP = [
     ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste"), ("Ctrl+D", "Duplicate line"), ("Ctrl+/", "Comment"),
     ("Ctrl+Space", "Completion"), ("Alt+Up / Alt+Down", "Previous / next method"),
 ]
+
+
+PICK_S = 0.5          # Ctrl+Q ] [ = -: the same key again within this moves on; after it the marked one is taken
+
+
+class PickWindow(ModalScreen):
+    """Ctrl+Q, ] [ (projects) or = - (views): the list with the next one marked. The same keys move the mark, and
+    PICK_S after the last press the marked one is taken; Enter takes it at once, Esc none, a click the clicked one.
+    With the mouse over the list it waits. Dismissed with the index or None."""
+    DEFAULT_CSS = """
+    PickWindow { align: center middle; background: $background 40%; }
+    PickWindow OptionList { width: auto; min-width: 36; max-width: 90; height: auto; max-height: 24;
+                            border: round $accent; background: $panel; padding: 0 1; }
+    """
+
+    def __init__(self, title: str, rows: list[str], cur: int, first: int, keys: dict[str, int]):
+        super().__init__()
+        self.title_, self.rows, self.cur, self.i, self.keys = title, rows, cur, first, keys
+        self.timer = None
+        self._done = False
+
+    def finish(self, i):
+        if not self._done:
+            self._done = True
+            if self.timer:
+                self.timer.stop()
+            self.dismiss(i)
+
+    def compose(self) -> ComposeResult:
+        ol = OptionList(*[Option(Text.assemble(("● " if k == self.cur else "  ", "dim"), (r, "bold" if k == self.cur else "")))
+                          for k, r in enumerate(self.rows)])
+        ol.border_title = self.title_
+        ol.border_subtitle = " ".join(k for k in self.keys) + " · Enter · Esc"
+        yield ol
+
+    def on_mount(self):
+        ol = self.query_one(OptionList)
+        ol.highlighted = self.i
+        ol.focus()
+        self.arm()
+
+    def arm(self):
+        if self.timer:
+            self.timer.stop()
+        self.timer = self.set_timer(PICK_S, self.take)
+
+    def take(self):
+        self.finish(self.query_one(OptionList).highlighted)
+
+    def on_key(self, e: events.Key) -> None:
+        if e.key in ("shift", "ctrl", "alt"):
+            return
+        ch = latin(e.character or "")
+        step = self.keys.get(ch) or {"down": 1, "up": -1}.get(e.key)
+        e.stop()
+        e.prevent_default()
+        if step:
+            ol = self.query_one(OptionList)
+            ol.highlighted = ((ol.highlighted or 0) + step) % len(self.rows)
+            self.arm()
+        elif e.key == "escape":
+            self.finish(None)
+        else:
+            self.take()
+
+    def on_enter(self, e: events.Enter) -> None:      # the mouse over the list: it waits for a click or Enter
+        ol = self.query_one(OptionList)
+        if self.timer and (e.node is ol or ol in e.node.ancestors):
+            self.timer.stop()
+
+    def on_option_list_option_selected(self, ev):
+        self.finish(ev.option_index)
+
+    def on_click(self, e: events.Click) -> None:
+        if not self.query_one(OptionList).region.contains(e.screen_x, e.screen_y):
+            self.finish(None)
 
 
 def _rows(rows) -> Text:
@@ -119,6 +198,7 @@ class KeyWindow(ModalScreen):
     def __init__(self, title: str, rows: Text, foot: str = "Esc: nothing"):
         super().__init__()
         self.title_, self.rows, self.foot = title, rows, foot
+        self._done = False
 
     def compose(self) -> ComposeResult:
         with Vertical() as v:
@@ -129,13 +209,15 @@ class KeyWindow(ModalScreen):
     def on_key(self, e: events.Key) -> None:
         e.stop()
         e.prevent_default()
-        if e.key in ("shift", "ctrl", "alt"):
+        if e.key in ("shift", "ctrl", "alt") or self._done:
             return
+        self._done = True                  # once: a second key before it is gone would dismiss it twice
         ch = e.character or ""
         self.dismiss(latin(ch) if ch and ch.isprintable() and e.key not in ("escape", "ctrl+q") else None)
 
     def on_click(self, e: events.Click) -> None:
-        if not self.query_one(Vertical).region.contains(e.screen_x, e.screen_y):
+        if not self._done and not self.query_one(Vertical).region.contains(e.screen_x, e.screen_y):
+            self._done = True
             self.dismiss(None)
 
 
