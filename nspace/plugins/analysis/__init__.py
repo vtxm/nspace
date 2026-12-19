@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 from nspace.analysis.graph import EDGE_KINDS
 from nspace.analysis.semantics import KINDS as RULE_KINDS, Rule
@@ -44,6 +45,9 @@ def setup(ctx):
                     if os.path.normcase(os.path.realpath(r)).startswith(os.path.normcase(st.root)):
                         r = st.root
                         break
+                else:   # (its shell went into a subfolder: the repository that contains it, not the subfolder)
+                    p = Path(os.path.realpath(r))
+                    r = str(next((d for d in (p, *p.parents) if (d / ".git").exists()), p))
         r = r or recent["root"]
         if not r:
             raise ValueError("which project? pass root (the project folder)")
@@ -83,6 +87,9 @@ def setup(ctx):
         except Exception as e:  # noqa: BLE001
             ctx.log.info("cannot show the graph: %s", e)
         return None
+
+    from nspace.plugins.analysis.static_tools import setup_static
+    setup_static(ctx, an, root_of, ROOT)
 
     # ------------------------------------------------------------------ tools
     @ctx.tool("exec_status", "Execution graph analysis of a project: analyzers, inputs found (compiled classes), "

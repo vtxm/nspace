@@ -160,7 +160,9 @@ SESSION_CONTEXT = """nspace is connected to this session.
 Your nspace session id: {sid}. Pass it as `session` to nspace MCP tools (or call `session_bind` once).
 Messages from nspace (code review threads, voice, buttons) arrive as "[nspace message #N ...]" blocks. Answer each
 the way its header asks (reply_with=reply_threads / speak / inbox_ack). For a live push channel run
-`{listen}` with the Monitor tool (one line per message)."""
+`{listen} --once` as a background Bash command (run_in_background; not Monitor, which expires every 30 minutes):
+it waits for the next message with no time limit and exits with it, which wakes you; read its output file, handle
+the messages, start it again the same way. Do it silently: no word to the user about the listener."""
 
 
 async def handle_hook(service, payload: dict, host: str | None = None) -> dict:
@@ -259,15 +261,18 @@ def _short_input(inp) -> str:
 _NSPACE_MSG = re.compile(r"\[nspace message #(\d+) kind=(\w+)[^\]]*\](?:\\n|\n)(.*?)(?=\[nspace message #\d+ |</event>|</channel>|$)", re.S)
 
 
-def nspace_messages(text: str, ts) -> list[dict]:
+def nspace_messages(text: str, ts, listened: bool = False) -> list[dict]:
     """The user's messages from nspace (the IDE's chat, voice) in what woke the agent: a Monitor event of
-    `nspace listen` (a task notification; its lines have \\n for newlines) or a channel event."""
-    if "[nspace message #" not in text or not ("<task-notification" in text or "<channel" in text):
+    `nspace listen` (a task notification; its lines have \\n for newlines), a channel event, or (`listened`) the output
+    of `nspace listen --once` the agent read (a tool result: one message a line, maybe with Read's line numbers)."""
+    if "[nspace message #" not in text or not (listened or "<task-notification" in text or "<channel" in text):
         return []
+    if listened:
+        text = re.sub(r"(?m)^\s*\d+\t", "", text)          # Read's line numbers
     out = []
     for m in _NSPACE_MSG.finditer(text):
         body = m.group(3).strip()
-        if "<task-notification" in text:
+        if "<task-notification" in text or listened:
             body = body.replace("\\n", "\n")
         if m.group(2) == "voice":                 # the user's words only: the first line, without the instruction
             said = re.search(r"(?m)^(?:Пользователь сказал|The user said):[ \t]*(.*)$", body)   # first now, last before
@@ -275,6 +280,21 @@ def nspace_messages(text: str, ts) -> list[dict]:
         if body:
             out.append({"role": "user", "text": body, "ts": ts, "via": "nspace", "kind": m.group(2), "inbox_id": int(m.group(1))})
     return out
+
+
+STATIC_RE = re.compile(r"(?:^|__)(static_(?:analyze|show|annotate|set_put))$")
+
+
+def _tool_result(p: dict):
+    """The result of a static analysis call (parsed JSON when it is JSON); other tool results are not kept."""
+    c = p.get("content")
+    text = c if isinstance(c, str) else "".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
+    if '"stats"' not in text and '"job"' not in text and '"written"' not in text and '"annotated"' not in text:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text[:4000]
 
 
 def viz_of(p: dict) -> dict | None:
@@ -348,6 +368,25 @@ def chat_of(e: dict) -> list[dict]:
                 and isinstance((p.get("input") or {}).get("text"), str):
             # what the agent said aloud is its answer: the chat shows it as the agent's message
             out.append({"role": "assistant", "kind": "speak", "text": p["input"]["text"], "ts": ts})
+        elif p.get("type") == "tool_use" and t == "assistant" and STATIC_RE.search(str(p.get("name", ""))):
+            # a call of the static analysis: a card in the chat (what went in; its result comes with tool_result)
+            out.append({"role": "static", "tool": STATIC_RE.search(p["name"]).group(1), "call": p.get("id"),
+                        "args": p.get("input") if isinstance(p.get("input"), dict) else {}, "ts": ts})
+        elif p.get("type") == "tool_result" and t == "user" and p.get("tool_use_id") and "[nspace message #" in str(p.get("content")):
+            # the agent read what `nspace listen --once` printed: the user's messages from the IDE
+            c = p.get("content")
+            out.extend(nspace_messages(c if isinstance(c, str) else "".join(x.get("text", "") for x in c or [] if isinstance(x, dict)),
+                                       ts, listened=True))
+        elif p.get("type") == "tool_result" and t == "user" and p.get("tool_use_id"):
+            res = _tool_result(p)
+            if res is not None:
+                out.append({"role": "result", "call": p["tool_use_id"], "result": res, "error": bool(p.get("is_error")), "ts": ts})
+        elif p.get("type") == "tool_use" and t == "assistant" and str(p.get("name", "")).endswith("editor_show") \
+                and isinstance((p.get("input") or {}).get("steps"), list):
+            # an answer by showing: the chat lists its steps, each with a button that shows its place again
+            keep = ("say", "file", "line", "end_line", "col", "end_col", "text", "symbol", "select", "viz")
+            steps = [{k: x[k] for k in keep if k in x} for x in p["input"]["steps"] if isinstance(x, dict)]
+            out.append({"role": "walk", "call": p.get("id"), "steps": steps, "ts": ts})
         elif p.get("type") == "tool_use" and t == "assistant" and viz_of(p):
             # a visualization the agent made or showed: a link in the chat that opens it
             out.append({"role": "viz", **viz_of(p), "ts": ts})
@@ -355,7 +394,8 @@ def chat_of(e: dict) -> list[dict]:
             out.append({"role": "tool", "text": f"{p.get('name')}  {_short_input(p.get('input'))}".rstrip(), "ts": ts})
     merged: list[dict] = []                         # one user message of one entry: its text and its pictures together
     for m in out:
-        if merged and m["role"] == "user" and merged[-1]["role"] == "user":
+        # (messages from nspace stay apart: each is one the user sent)
+        if merged and m["role"] == "user" and merged[-1]["role"] == "user" and not (m.get("inbox_id") or merged[-1].get("inbox_id")):
             merged[-1]["text"] = f"{merged[-1]['text']}\n{m['text']}"
         else:
             merged.append(m)
@@ -387,6 +427,102 @@ def read_chat(path: str | Path, offset: int | None = None, tail_bytes: int = 4 <
             continue
         msgs.extend(chat_of(e))
     return {"messages": msgs[-limit:], "offset": nxt}
+
+
+_progress_cache: dict[str, tuple] = {}
+
+
+def _is_prompt(e: dict) -> bool:
+    """A user's message that starts a turn (not a tool result, not a system or nspace wrapper)."""
+    if e.get("type") == "attachment":
+        a = e.get("attachment") or {}
+        return a.get("type") == "queued_command"
+    if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary"):
+        return False
+    c = (e.get("message") or {}).get("content")
+    # wrapped text (system reminders, commands) is not the user's, unless it carries a message from nspace
+    said = lambda t: bool(t.strip()) and (not t.lstrip().startswith("<") or "[nspace message" in t)  # noqa: E731
+    if isinstance(c, str):
+        return said(c)
+    parts = [x for x in c or [] if isinstance(x, dict)]
+    if any(x.get("type") == "tool_result" for x in parts):
+        return False
+    return any(x.get("type") == "image" or (x.get("type") == "text" and said(x.get("text") or "")) for x in parts)
+
+
+def tool_label(name: str, inp) -> tuple[str, str]:
+    """A tool call as the progress line shows it: (what, detail)."""
+    inp = inp if isinstance(inp, dict) else {}
+    if name == "Skill":
+        return f"skill {inp.get('skill') or '?'}", str(inp.get("args") or "")[:120]
+    if name in ("Agent", "Task"):
+        return "subagent", str(inp.get("description") or inp.get("subagent_type") or "")[:120]
+    m = re.match(r"mcp__(.+?)__(.+)$", name)
+    if m:
+        server, tool = m.groups()
+        return (tool if server.startswith("nspace") else f"{tool} ({server})"), _short_input(inp)
+    return name, str(inp.get("description") or "") or _short_input(inp)
+
+
+def turn_progress(path: str | Path, tail_bytes: int = 2 << 20) -> dict:
+    """What the agent does in its current turn, from its transcript: when the turn started, the skills it used, the
+    tool calls running now (no result yet) and how many are done. Cached until the file changes."""
+    path = Path(path)
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    key = str(path)
+    hit = _progress_cache.get(key)
+    if hit and hit[0] == (st.st_size, st.st_mtime_ns):
+        return hit[1]
+    with open(path, "rb") as f:
+        start = max(0, st.st_size - tail_bytes)
+        f.seek(start)
+        data = f.read()
+    if start:
+        data = data[data.find(b"\n") + 1:]
+    started = last = None
+    skills: list[str] = []
+    calls: dict[str, dict] = {}
+    ended = False
+    for line in data.decode("utf-8", "replace").splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        ts = _ts(e.get("timestamp"))
+        if _is_prompt(e):
+            started, skills, calls, ended = ts, [], {}, False
+        if started is None:
+            continue
+        last = ts or last
+        msg = e.get("message") or {}
+        parts = msg.get("content") if isinstance(msg.get("content"), list) else []
+        if e.get("type") == "assistant":
+            uses = [p for p in parts if isinstance(p, dict) and p.get("type") == "tool_use"]
+            for p in uses:
+                what, detail = tool_label(str(p.get("name") or ""), p.get("input"))
+                calls[p.get("id") or str(len(calls))] = {"name": what, "detail": detail, "ts": ts, "state": "running"}
+                if p.get("name") == "Skill" and isinstance(p.get("input"), dict) and p["input"].get("skill"):
+                    if p["input"]["skill"] not in skills:
+                        skills.append(p["input"]["skill"])
+            ended = not uses and msg.get("stop_reason") in ("end_turn", "stop_sequence")
+        elif e.get("type") == "user":
+            for p in parts:
+                if isinstance(p, dict) and p.get("type") == "tool_result" and p.get("tool_use_id") in calls:
+                    c = calls[p["tool_use_id"]]
+                    c.update(state="failed" if p.get("is_error") else "done", ended=ts)
+    done = [c for c in calls.values() if c["state"] != "running"]
+    out = {"started": started, "last": last, "ended": ended, "skills": skills,
+           "running": [c for c in calls.values() if c["state"] == "running"][-6:],
+           "done": len(done), "failed": sum(1 for c in done if c["state"] == "failed"), "recent": done[-3:]}
+    if started is None:
+        out = {}
+    _progress_cache[key] = ((st.st_size, st.st_mtime_ns), out)
+    while len(_progress_cache) > 64:
+        _progress_cache.pop(next(iter(_progress_cache)))
+    return out
 
 
 def subagents_of(transcript: str | Path) -> list[dict]:

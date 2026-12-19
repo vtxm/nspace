@@ -268,7 +268,7 @@ test('voice-over transliteration is deterministic and leaves no Latin letters or
 test('generated files are up to date', () => {
   const { execFileSync } = require('child_process');
   execFileSync(process.execPath, [path.join(ROOT, 'tools', 'gen-schema.js'), '--check']);
-  execFileSync(process.execPath, [path.join(ROOT, 'tools', 'bundle.js'), '--check']);
+  execFileSync(process.execPath, [path.join(ROOT, 'tools', 'stamp.js'), '--check']);
 });
 
 test('validate.js answers in JSON for good and bad scenarios', () => {
@@ -286,8 +286,8 @@ test('validate.js answers in JSON for good and bad scenarios', () => {
   }
 });
 
-test('add.py: one JSON in, one JSON out; saves + bundles, refuses to replace a different scenario', { skip: (() => { try { require('child_process').execFileSync('python3', ['--version']); return false; } catch (e) { return 'python3 not found'; } })() }, () => {
-  // runs on a throwaway copy in the temp folder: the real scenarios/ and bundle are never touched
+test('add.py: one JSON in, one JSON out; saves it, refuses to replace a different scenario', { skip: (() => { try { require('child_process').execFileSync('python3', ['--version']); return false; } catch (e) { return 'python3 not found'; } })() }, () => {
+  // runs on a throwaway copy in the temp folder: the real scenarios/ are never touched
   const os = require('os');
   const { spawnSync } = require('child_process');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'execviz-add-'));
@@ -305,7 +305,8 @@ test('add.py: one JSON in, one JSON out; saves + bundles, refuses to replace a d
     assert.equal(r.status, 0, r.stderr + r.stdout);
     const o = JSON.parse(r.stdout);
     assert.equal(o.ok, true); assert.equal(o.created, true); assert.equal(o.file, `scenarios/${id}.json`); assert.equal(o.voice, null);
-    assert.ok(fs.readFileSync(path.join(tmp, 'scenarios.bundle.js'), 'utf8').includes(id));
+    assert.ok(fs.existsSync(file));
+    assert.ok(!fs.existsSync(path.join(tmp, 'scenarios.bundle.js')), 'no bundle of all the scenarios');
     sc.title = 'changed';
     const clash = add(JSON.stringify(sc), '--no-voice');
     assert.equal(clash.status, 2);

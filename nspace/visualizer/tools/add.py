@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-One command to add or update a scenario: validate it, save it, rebuild the bundle and make its voice-over.
+One command to add or update a scenario: validate it, save it (with the code of a diff) and make its voice-over.
 Made to be called by an agent (or by hand) with nothing but JSON.
 
     python tools\\add.py my-scenario.json                 # a file
@@ -45,8 +45,14 @@ def node(script, stdin=None):
     return r.returncode, r.stdout, r.stderr
 
 
+def node_args(script, *args):
+    r = subprocess.run(['node', os.path.join(HERE, script), *args], capture_output=True, text=True, encoding='utf-8', cwd=ROOT,
+                       env={**os.environ, 'EXECVIZ_DATA': DATA}, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return r.returncode, r.stdout, r.stderr
+
+
 def run(argv):
-    ap = argparse.ArgumentParser(description='Validate + save + bundle + voice one execviz scenario; prints a JSON result.')
+    ap = argparse.ArgumentParser(description='Validate + save + voice one execviz scenario; prints a JSON result.')
     ap.add_argument('input', help="scenario JSON file, or - for stdin")
     ap.add_argument('--no-voice', action='store_true', help='do not make the voice-over')
     ap.add_argument('--speaker')
@@ -115,11 +121,10 @@ def run(argv):
     with open(path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write(text)
 
-    # 3. rebuild scenarios.bundle.js so index.html (file://) sees it
-    code, so, se = node('bundle.js')
+    # 3. a diff: its code next to it (scenarios/<id>.src.js), for the player's code view
+    code, so, se = node_args('srcfile.js', sid)
     if code:
-        out['errors'] = ['bundle: ' + (se or so).strip()[:500]]
-        return out, 1
+        out['warnings'].append('code of the diff: ' + (se or so).strip()[:500])
     out['ok'] = True
 
     # 4. voice-over

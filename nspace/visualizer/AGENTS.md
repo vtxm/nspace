@@ -63,7 +63,7 @@ Call `viz_source` with the source first: it lists the changed files and blocks w
    - Do not add `pronounce` for ordinary English words: the dictionaries already read and stress them. Only if a term
      is read badly (check `python tools/translit.py --explain word`), add `"pronounce": {"word": "сл+ово"}` with `+` before
      the stressed vowel; a value without `+` is stressed by the Russian model (`commit` → к+оммит), the validator warns.
-3. Send it to the one entry point (validates, saves `viewer/scenarios/<id>.json`, rebuilds the bundle,
+3. Send it to the one entry point (validates, saves `viewer/scenarios/<id>.json`,
    makes the voice-over by default):
 
    ```
@@ -135,7 +135,7 @@ still compile, with a warning.) Steps point at lines on either side of the diff 
    (`file` optional, default: the step's first code ref); the compiler checks the text is on that line, the player
    lights the call and moves the code view to the next step.
 5. Send it through `viz_add` as usual. It validates the refs against the source (file, side, line range) and
-   rebuilds the bundle, and `tools/bundle.js` writes the code next to it as `scenarios/<ID>.src.js`. The voice is
+   `tools/srcfile.js` writes the code next to it as `scenarios/<ID>.src.js`. The voice is
    made per row (`step-NN`, `baseline-NN`, `after-NN`, and `narr-NN-intro/outro` for narration phrases).
    `node tools/export-svg.js <ID>` writes `<ID>.baseline.svg` and `<ID>.after.svg`.
 6. For a large PR, make one top-level scenario of the main path plus scoped ones (ids `<PR id>` and
@@ -166,8 +166,8 @@ Examples: `viewer/embed/` (page.html, iframe.html, vscode/). Keep it CSP-clean: 
 ## Change the tool
 
 - Code: `viewer/src` (engine, DSL compiler, 2D/3D renderers, the terminal renderer `renderterm.js`, app, embedding), `viewer/tools`.
-- After DSL changes: `node tools/gen-schema.js`; after scenario changes: `node tools/bundle.js`.
+- After DSL changes: `node tools/gen-schema.js`; after changes to src/: `node tools/stamp.js` (code versions in index.html). The player shows the one scenario it is given (`execviz.load`, `?scenario=ID`): there is no bundle of all of them.
 - Tests: `cd viewer && node --test test/*.test.js` (Node 18+). They use `test/fixtures/*.json` (a bug and a normal run) and, when
   present, every file in `scenarios/`.
-- Not in git (see `.gitignore`): scenarios, the bundle, audio, the task/ticket files, images and screenshots,
+- Not in git (see `.gitignore`): scenarios, audio, the task/ticket files, images and screenshots,
   venvs and caches. Never add them.

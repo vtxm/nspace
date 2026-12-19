@@ -3,7 +3,7 @@
  * it on the right, rows aligned; added lines green, changed lines blue with the changed words brighter, removed
  * lines grey; line numbers and syntax colours on both sides. The lines the current step runs are lit and scrolled
  * into view; F7 / F6 go to the next / previous change, on to the next / previous file at the end of one.
- * Data: window.EXECVIZ_SRC[id] (scenarios/<ID>.src.js, written by tools/bundle.js from the scenario's "source").
+ * Data: window.EXECVIZ_SRC[id] (scenarios/<ID>.src.js, written by tools/srcfile.js from the scenario's "source").
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./diffcore.js'));

@@ -30,8 +30,13 @@ MODES = ("full",)
 RANGE = {"file": {"type": "string", "description": "absolute, or relative to the workspace"},
          "line": {"type": "integer", "description": "1-based"}, "end_line": {"type": "integer"},
          "col": {"type": "integer"}, "end_col": {"type": "integer"},
+         "text": {"type": "string", "description": "the text to select, found from `line` on (may span lines); "
+                                                   "it is selected as a hand would, first character to last"},
          "symbol": {"type": "string", "description": "e.g. Child.run: a declaration to show instead of file/line"},
          "frontend": {"type": "string"}}
+
+
+SAY_MAX = 300          # a step's words: 30-40 words
 
 
 def setup(ctx):
@@ -104,24 +109,38 @@ def setup(ctx):
         await asyncio.sleep(min(30, 0.07 * len(text) + 0.5))         # spoken elsewhere (collector): estimate
         return "sent"
 
-    @ctx.tool("editor_show", "Walk the user through code: for each step the editor opens the place, scrolls to it, "
-                             "selects or highlights it with the note, and only then the step's text is spoken (when "
-                             "speech is on) - the next step starts after the voice ends. Use it in voice conversations "
-                             "to show what you talk about.",
-              {"steps": {"type": "array", "maxItems": 12, "items": {"type": "object", "properties": {
-                  **RANGE, "say": {"type": "string", "description": "spoken after the place is shown; also the note"},
-                  "select": {"type": "boolean"}, "highlight": {"type": "boolean", "default": True},
+    @ctx.tool("editor_show", "Answer by showing: a walk through the code in steps. For each step the editor opens the "
+                             "place, slides to it, lights it with the note, selects the text you name (as a hand would) "
+                             "and rings the parts of the open visualization you name (viz.ids: its actor / object ids); "
+                             "then the step's `say` is spoken (when speech is on) and the next step starts after the "
+                             "voice ends. `say`: 30-40 words, plain spoken text. The chat shows the walk as a list, "
+                             "each step with a button that shows its place again. Use it instead of a long spoken answer.",
+              {"steps": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object", "properties": {
+                  **RANGE, "say": {"type": "string", "maxLength": SAY_MAX,
+                                   "description": "30-40 words, spoken after the place is shown; also the note"},
+                  "viz": {"type": "object", "description": "point at the open visualization: rings around these parts",
+                          "properties": {"ids": {"type": "array", "items": {"type": "string"},
+                                                 "description": "actor / object ids of the scenario"},
+                                         "step": {"type": "integer", "description": "go to this step of it first"}}},
+                  "select": {"type": "boolean", "description": "select the range (or `text`) as a hand with the "
+                                                               "mouse would: from its first character to its last "
+                                                               "in 350 ms"},
+                  "highlight": {"type": "boolean", "default": True},
                   "pause_s": {"type": "number"}}}},
                "speak": {"type": "boolean", "default": True}, "keep": {"type": "boolean",
                                                                          "description": "keep every step highlighted"},
                "frontend": {"type": "string"}}, required=["steps"])
     async def editor_show(args, call):
+        long = [i + 1 for i, st in enumerate(args["steps"]) if len(st.get("say") or "") > SAY_MAX]
+        if long:
+            raise ValueError(f"steps {long}: `say` is over {SAY_MAX} characters - keep each to 30-40 words, or split it "
+                             "into more steps")
         fe = target(call, args)
         done = []
         for i, step in enumerate(args["steps"]):
             st = await resolve({**step, "frontend": None})
             res = await s.frontend_call(fe, "editor.show", {
-                **st, "select": bool(step.get("select")), "highlight": step.get("highlight", True),
+                **st, "select": bool(step.get("select")), "highlight": step.get("highlight", True) and bool(st.get("file") or st.get("line")),
                 "message": step.get("message") or step.get("say"), "kind": "focus",
                 "id": f"walk-{i}" if args.get("keep") else "walk", "clear": None if args.get("keep") else "walk"})
             voice = None

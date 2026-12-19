@@ -125,7 +125,7 @@
         out.push(`<text x="10" y="48" fill="${COLORS[e.tone] || COLORS.neutral}" font-size="15">${esc(e.type)} · ${esc(e.state)}</text>`);
       }
       if (!e.ghost) out.push(dmark(e.diff, 0, 0, w, h, 10, 1), dtag(e.diff, w - 14, -8, 1.4));
-      if (fr.highlight === e.id) out.push(`<rect x="-6" y="-6" width="${f(w + 12)}" height="${f(h + 12)}" rx="14" fill="none" stroke="#7fe0ff" stroke-width="${f(Math.max(3, 2.5 / s))}" filter="url(#xv-glow)"/>`);
+      if (fr.highlight === e.id || (fr.points && fr.points.includes(e.id))) out.push(`<rect x="-6" y="-6" width="${f(w + 12)}" height="${f(h + 12)}" rx="14" fill="none" stroke="#7fe0ff" stroke-width="${f(Math.max(3, 2.5 / s))}" filter="url(#xv-glow)"/>`);
       if (['down', 'stopped'].includes(e.state)) out.push(`<path d="M0,0L${f(w)},${f(h)}M${f(w)},0L0,${f(h)}" stroke="${COLORS.bad}" stroke-width="2" opacity="0.6"/>`);
       if (e.succeeded && !e.violated) out.push(`<text x="${f(w - 12)}" y="28" text-anchor="end" fill="${COLORS.good}" font-size="24" font-weight="bold" filter="url(#xv-glow)">✓</text>`);
       if (e.attrs && e.attrs.jump) out.push(`<text x="${f(w - 10)}" y="22" text-anchor="end" fill="${COLORS.warn}" font-size="16">${esc(e.attrs.jump)}</text>`);

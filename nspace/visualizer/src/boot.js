@@ -18,14 +18,6 @@
   if (q.get('debug') === 'audio') given.debugAudio = true;   // ?debug=audio: log every voice clip decision
   const opts = NS.embed.parseOptions(location.search, el.dataset, given);   // a take name in ?voice= is not a boolean: skipped there
   if (framed && !('hash' in el.dataset) && !q.has('hash')) opts.hash = false;
-  // the scenarios: scenarios.bundle.js, loaded here with the load time in its URL, so a rebuilt bundle is never
-  // taken from the browser's cache (a page that included it itself already has it)
-  const start = () => { NS.app = NS.mount(el, opts); };
-  if (global.EXECVIZ_SCENARIOS || el.dataset.bundle === '0') start();
-  else {
-    const s = document.createElement('script');
-    s.src = 'scenarios.bundle.js?v=' + Date.now().toString(36);
-    s.onload = start; s.onerror = start;
-    document.head.appendChild(s);
-  }
+  // the scenario comes from the host (execviz.load), from ?scenario= / ?url=, or a JSON file dropped on the page
+  NS.app = NS.mount(el, opts);
 })(typeof self !== 'undefined' ? self : this);

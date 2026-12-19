@@ -6,7 +6,7 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "check": "node tools/check.js",
-    "bundle": "node tools/bundle.js",
+    "stamp": "node tools/stamp.js",
     "schema": "node tools/gen-schema.js"
   },
   "license": "MIT"

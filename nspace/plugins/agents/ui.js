@@ -7,9 +7,9 @@
 // how a queued message reaches the session (chat rpc: delivery)
 const DELIVERY = {
   channel: 'Delivering through the nspace channel…',
-  mcp: 'Waits for the agent\'s next call to nspace: the session does not listen yet. nspace asks a new session to start its listener when it begins its first turn; in an older one ask the agent to run `nspace listen` with the Monitor tool',
+  mcp: 'Waits for the agent\'s next call to nspace: the session does not listen yet. nspace asks a new session to start its listener when it begins its first turn; in an older one ask the agent to run `nspace listen --once` as a background command',
   listen: 'Delivering: the session listens to nspace (nspace listen), its agent gets the message at once',
-  restart: 'nspace is not in this session yet: it was started before nspace\'s MCP server was registered for the project. Restart the session (close it and resume it in Claude), then the message is delivered',
+  restart: 'The message waits: nspace is not connected in this session (it started while the nspace service was not running, or before nspace was registered for the project). Restart the session in Claude; sessions started from now on connect even when the service starts later',
   none: 'nspace is not registered for this project: Connect Claude in the Agents panel, then restart the session',
 };
 export function activate(ide) {
@@ -33,11 +33,32 @@ export function activate(ide) {
     .ag-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
     /* a visualization the agent sent: a link that opens it */
     .ag-viz { display: flex; align-items: center; gap: 8px; }
+    .ag-walk { margin: 6px 0; padding: 0; list-style: none; counter-reset: w; }
+    .ag-walk li { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; counter-increment: w; }
+    .ag-walk li::before { content: counter(w) "."; color: var(--mut); min-width: 1.4em; text-align: right; padding-top: 3px; }
+    .ag-wbtn { flex: none; width: 24px; height: 22px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg2);
+      color: var(--acc); cursor: pointer; font-size: 10px; }
+    .ag-wbtn:hover, .ag-wbtn.on { background: var(--acc); color: var(--bg); border-color: var(--acc); }
+    .ag-wtext { flex: 1; min-width: 0; }
+    .ag-wtext p { margin: 0; }
+    .ag-wat { display: block; color: var(--mut); font-size: .85em; font-family: var(--mono-font, monospace); }
     .ag-vbtn { border: 1px solid var(--acc); color: var(--fg2); background: transparent; border-radius: 6px; padding: 3px 10px;
       cursor: pointer; font: inherit; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ag-vbtn:hover:not(:disabled) { background: var(--bg3); }
     .ag-vbtn:disabled { border-color: var(--border); color: var(--mut); cursor: default; }
     .ag-viz .id { color: var(--mut); font-size: .85em; white-space: nowrap; }
+    /* a call of the static analysis: what went in (always shown), what came out (unfolds), the raw JSON */
+    .ag-st { border: 1px solid var(--border); border-left: 3px solid var(--acc); border-radius: 6px; padding: 6px 10px; font-size: .92em; }
+    .ag-st .hd { display: flex; gap: 8px; align-items: baseline; }
+    .ag-st .hd b { color: var(--fg); font-weight: 600; } .ag-st .hd .stt { margin-left: auto; color: var(--mut); white-space: nowrap; }
+    .ag-st .hd .stt.ok { color: #98c379; } .ag-st .hd .stt.err { color: #e06c75; }
+    .ag-st table { border-collapse: collapse; margin: 4px 0 2px; }
+    .ag-st td { padding: 1px 10px 1px 0; vertical-align: top; } .ag-st td:first-child { color: var(--mut); white-space: nowrap; }
+    .ag-st details { margin-top: 4px; } .ag-st summary { cursor: pointer; color: var(--mut); }
+    .ag-st ol { margin: 4px 0; padding-left: 22px; } .ag-st li { margin: 1px 0; }
+    .ag-st .k { color: var(--mut); font-size: .85em; } .ag-st .at { color: var(--mut); font-size: .85em; }
+    .ag-st pre { max-height: 300px; overflow: auto; background: var(--edit); padding: 6px; border-radius: 4px; font-size: .85em; white-space: pre-wrap; }
+    .ag-st .warn { color: #d19a66; }
     /* Files: what the session's agent sent, a tab of its own next to Chat */
     .ag-files { display: flex; flex-direction: column; flex: 1; min-height: 0; }
     .ag-files .tabs { display: flex; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid var(--border); background: var(--bg2); }
@@ -79,11 +100,39 @@ export function activate(ide) {
     .ag-tools summary::before { content: '▸ '; } .ag-tools[open] summary::before { content: '▾ '; }
     .ag-tools .ag-m.tool { padding-left: 12px; }
     .ag-note { align-self: center; color: var(--mut); font-size: .85em; border-top: 1px solid var(--border); padding-top: 4px; }
+    /* a session nspace runs: its permission mode and a stop button in the head; a new one: the first message */
+    .ag-mode { background: var(--edit); color: var(--fg); border: 1px solid var(--border); border-radius: 3px; font: inherit; font-size: .85em; padding: 0 2px; max-width: 150px; }
+    .ag-head .stop { color: #e06c75; }
+    .ag-new { color: var(--fg2); line-height: 1.5; padding: 4px 2px; }
+    .ag-new b { color: var(--fg); }
+    .ag-new .modes { margin-top: 8px; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; font-size: .9em; }
+    .ag-new .modes label { display: contents; cursor: pointer; } .ag-new .modes .d { color: var(--mut); }
+    /* skills: typed as /name at the start of the message */
+    .ag-input { position: relative; }
+    .ag-sk { position: absolute; left: 8px; right: 8px; bottom: 100%; max-height: 260px; overflow: auto; background: var(--bg2);
+      border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 -4px 14px rgba(0,0,0,.35); z-index: 5; padding: 2px 0; }
+    .ag-sk .it { display: flex; gap: 8px; padding: 3px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+    .ag-sk .it.sel, .ag-sk .it:hover { background: var(--hover); }
+    .ag-sk .nm { color: var(--acc); flex: none; } .ag-sk .d { color: var(--mut); overflow: hidden; text-overflow: ellipsis; }
+    .ag-sk .w { color: var(--mut); font-size: .85em; flex: none; margin-left: auto; }
     .ag-input { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--bg2); align-items: flex-end; }
     .ag-input textarea { flex: 1; resize: none; min-height: 4.6em; max-height: 16em; background: var(--edit); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; outline: none; }
     .ag-input textarea:focus { border-color: var(--acc); }
-    .ag-act { padding: 2px 8px 4px; background: var(--bg2); font-size: .9em; color: var(--fg2); }
+    .ag-act { padding: 3px 8px 4px; background: var(--bg2); border-top: 1px solid var(--border); font-size: .9em; color: var(--fg2); position: relative; }
+    /* the agent's turn: working for how long, the skills it used, what runs now; a thin running bar while it works */
+    .ag-act .turn { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; line-height: 1.7; }
+    .ag-act .turn b { color: var(--fg); font-weight: 600; }
+    .ag-act .skill { border: 1px solid var(--acc); color: var(--acc); border-radius: 9px; padding: 0 7px; font-size: .92em; white-space: nowrap; }
+    .ag-act .bar { position: absolute; left: 0; right: 0; top: -1px; height: 2px; overflow: hidden; }
+    .ag-act .bar::after { content: ''; position: absolute; top: 0; bottom: 0; width: 30%; background: var(--acc); animation: ag-bar 1.4s ease-in-out infinite; }
+    @keyframes ag-bar { from { left: -30%; } to { left: 100%; } }
     .ag-act:empty { display: none; }
+    .ag-mw { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+    .ag-down { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; height: 30px; padding: 0 14px 0 12px;
+      border-radius: 15px; border: none; background: var(--acc); color: var(--bg); cursor: pointer; font: inherit; font-weight: 600;
+      box-shadow: 0 3px 12px rgba(0,0,0,.5); z-index: 4; display: flex; align-items: center; gap: 6px; }
+    .ag-down[hidden] { display: none; }
+    .ag-down:hover { filter: brightness(1.15); }
     .ag-act .it { display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; line-height: 1.6; }
     .ag-act .nm { color: var(--fg); } .ag-act .dt { overflow: hidden; text-overflow: ellipsis; color: var(--mut); }
     .ag-act .it.failed .ic { color: #e06c75; } .ag-act .it.done .ic { color: #98c379; }
@@ -146,7 +195,7 @@ export function activate(ide) {
     const head = el.querySelector('.ag-head'), list = el.querySelector('.ag-list');
     const names = (p.connected || []).map((a) => p.available?.[a] || a).join(', ');
     head.innerHTML = `<span>${esc(names || 'No agent')}</span><span class="grow"></span>
-      <button class="tb" data-a="refresh" title="Refresh">⟳</button><button class="tb" data-a="menu" title="More">⋯</button>`;
+      <button class="tb" data-a="new" title="A new Claude Code session in this project, run by nspace">＋</button><button class="tb" data-a="refresh" title="Refresh">⟳</button><button class="tb" data-a="menu" title="More">⋯</button>`;
     if (!root()) { list.innerHTML = '<div class="ag-empty">No project</div>'; return; }
     if (p.connected && !p.connected.length) {
       list.innerHTML = `<div class="ag-empty">No agent is connected to this project.<br>
@@ -172,6 +221,23 @@ export function activate(ide) {
     drawFiles();
   }
 
+  // a new session: the chat shows a draft; its first message starts `claude -p` in the project (the backend's start)
+  function newSession() {
+    const p = mine();
+    if (!root()) return ide.ui.toast('No project');
+    p.sel = { draft: true, id: '', title: 'New session' };
+    drawList();
+    ide.views.show('agents.chat');
+    drawChat(true);
+  }
+  async function skillsOf() {
+    const p = mine();
+    if (!p.skills || Date.now() - p.skills.at > 30000) {
+      try { p.skills = { at: Date.now(), ...(await ide.backend.call('skills', { root: root() })) }; } catch { p.skills = { at: Date.now(), skills: [], modes: [] }; }
+    }
+    return p.skills;
+  }
+
   ide.views.register('agents.sessions', {
     title: 'Agents', area: 'left', description: 'agent sessions of the project', switcher: '2',
     global: true,                          // one list for all projects: it shows the active project's sessions itself
@@ -184,6 +250,7 @@ export function activate(ide) {
         if (b) { await ide.backend.call('connect', { root: root(), agent: b.dataset.connect }); return loadList(); }
         const a = e.target.closest('[data-a]');
         if (a?.dataset.a === 'refresh') return loadList();
+        if (a?.dataset.a === 'new') return newSession();
         if (a?.dataset.a === 'menu') {
           const p = mine();
           return ide.ui.menu([
@@ -218,7 +285,7 @@ export function activate(ide) {
   // ------------------------------------------------------------------------------------------- the chat (right)
   async function pull() {
     const p = mine(), s = p.sel;
-    if (!s || !st.chat?.isConnected) return;
+    if (!s || s.draft || !st.chat?.isConnected) return;
     const k = keyOf(s);
     let c = p.chats.get(k);
     if (!c) { c = { msgs: [], offset: null, queued: [] }; p.chats.set(k, c); }
@@ -237,33 +304,64 @@ export function activate(ide) {
       const first = c.offset == null;
       const grew = r.messages.length || JSON.stringify(r.queued) !== JSON.stringify(c.queued) || r.delivery !== c.delivery
         || JSON.stringify(r.sent || []) !== JSON.stringify(c.sent || []);
-      c.activity = r.activity || []; drawActivity(c);
+      c.activity = r.activity || []; c.progress = r.progress || {}; drawActivity(c);
+      if (JSON.stringify(c.headless) !== JSON.stringify(r.headless)) { c.headless = r.headless; drawHead(mine().sel); }
       c.msgs.push(...r.messages); c.offset = r.offset; c.queued = r.queued || []; c.missing = r.missing; c.delivery = r.delivery; c.sent = r.sent || [];
       if (c.msgs.length > 2000) c.msgs.splice(0, c.msgs.length - 2000);
       if (grew || first) drawChat(first);
       if (r.messages.some((m) => m.role === 'viz')) drawFiles();      // the agent sent one: the Files list has it
     } catch (e) { c.error = String(e.message || e); drawChat(false); }
   }
-  // what the agent runs in nspace now (its tool calls, the jobs they started: a visualization, the voice-over...),
-  // under the input; a ready visualization has a Play button
+  // over the input: the agent's turn (working for how long, the skills it used, its tool calls running now, from its
+  // transcript) and what it runs in nspace (its tool calls with the stages of the jobs they started: the analysis, a
+  // visualization, the voice-over...); a ready visualization has a Play button
+  const clock = (sec) => { sec = Math.max(0, Math.round(sec)); return sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; };
   function drawActivity(c) {
     const el = st.chat?.querySelector('.ag-act'); if (!el) return;
     const now = Date.now() / 1000;
-    const rows = (c?.activity || []).filter((x) => x.state === 'running' || x.play || now - (x.ended || now) < 20);
-    el.innerHTML = rows.map((x, i) => {
+    const rows = (c?.activity || []).filter((x) => x.state === 'running' || now - (x.ended || now) < 20);
+    const pr = c?.progress || {};
+    const inNspace = new Set(rows.filter((x) => x.state === 'running' && x.kind === 'tool').map((x) => x.name));
+    let head = '';
+    if (pr.working) {
+      const n = pr.done || 0;
+      head = '<div class="bar"></div><div class="turn"><span class="it running"><span class="ic">◌</span></span>'
+        + `<b>working ${clock(now - (pr.started || now))}</b><span class="dt">${n} action${n === 1 ? '' : 's'}${pr.failed ? `, ${pr.failed} failed` : ''}</span>`
+        + (pr.skills || []).map((k) => `<span class="skill" title="a skill the agent uses in this turn">⚡ ${esc(k)}</span>`).join('') + '</div>'
+        + (pr.running || []).filter((x) => !inNspace.has(x.name)).map((x) => `<div class="it running" title="${esc(`${x.name}\n${x.detail || ''}`)}">`
+          + `<span class="ic">◌</span><span class="nm">${esc(x.name)}</span><span class="dt">${esc(x.detail || '')}</span>`
+          + `<span class="dt">${esc(clock(now - (x.ts || now)))}</span></div>`).join('');
+    } else if ((pr.skills || []).length) {
+      head = `<div class="turn"><span class="dt">skills of the last turn:</span>${pr.skills.map((k) => `<span class="skill">⚡ ${esc(k)}</span>`).join('')}</div>`;
+    }
+    el.innerHTML = head + rows.map((x, i) => {
       const ic = x.state === 'running' ? '◌' : x.state === 'failed' ? '✕' : '✓';
-      const took = x.state === 'running' ? `${Math.round(now - x.ts)} s` : x.ms != null ? `${x.ms < 1000 ? `${x.ms} ms` : `${(x.ms / 1000).toFixed(1)} s`}` : '';
+      const took = x.state === 'running' ? clock(now - x.ts) : x.ms != null ? `${x.ms < 1000 ? `${x.ms} ms` : `${(x.ms / 1000).toFixed(1)} s`}` : '';
       const what = x.title || x.name;
       const detail = x.state === 'failed' ? x.error || 'failed' : x.stage || x.args || '';
       return `<div class="it ${x.state}" title="${esc([what, x.args, x.stage, x.error].filter(Boolean).join('\n'))}"><span class="ic">${ic}</span>`
         + `<span class="nm">${esc(what)}</span><span class="dt">${esc(detail)}</span><span class="dt">${esc(took)}</span>`
-        + (x.play ? `<button class="play" data-i="${i}" title="Open it in the editor's bottom panel">▶ Play</button>` : '') + '</div>';
+        + '</div>';
     }).join('');
-    el.onclick = (e) => {
-      const b = e.target.closest('.play'); if (!b) return;
-      const x = rows[+b.dataset.i];
-      if (x?.play) ide.commands.run(x.play.command, x.play.args);
+  }
+  // the head of a session nspace runs: its permission mode (from its next turn) and, while a turn runs, Stop
+  function drawHead(s) {
+    const el = st.chat; if (!el) return;
+    let box = el.querySelector('.ag-hl');
+    if (!box) { box = document.createElement('span'); box.className = 'ag-hl'; el.querySelector('.ag-head [data-a=voice]').before(box); }
+    const c = s && !s.draft ? mine().chats.get(keyOf(s)) : null;
+    const h = c?.headless;
+    if (!h) { box.innerHTML = ''; return; }
+    const modes = mine().skills?.modes || [{ id: h.mode || 'acceptEdits', title: '' }];
+    if (!mine().skills) skillsOf().then(() => drawHead(mine().sel));
+    const html = `${h.running ? '<button class="tb stop" data-a="stop" title="Stop the turn it is in now">■</button>' : ''}<select class="ag-mode" title="Permissions of this session (from its next turn)">${modes.map((m) => `<option value="${esc(m.id)}"${m.id === h.mode ? ' selected' : ''} title="${esc(m.title)}">${esc(m.id)}</option>`).join('')}</select>`;
+    if (box.dataset.html === html) return;
+    box.dataset.html = html; box.innerHTML = html;
+    box.querySelector('.ag-mode').onchange = async (e) => {
+      try { await ide.backend.call('set_mode', { id: s.id, mode: e.target.value }); h.mode = e.target.value; } catch (err) { ide.ui.toast(String(err.message || err)); }
     };
+    const stop = box.querySelector('[data-a=stop]');
+    if (stop) stop.onclick = async () => { await ide.backend.call('stop', { id: s.id }); pull(); };
   }
   // a spoken answer earlier in the same turn (since the user's last message)
   const spokeBefore = (msgs, i) => { for (let j = i - 1; j >= 0 && msgs[j].role !== 'user'; j--) if (msgs[j].kind === 'speak') return true; return false; };
@@ -290,22 +388,42 @@ export function activate(ide) {
     const p = mine(), s = p.sel;
     const title = el.querySelector('.ag-title'), box = el.querySelector('.ag-msgs'), input = el.querySelector('textarea');
     title.textContent = s ? s.title || s.id : 'No session';
+    drawHead(s);
     input.disabled = !s || s.sub;
     const sb = el.querySelector('.ag-send'); if (sb) sb.disabled = input.disabled || !input.value.trim();
     input.placeholder = !s ? 'Choose a session on the left (Ctrl+Tab 2)' : s.sub ? 'A subagent: read only' : 'A message to the session (Enter; Shift+Enter: a new line)';
     if (!s) { box.innerHTML = '<div class="ag-empty">Choose a session in Agents (Ctrl+Tab, 2)</div>'; return; }
+    if (s.draft) {
+      input.placeholder = 'The first message (Enter starts the session; / — a skill)';
+      const sk = mine().skills;
+      const mode = st.newMode || sk?.default_mode || 'acceptEdits';
+      box.innerHTML = `<div class="ag-new"><b>A new Claude Code session</b> in ${esc(root())}.<br>nspace runs it (claude -p): the chat here is its window; a message while it works reaches it after its next step.
+        Start with <code>/</code> to run a skill.<div class="modes">${(sk?.modes || []).map((m) => `<label><input type="radio" name="ag-mode" value="${esc(m.id)}"${m.id === mode ? ' checked' : ''}><span><b>${esc(m.id)}</b> <span class="d">${esc(m.title)}</span></span></label>`).join('')}</div></div>`;
+      box.querySelectorAll('input[name=ag-mode]').forEach((r) => { r.onchange = () => { st.newMode = r.value; }; });
+      if (!sk) skillsOf().then(() => { if (mine().sel?.draft) drawChat(false); });
+      return;
+    }
     const c = p.chats.get(keyOf(s));
     if (!c) { box.innerHTML = '<div class="ag-empty">…</div>'; pull(); return; }
     const stick = reset || box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
     // the agent's tool calls between two messages: one folded line ("▸ 12 actions"), as a chat reads
     const parts = [];
+    const results = new Map(c.msgs.filter((x) => x.role === 'result').map((x) => [x.call, x]));
     for (let i = 0; i < c.msgs.length;) {
       const m = c.msgs[i];
+      if (m.role === 'result') { i++; continue; }
+      if (m.role === 'static') { parts.push(staticCard(m, results.get(m.call), `st${i}`, c.openTools)); i++; continue; }
       if (m.role === 'tool') {
         let j = i; while (j < c.msgs.length && c.msgs[j].role === 'tool') j++;
         const n = j - i, k = `${i}`;
         parts.push(`<details class="ag-tools" data-k="${k}"${c.openTools?.has(k) ? ' open' : ''}><summary>${n} action${n > 1 ? 's' : ''}: ${esc(c.msgs[j - 1].text.split('  ')[0])}${n > 1 ? '…' : ''}</summary>${c.msgs.slice(i, j).map((x) => `<div class="ag-m tool" title="${esc(x.text)}">${esc(x.text)}</div>`).join('')}</details>`);
         i = j;
+      } else if (m.role === 'walk') {
+        // an answer by showing: its steps as a list, each with a button that shows its place again
+        const where = (x) => (x.file ? `${String(x.file).split(/[\\/]/).pop()}${x.line ? `:${x.line}` : ''}` : x.symbol || '')
+          + (x.viz?.ids?.length ? `${x.file || x.symbol ? ' · ' : ''}◎ ${x.viz.ids.join(', ')}` : '');
+        parts.push(`<ol class="ag-walk">${m.steps.map((x, j) => `<li><button class="ag-wbtn" data-k="${i}" data-s="${j}" title="Show where the agent points at this step">▶</button><div class="ag-wtext">${md(x.say || '')}${where(x) ? `<span class="ag-wat">${esc(where(x))}</span>` : ''}</div></li>`).join('')}</ol>`);
+        i++;
       } else if (m.role === 'viz') {
         parts.push(`<div class="ag-viz"><button class="ag-vbtn" data-viz="${esc(m.id)}"${m.exists ? '' : ' disabled'} title="${m.exists ? 'Open it in the editor\'s bottom panel' : 'not saved (the agent\'s attempt failed, or it was deleted)'}">▶ ${esc(m.title || m.id)}</button><span class="id">${esc(m.id)}${m.exists ? '' : ' · not saved'}</span></div>`);
         i++;
@@ -328,8 +446,21 @@ export function activate(ide) {
       + (c.missing ? '<div class="ag-empty">The transcript is not on this machine</div>' : '')
       + (c.error ? `<div class="ag-empty">${esc(c.error)}</div>` : '');
     if (stick) box.scrollTop = box.scrollHeight;
+    st.downShown?.();
     // the copy button of a message: its text as written (markdown, not the shown HTML)
     box.onclick = (e) => {
+      const w = e.target.closest('.ag-wbtn');
+      if (w) {
+        const x = c.msgs[+w.dataset.k]?.steps?.[+w.dataset.s];
+        if (!x) return;
+        const step = { ...x, message: x.say || '', highlight: true, select: !!(x.select || x.text), id: 'walk', clear: 'walk' };
+        box.querySelectorAll('.ag-wbtn.on').forEach((b) => b.classList.remove('on'));
+        w.classList.add('on');
+        // a step named by its symbol: the service finds its place (the code index), the window shows it
+        (x.file || !x.symbol ? ide.editor.show(step) : ide.backend.tool('editor_show', { steps: [{ ...x, say: undefined, message: x.say }], speak: false }))
+          .catch((err) => ide.ui.toast(`Could not show it: ${err.message || err}`));
+        return;
+      }
       const v = e.target.closest('.ag-vbtn');
       if (v && !v.disabled) { ide.commands.run('viz', { id: v.dataset.viz }); return; }
       const b = e.target.closest('.ag-cp');
@@ -338,10 +469,60 @@ export function activate(ide) {
       if (m) copyText(m.text).then(() => { b.innerHTML = ICON_DONE; b.classList.add('done'); b.title = 'Copied';
         setTimeout(() => { b.innerHTML = ICON_COPY; b.classList.remove('done'); b.title = 'Copy the message'; }, 1200); });
     };
-    box.querySelectorAll('.ag-tools').forEach((d) => d.addEventListener('toggle', () => {
+    box.querySelectorAll('.ag-tools, .ag-st details').forEach((d) => d.addEventListener('toggle', () => {
       c.openTools = c.openTools || new Set();
       d.open ? c.openTools.add(d.dataset.k) : c.openTools.delete(d.dataset.k);
     }));
+  }
+  // ---- a call of the static analysis in the chat, deterministically from its arguments and result
+  const TOOL_NAMES = { static_analyze: '🔬 Static analysis', static_show: '▶ Static scenario shown',
+    static_annotate: '✎ Words of the steps', static_set_put: '⚙ Semantics set' };
+  const list = (v) => (Array.isArray(v) ? v.join(', ') : v);
+  function staticInputs(m) {
+    const a = m.args || {};
+    if (m.tool === 'static_set_put') {
+      const st = a.set || {};
+      const n = (x) => (Array.isArray(x) ? x.length : 0);
+      return [['set', `${st.name || '?'}${a.where ? ` (${a.where})` : ''}`], ['extends', list(st.extends)],
+        ['sites', (st.sites || []).map((x) => `${x.id} (${x.kind})`).join(', ')],
+        ['handlers', n(st.messages?.handlers)], ['commands', n(st.commands?.apply)], ['assumptions', n(st.assumptions)],
+        ['protocols', (st.protocols || []).map((x) => x.name).join(', ')]].filter((x) => x[1]);
+    }
+    if (m.tool === 'static_annotate') {
+      const nt = a.notes || {};
+      return [['scenario', a.id], ['title', nt.title], ['steps', Object.keys(nt.steps || {}).length || '']].filter((x) => x[1]);
+    }
+    if (m.tool === 'static_show') return [['scenario', a.id], ['voice', a.voice === false ? 'no' : 'yes'], ['language', a.lang]].filter((x) => x[1]);
+    return [['scenario', a.title ? `${a.title} (${a.id})` : a.id], ['semantics', a.set], ['language', a.language],
+      ['modules', list(a.modules)], ['files', list(a.files)], ['entries', list(a.entries)], ['protocol', a.protocol],
+      ['from', list(a.start)], ['to', list(a.target)]].filter((x) => x[1]);
+  }
+  function staticResult(m, r) {
+    const res = r?.result?.result ?? r?.result;
+    if (!r) return '';
+    if (m.tool !== 'static_analyze' || !res || typeof res !== 'object' || !res.run) {
+      return `<pre>${esc(typeof res === 'string' ? res : JSON.stringify(r.result, null, 1))}</pre>`;
+    }
+    const s = res.stats || {};
+    const inc = res.incomplete?.counts || {};
+    return `<div class="k">${s.method_contexts} method contexts · graph ${s.graph_nodes} nodes / ${s.graph_edges} edges · ${s.seconds} s`
+      + `${s.messages?.length ? ` · messages: ${esc(s.messages.join(', '))}` : ''}${s.commands?.length ? ` · commands: ${esc(s.commands.join(', '))}` : ''}</div>`
+      + `<ol>${res.run.map((x) => `<li><span class="k">${esc(x.kind)}</span> ${esc(x.id.replace(/^[a-z]+:/, ''))} <span class="at">${esc((x.at || [])[0] || '')}</span></li>`).join('')}</ol>`
+      + (res.edges?.length ? `<details><summary>order: ${res.edges.length} edges</summary><div class="k">${res.edges.map(esc).join('<br>')}</div></details>` : '')
+      + (Object.keys(inc).length ? `<div class="warn">not followed: ${Object.entries(inc).map(([k, n]) => `${esc(k)} ${n}`).join(', ')}</div>` : '');
+  }
+  function staticCard(m, r, k, open) {
+    const err = r?.error || r?.result?.status === 'failed' || r?.result?.error;
+    const stt = !r ? '<span class="stt">…</span>' : err ? '<span class="stt err">✕ failed</span>' : '<span class="stt ok">✓</span>';
+    const rows = staticInputs(m).map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(String(b))}</td></tr>`).join('');
+    const failed = err ? `<div class="warn">${esc(String(r.result?.error || (typeof r.result === 'string' ? r.result : '')).slice(0, 600))}</div>` : '';
+    const res = r && !err ? staticResult(m, r) : '';
+    const shown = m.tool === 'static_show' && !err && r?.result?.result?.id;
+    const det = (key, label, body) => `<details data-k="${key}"${open?.has(key) ? ' open' : ''}><summary>${label}</summary>${body}</details>`;
+    return `<div class="ag-st"><div class="hd"><b>${TOOL_NAMES[m.tool] || esc(m.tool)}</b>${stt}</div><table>${rows}</table>${failed}`
+      + (shown ? `<div class="ag-viz"><button class="ag-vbtn" data-viz="${esc(r.result.result.id)}">▶ ${esc(r.result.result.id)}</button></div>` : '')
+      + (res ? det(`${k}r`, m.tool === 'static_analyze' ? 'steps and order' : 'result', res) : '')
+      + det(`${k}j`, 'JSON', `<pre>${esc(JSON.stringify({ args: m.args, result: r?.result }, null, 1))}</pre>`) + '</div>';
   }
   // Files: what the session's agent sent, by kind (a tab each; now its visualizations)
   async function drawFiles() {
@@ -360,7 +541,7 @@ export function activate(ide) {
     } catch (err) { list.innerHTML = `<div class="empty">${esc(String(err.message || err))}</div>`; }
   }
   ide.views.register('agents.files', {
-    title: 'Files', area: 'right', description: 'what the agent of the chosen session sent: its visualizations',
+    title: 'Files', area: 'right', order: 20, description: 'what the agent of the chosen session sent: its visualizations',
     create(el) {
       el.innerHTML = '<div class="ag-files"><div class="ag-head"><span class="ag-title ttl"></span></div>'
         + '<div class="tabs"><span class="on" data-tab="viz">Visualizations</span></div><div class="list"></div></div>';
@@ -374,6 +555,14 @@ export function activate(ide) {
   });
   async function send(text, to) {
     const p = mine(), s = to ? { id: to } : p.sel;
+    if (s?.draft) {
+      const r = await ide.backend.call('start', { root: root(), text, mode: st.newMode || p.skills?.default_mode });
+      p.sel = { id: r.id, title: r.title };
+      ide.storage.set(`sel:${root()}`, p.sel);
+      ide.agent.use(r.id).catch(() => {});
+      await loadList(); drawChat(true);
+      return r;
+    }
     if (!s || s.sub) throw new Error('no session: choose one in Agents');
     const r = await ide.backend.call('send', { id: s.id, text });
     await pull();
@@ -381,13 +570,13 @@ export function activate(ide) {
   }
 
   ide.views.register('agents.chat', {
-    title: 'Chat', area: 'right', description: 'the chat of the agent session chosen in Agents', switcher: '4',
+    title: 'Chat', area: 'right', order: 10, description: 'the chat of the agent session chosen in Agents', switcher: '4',
     create(el) {
       el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
-        <button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
-        <div class="ag-msgs"></div><div class="ag-input"><textarea rows="3"></textarea><button class="ag-send" title="Send (Enter)">`
+        <button class="tb stop" data-a="hush" title="Stop the agent speaking (Ctrl+Shift+.)" hidden>■</button><button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
+        <div class="ag-mw"><div class="ag-msgs"></div><button class="ag-down" title="To the newest message" hidden><span style="font-size:15px">↓</span>To the newest</button></div><div class="ag-act"></div><div class="ag-input"><div class="ag-sk" hidden></div><textarea rows="3"></textarea><button class="ag-send" title="Send (Enter)">`
         + '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 8h10M8 3.5 12.5 8 8 12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-        + '</button></div><div class="ag-act"></div></div>';
+        + '</button></div></div>';
       st.chat = el;
       const input = el.querySelector('textarea');
       const btn = el.querySelector('.ag-send');
@@ -401,14 +590,50 @@ export function activate(ide) {
         input.value = ''; fit(); input.focus();
         try { await send(t); } catch (err) { input.value = t; fit(); ide.ui.toast(String(err.message || err)); }
       };
-      input.addEventListener('input', fit);
+      // the skills: a list over the input while the message is `/name` (or after ⚡); arrows, Enter / Tab, Esc
+      const pop = el.querySelector('.ag-sk');
+      const sk = { items: [], i: 0, forced: false };
+      const hide = () => { pop.hidden = true; sk.items = []; sk.forced = false; };
+      const pick = (x) => { input.value = `/${x.name} ${input.value.replace(/^\/\S*\s?/, '')}`; hide(); fit(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); };
+      const showSkills = async () => {
+        const m = /^\/([\w:.-]*)$/.exec(input.value);
+        if (!m && !sk.forced) return hide();
+        const q = (m ? m[1] : '').toLowerCase();
+        const all = (await skillsOf()).skills || [];
+        sk.items = all.filter((x) => x.name.toLowerCase().includes(q)).sort((a, b) => (b.name.toLowerCase().startsWith(q)) - (a.name.toLowerCase().startsWith(q)));
+        if (!sk.items.length) { pop.innerHTML = '<div class="it"><span class="d">no such skill</span></div>'; pop.hidden = false; return; }
+        sk.i = Math.min(sk.i, sk.items.length - 1);
+        pop.innerHTML = sk.items.map((x, i) => `<div class="it${i === sk.i ? ' sel' : ''}" data-i="${i}" title="${esc(x.description)}"><span class="nm">/${esc(x.name)}</span><span class="d">${esc(x.description)}</span><span class="w">${esc(x.where)}</span></div>`).join('');
+        pop.hidden = false;
+        pop.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+      };
+      pop.addEventListener('mousedown', (e) => { const it = e.target.closest('[data-i]'); if (it) { e.preventDefault(); pick(sk.items[+it.dataset.i]); } });
+      input.addEventListener('input', () => { fit(); sk.i = 0; showSkills(); });
+      input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) hide(); }, 150));
       input.addEventListener('keydown', (e) => {
+        if (!pop.hidden && sk.items.length) {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { sk.i = (sk.i + (e.key === 'ArrowDown' ? 1 : -1) + sk.items.length) % sk.items.length; showSkills(); e.preventDefault(); return; }
+          if (e.key === 'Enter' || e.key === 'Tab') { pick(sk.items[sk.i]); e.preventDefault(); return; }
+        }
+        if (e.key === 'Escape' && !pop.hidden) { hide(); e.preventDefault(); return; }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
       });
       btn.onclick = submit;
       fit();
       el.querySelector('[data-a=voice]').onclick = () => ide.commands.run('voice');
+      el.querySelector('[data-a=hush]').onclick = (e) => { e.currentTarget.hidden = true; ide.commands.run('voice.stop'); };
       drawChat(true);
+      // Files: a tab beside Chat (once there it stays wherever the user puts it, or closed)
+      if (!ide.storage.get('files-placed', false)) {
+        ide.storage.set('files-placed', true);
+        setTimeout(() => { try { if (!ide.views.isOpen('agents.files')) ide.views.show('agents.files', { focus: false, background: true, keepCollapsed: true }); } catch { /* */ } }, 0);
+      }
+      // ↓: back to the newest message, shown while the chat is scrolled up
+      const box = el.querySelector('.ag-msgs'), down = el.querySelector('.ag-down');
+      const downShown = () => { down.hidden = box.scrollTop + box.clientHeight >= box.scrollHeight - 40; };
+      box.addEventListener('scroll', downShown);
+      st.downShown = downShown;
+      down.onclick = () => { box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }); };
       clearInterval(st.timer);
       st.timer = setInterval(() => { if (st.chat?.offsetParent) pull(); }, 1500);
       return { focus: () => input.focus(), shown: () => { drawChat(true); pull(); },
@@ -434,9 +659,16 @@ export function activate(ide) {
   ide.menus.add('View', 'agents.show');
   ide.backend.on('changed', (d) => { if (d.root === root()) loadList(); });
   ide.events.on('project', () => { loadList(); drawChat(true); });
+  ide.events.on('speech', (sp) => { const b = st.chat?.querySelector('[data-a=hush]'); if (b) b.hidden = sp?.state !== 'speaking'; });
   ide.events.on('voice', (v) => {
     const was = st.voice; st.voice = v;
     if (was?.state !== v?.state) drawChat(false);
-    if (v?.state === 'idle' && was && was.state !== 'idle') pull();     // the message is in the inbox now: read it at once
+    if (v?.state === 'idle' && was && was.state !== 'idle') {
+      // the message is in the inbox now: read it at once; if the session cannot get it, no waiting beeps
+      pull().then(() => {
+        const p = mine(), c = p.sel && p.chats.get(keyOf(p.sel));
+        if (v.heard && c && (c.delivery === 'none' || c.delivery === 'restart') && c.queued?.length) ide.agent.undeliverable('The session cannot get the message now: nspace is not connected in it (see the chat)');
+      }).catch(() => {});
+    }
   });
 }

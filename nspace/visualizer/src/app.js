@@ -119,7 +119,7 @@
   const INTRO_SECONDS = engine.TIMING.intro;     // one actor of the intro without voice-over, at 1×
   const VOICE_PAUSE = engine.TIMING.voicePause;  // silence after the voice-over before the next step
   const SPEEDS = [0.25, 0.5, 1, 1.25, 1.5, 2, 4];
-  const scenarios = (O.bundle ? (global.EXECVIZ_SCENARIOS || []) : []).slice().concat(Array.isArray(O.scenarios) ? O.scenarios : []);
+  const scenarios = Array.isArray(O.scenarios) ? O.scenarios.slice() : [];
 
   const SAY_SECONDS = 3;   // a phrase of the narration without voice-over, at 1×
   const st = { idx: 0, model: null, L: null, pos: 0, sp: 0, story: [], say: null, alt: null, single: null, narr: 'inline', playing: false, speed: 1, mode: '3d', view3d: null, last: 0, errors: [], stepMode: false, voiceOn: true, voice: null, audioK: null, ip: 0, autoZoom: true, view2d: null, hb: 'auto', hb3d: false };
@@ -321,7 +321,8 @@
   const slotU = (t, i, len) => (isSay(i) ? Math.min(1, t / len) : engine.stepU(t, len, Math.min(animLen() * phaseK(i), len)));
   const TRANSITION_LEAD = 1.25;  // s before the end of a step (at 1×): its transition (350 ms blink + 500 ms ring onto the tab + 350 ms tab blink, or a 350 ms scroll)
   // the code view's transition runs at the playback speed, like the steps and the voice
-  const transOpts = () => ({ blink: 350 / st.speed, ring: 500 / st.speed, tab: 350 / st.speed, scroll: 350 / st.speed });
+  // the call that leads on is held long enough to be seen (800 ms) before the code moves on
+  const transOpts = () => ({ blink: 800 / st.speed, ring: 500 / st.speed, tab: 350 / st.speed, scroll: 350 / st.speed });
   const animLen = () => (SECONDS_PER_STEP * engine.TRANSITION) / st.speed;
   // keep the audio in step with the position: playing while the voice of the current step lasts
   // The step clock waits for its audio to actually start (st.voiceWait), so the first word is never cut.
@@ -634,6 +635,50 @@
   listen(global, 'mouseup', () => { drag = null; });
   v2.addEventListener('dblclick', () => resetView());
   $('.ev-view3d').addEventListener('dblclick', () => resetView());
+  // a click on the scene (not a drag that turns it): what it hit, for the host ("pick": a block, a link, a message,
+  // with its name and where the run is) - the IDE gives it to the agent with what the user says at that moment
+  let downAt = null;
+  for (const el of [$('.ev-view3d'), $('.ev-view2d')]) {
+    el.addEventListener('pointerdown', (e) => { downAt = { x: e.clientX, y: e.clientY }; });
+    el.addEventListener('pointerup', (e) => {
+      if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5 || !st.model || !st.lastFr) return;
+      let hit = null;
+      if (st.mode === '3d' && st.view3d) hit = st.view3d.pick(e.clientX, e.clientY);
+      else if (st.mode === '2d') {
+        const g = e.target.closest && e.target.closest('[data-msg],[data-link],[data-id]');
+        if (g) hit = g.dataset.msg ? { kind: 'message', id: g.dataset.msg } : g.dataset.link ? { kind: 'link', id: g.dataset.link } : { kind: 'entity', id: g.dataset.id };
+      }
+      if (hit && st.mode === '3d' && st.view3d && st.view3d.glint && (hit.kind === 'actor' || hit.kind === 'object')) st.view3d.glint(hit.id, hit.frame);
+      if (hit) emit('pick', pickInfo(hit, st.lastFr));
+    });
+  }
+  // the pointer over the 3D scene: the block under it brightens (not while a button turns the scene)
+  let hoverT = 0;
+  $('.ev-view3d').addEventListener('pointermove', (e) => {
+    if (e.buttons || st.mode !== '3d' || !st.view3d || !st.view3d.hover) return;
+    if (hoverT) return;
+    hoverT = requestAnimationFrame(() => { hoverT = 0; st.view3d.hover(e.clientX, e.clientY); });
+  });
+  $('.ev-view3d').addEventListener('pointerleave', () => { if (st.view3d && st.view3d.hover) st.view3d.hover(null); });
+  function pickInfo(hit, fr) {
+    const ent = (id) => fr.ents.find((x) => x.id === id);
+    const nm = (id) => (ent(id) && ent(id).name) || id;
+    const out = { kind: hit.kind, id: hit.id, scenario: st.model.meta.id || null, title: st.model.meta.title || null,
+      step: fr.introText != null ? 0 : fr.caption, version: st.alt ? st.branch : null, view: st.mode, ...(hit.frame ? { frame: true } : {}) };
+    if (hit.kind === 'message') {
+      const m = fr.msgs.find((x) => x.id === hit.id) || {};
+      Object.assign(out, { label: m.label, from: m.from, to: m.to, fromName: nm(m.from), toName: nm(m.to), status: m.status, response: m.rr === 'response' });
+    } else if (hit.kind === 'link') {
+      const l = fr.links.find((x) => x.id === hit.id) || {};
+      Object.assign(out, { linkType: l.type, label: l.label || null, from: l.from, to: l.to, fromName: nm(l.from), toName: nm(l.to) });
+    } else {
+      const e = ent(hit.id) || {};
+      Object.assign(out, { kind: e.kind === 'actor' ? 'actor' : 'object', name: e.name, entityType: e.type, state: e.state || null });
+    }
+    const step = fr.step || null;
+    if (step && step.text) out.stepText = step.text;
+    return out;
+  }
 
   function changeSpeed(d) {
     const i = Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(st.speed) + d));
@@ -657,6 +702,7 @@
   }
 
   function load(i) {
+    st.points = [];
     st.idx = i; sel.value = String(i);
     const res = dsl.compile(scenarios[i]);
     showErrors(res.errors);
@@ -670,7 +716,7 @@
     st.single = null;
     st.narr = O.narration || store.get('narration') || (st.alt ? dsl.narrationMode(st.alt) : 'inline');
     buildStory();
-    st.pos = 0; st.ip = 0; st.sp = 0; st.say = null; st.playing = false; st.stopAt = null;
+    st.pos = 0; st.ip = 0; st.sp = 0; st.say = null; st.playing = false; st.stopAt = null; resultsBack();
     $('.ev-scrub').max = String(total());
     const meta = st.model.meta;
     root.dataset.kind = st.diff ? 'diff' : meta.kind;
@@ -849,36 +895,41 @@
     if (have) { dv.setSource(have); return; }
     dv.setSource(null);
     dv.message(`loading the code of ${id}…`);
-    if (srcTried[id]) { dv.message(`no code for ${id}: run node tools/bundle.js (it writes scenarios/${id}.src.js from the scenario's "source")`); return; }
+    if (srcTried[id]) { dv.message(`no code for ${id}: run node tools/srcfile.js ${id} (it writes scenarios/${id}.src.js from the scenario's "source")`); return; }
     srcTried[id] = true;
     const s = document.createElement('script');
     s.src = fresh(url(`scenarios/${encodeURIComponent(id)}.src.js`), Date.now().toString(36));
     s.onload = () => { if (st.model && st.model.meta.id === id) { dv.setSource((global.EXECVIZ_SRC || {})[id]); st.dvKey = null; draw(0); } };
-    s.onerror = () => { s.remove(); dv.message(`no code for ${id}: run node tools/bundle.js (it writes scenarios/${id}.src.js from the scenario's "source")`); };
+    s.onerror = () => { s.remove(); dv.message(`no code for ${id}: run node tools/srcfile.js ${id} (it writes scenarios/${id}.src.js from the scenario's "source")`); };
     document.head.appendChild(s);
   }
+  // a scenario tied to code: a diff (its own code panel, and the host's editor), or any scenario whose steps name
+  // their code ("code", "transition"): the host's editor walks it as the panel would (code-panel=external)
+  const codeWalk = () => !!(st.model && (st.diff || st.model.steps.some((x) => (x.code && x.code.length) || x.transition)));
   function drawCode(fr) {
-    if (!st.diff) return;
+    if (!codeWalk()) return;
     const step = fr.caption && fr.introText == null ? st.model.steps[fr.caption - 1] : null;
     const key = st.branch + ':' + (step ? fr.caption : 0);
     if (st.dvKey === key) return;
     const prev = st.dvKey;
     st.dvKey = key;
     // the transition into this step already played at the end of the previous one (while playing)
-    if (st.transFired === key) { st.transFired = null; dv.show(step ? step.code : [], key); return; }
+    if (st.transFired === key) { st.transFired = null; if (st.diff) dv.show(step ? step.code : [], key); return; }
     st.transFired = null;
     // one step forward (→, or play when the end of the step was missed): the previous step's transition leads here
     const m = /^([\w-]+):(\d+)$/.exec(prev || '');
-    if (step && m && m[1] === st.branch && +m[2] === fr.caption - 1 && fr.caption >= 2) {
+    if (step && m && m[1] === String(st.branch) && +m[2] === fr.caption - 1 && fr.caption >= 2) {
       const from = st.model.steps[fr.caption - 2];
       if (from.transition) { runTransition(fr.caption - 1, key); return; }
     }
-    dv.show(step ? step.code : [], key);
+    if (st.diff) dv.show(step ? step.code : [], key);
     if (step) codeOut('step', fr.caption);
   }
 
+  function resultsBack() { clearTimeout(st.resultsTimer); if (st.resultsGone) { st.resultsGone = false; st.redraw = Math.max(st.redraw || 0, 1); } }
   function toggle() {
     if (!st.model) return;
+    resultsBack();
     if (G() >= total()) { setG(0); stopAudio(); }
     st.playing = !st.playing;
     // step mode: play only to the end of the current step (an intro item is a step too)
@@ -886,6 +937,7 @@
   }
   function stepBy(d) {
     if (!st.model) return;
+    resultsBack();
     const was = st.playing;
     const g = G();
     const k = d > 0 ? Math.min(total(), Math.floor(g + 1e-6) + 1) : Math.max(0, Math.ceil(g - 1e-6) - 1);
@@ -897,7 +949,7 @@
     else seek(k);
   }
   // p: position on the whole timeline (intro items first, then the steps)
-  function seek(p, stop) { if (!st.model) return; stopAudio(); if (st.transFired) { st.transFired = null; st.dvKey = null; } setG(p); if (stop) st.playing = false; st.stopAt = null; draw(0); }
+  function seek(p, stop) { if (!st.model) return; resultsBack(); stopAudio(); if (st.transFired) { st.transFired = null; st.dvKey = null; } setG(p); if (stop) st.playing = false; st.stopAt = null; draw(0); }
 
   function setMode(m) {
     if (m === 'term' && !st.viewTerm) {
@@ -949,6 +1001,7 @@
     if (wEl._h !== wh) { wEl.innerHTML = wh; wEl._h = wh; wEl.hidden = !wh; }
     const vio = fr.violations;
     const vEl = $('.ev-violations');
+    vEl.classList.toggle('gone', !!st.resultsGone);
     const vh = vio.map((v) => `<div class="v">⚠ ${esc(v.text)}</div>`).join('') + (fr.successes || []).map((v) => `<div class="s">✓ ${esc(v.text)}</div>`).join('');
     if (vEl._h !== vh) { vEl.innerHTML = vh; vEl._h = vh; }
     const notes = fr.notes.map((x) => `<div class="note">ℹ ${esc(x.text)}</div>`).join('');
@@ -973,6 +1026,7 @@
     const fr = engine.frameAt(st.model, st.L, st.pos);
     const ik = introShown();
     if (ik >= 0) { const it = st.model.intro[ik]; fr.highlight = it.id; fr.introText = it.text; fr.introK = ik; }
+    if (st.points && st.points.length) fr.points = st.points;
     if (!st.autoZoom || ik >= 0) { fr.view = null; fr.zoom = null; }   // the intro shows the whole scene
     drawHB(fr);
     drawCode(fr);
@@ -1009,7 +1063,7 @@
       // a change: at the end of a step its transition plays (the call blinks, the code view moves to the next step),
       // when the story goes on with the next step of the same run
       const s = st.story[i], nx = st.story[i + 1];
-      if (st.diff && st.sp < i + 1 && s && s.t === 'step' && nx && nx.t === 'step' && nx.run === s.run && nx.k === s.k + 1 && len - t <= TRANSITION_LEAD / st.speed) {
+      if (codeWalk() && st.sp < i + 1 && s && s.t === 'step' && nx && nx.t === 'step' && nx.run === s.run && nx.k === s.k + 1 && len - t <= TRANSITION_LEAD / st.speed) {
         const k = s.k, step = st.model.steps[k], nextKey = st.branch + ':' + (k + 2);
         if (step.transition && st.transFired !== nextKey && st.dvKey === st.branch + ':' + (k + 1)) {
           st.transFired = nextKey;
@@ -1017,7 +1071,13 @@
         }
       }
       if (st.stopAt != null && G() >= st.stopAt) { setG(st.stopAt); st.playing = false; st.stopAt = null; }
-      if (st.sp >= n) { st.sp = n; applySlot(); st.playing = false; emit('ended', { scenario: st.model.meta.id || null, version: st.alt ? st.branch : null }); }
+      if (st.sp >= n) {
+        st.sp = n; applySlot(); st.playing = false; emit('ended', { scenario: st.model.meta.id || null, version: st.alt ? st.branch : null });
+        // the results (violations, claims) after the run has played to its end: a few seconds, then they go, not to
+        // cover the scene; any move (a seek, a step, play) brings them back
+        clearTimeout(st.resultsTimer);
+        st.resultsTimer = setTimeout(() => { st.resultsGone = true; st.redraw = Math.max(st.redraw || 0, 1); }, 4000);
+      }
     }
     syncVoice();
     // a still scene is not drawn again: only while playing, while something moves (the view flying back, the
@@ -1069,17 +1129,20 @@
   }
   // the code of a change for an editor host: the step's lines, then on a transition the call and the next step's lines
   function codeOut(phase, k) {
-    if (!st.diff || !st.model) return;
+    if (!codeWalk()) return;
     const steps = st.model.steps, id = st.model.meta.id;
-    emit('code', strip(embed.codeEvent({ phase, k, step: steps[k - 1], next: steps[k], version: st.branch, id, src: (global.EXECVIZ_SRC || {})[id], source: st.diff.source })));
+    const shown = phase === 'transition-go' ? steps[k] : steps[k - 1];
+    if (shown && shown.code && shown.code[0]) st.codeFile = shown.code[0].file;
+    emit('code', strip(embed.codeEvent({ phase, k, step: steps[k - 1], next: steps[k], version: st.branch, id, src: (global.EXECVIZ_SRC || {})[id],
+      source: st.diff ? st.diff.source : st.model.meta.source, diff: !!st.diff })));
   }
   const strip = (m) => { const o = Object.assign({}, m); delete o.type; return o; };
   let goT = 0;
   function runTransition(k, key) {   // k: the step (1-based) whose transition leads to step k + 1
     const s = st.model.steps;
     clearTimeout(goT);
-    const o = transOpts(), was = dv.file, to = (s[k].code || [])[0];
-    dv.transition(s[k - 1].transition, s[k].code, key, o);
+    const o = transOpts(), was = st.diff ? dv.file : st.codeFile, to = (s[k].code || [])[0];
+    if (st.diff) dv.transition(s[k - 1].transition, s[k].code, key, o);
     codeOut('transition-blink', k);
     // the editor moves on when the panel does: after the blink, and in another file after the ring and the tab blink
     const other = to && was && String(was).split('/').pop() !== String(to.file).split('/').pop();
@@ -1100,6 +1163,8 @@
         .then((sc) => loadAny(sc))
         .catch((err) => { showErrors([String(err.message || err)]); emit('error', { message: String(err.message || err) }); return false; });
     }
+    // an id: its file in the data folder (scenarios/<ID>.json)
+    if (/^[A-Za-z0-9_.-]+$/.test(at[0]) && at[1] == null) return loadAny(`scenarios/${encodeURIComponent(at[0])}.json`);
     showErrors([`no scenario "${s}"`]); emit('error', { message: `no scenario "${s}"` });
     return Promise.resolve(false);
   }
@@ -1147,6 +1212,13 @@
     next: () => stepBy(1),
     prev: () => stepBy(-1),
     seek: (k) => seekStep(k),
+    point: (ids, step) => {
+      if (step != null && st.model) seekStep(+step);
+      st.points = (ids || []).map(String).filter(Boolean);
+      st.redraw = Math.max(st.redraw || 0, 2);
+      const known = st.model ? st.points.filter((id) => st.model.decl[id]) : [];
+      return { pointed: known, unknown: st.points.filter((id) => !known.includes(id)) };
+    },
     setVersion: (v) => { setBranch(v === 'now' ? 'baseline' : v); return st.branch; },
     setAlternative: (v) => { setBranch(v === 'now' ? 'baseline' : v); return st.branch; },
     setNarration: (m) => { setNarration(m); return narrState(); },

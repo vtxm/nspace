@@ -44,6 +44,8 @@
 .execviz .ev-caption { text-shadow: 0 1px 2px #000; background: rgba(6, 14, 22, .88); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; max-width: 900px; font-size: 14px; color: #e6f5ff; backdrop-filter: blur(4px); }
 .execviz .ev-caption.result { border-color: var(--bad); box-shadow: 0 0 18px rgba(255, 60, 80, .25); }
 .execviz .ev-caption.result.normal { border-color: var(--good); box-shadow: 0 0 18px rgba(70, 224, 140, .25); }
+.execviz .ev-violations { transition: opacity .8s; }
+.execviz .ev-violations.gone { opacity: 0; pointer-events: none; }
 .execviz .ev-violations .s { background: rgba(6, 34, 20, .85); color: #c9f7dc; border: 1px solid var(--good); border-radius: 8px; padding: 6px 10px; margin-top: 4px; }
 .execviz .ev-violations .v { background: rgba(40, 6, 12, .85); color: #ffc7cd; border: 1px solid var(--bad); border-radius: 8px; padding: 6px 10px; margin-top: 4px; }
 .execviz .ev-what { background: rgba(4, 10, 16, .88); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px 7px; max-width: 900px; max-height: 30vh; overflow: auto; pointer-events: auto; backdrop-filter: blur(4px); text-shadow: 0 1px 2px #000; }
@@ -296,6 +298,7 @@
 .execviz .ev-runs { position: absolute; right: 12px; top: 10px; z-index: 3; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .execviz .ev-runs[hidden] { display: none; }
 .execviz[data-code="1"] .ev-runs { top: calc(var(--dvh) + 10px); }
+.execviz[data-codepanel="external"] .ev-runs { top: 10px; }        /* the code is in the host's editor: the field starts at the top */
 .execviz .ev-runchips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .execviz .chip { --c: var(--base); display: inline-flex; align-items: center; gap: 6px; border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); background: rgba(8, 14, 22, .82); color: color-mix(in srgb, var(--c) 70%, #c8d2dc); border-radius: 999px; padding: 5px 11px; font: 12px ui-sans-serif, system-ui, sans-serif; cursor: pointer; opacity: .72; transition: opacity .2s, background .2s, box-shadow .2s; }
 .execviz .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); opacity: .6; }

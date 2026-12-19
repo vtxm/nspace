@@ -16,7 +16,9 @@ description: Work with the nspace workspace service - bind the session, handle "
    - `reply_with=speak`: see the skill `nspace-voice`.
    - otherwise do what it asks; `inbox_ack([N])` when done.
 4. When the user wants you to react to nspace while you are idle (review threads, voice), start
-   `python -m nspace listen --session <id>` with the Monitor tool; each output line is one message.
+   `python -m nspace listen --session <id> --once` as a background Bash command (run_in_background; not Monitor, which
+   expires every 30 minutes): it exits with the next messages, one a line, which wakes you; read its output file,
+   handle them, start it again. Silently: no word to the user about the listener.
 5. Keep your session findable: the ticket key in the session name, or `session_link_ticket(ticket)`.
 6. To extend nspace or the nspace IDE (tools, windows, commands): the skill `nspace-plugin-dev` (`plugin_scaffold` →
    edit → `plugin_check` / `plugin_logs`; the reference is `plugin_api`). Drive the IDE with `ide_command` / `ide_view`.

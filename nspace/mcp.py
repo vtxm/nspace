@@ -93,7 +93,7 @@ class McpServer:
                 want = params.get("protocolVersion")
                 return _ok(mid, {
                     "protocolVersion": want if want in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-                    "capabilities": {"tools": {"listChanged": False}},
+                    "capabilities": {"tools": {"listChanged": True}},
                     "serverInfo": {"name": "nspace", "version": __version__},
                     "instructions": INSTRUCTIONS,
                 }), sid

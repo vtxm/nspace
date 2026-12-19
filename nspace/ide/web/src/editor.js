@@ -11,7 +11,7 @@ import {
   toggleComment, selectParentSyntax, undo, redo,
 } from '@codemirror/commands';
 import {
-  syntaxHighlighting, indentOnInput, bracketMatching, foldGutter, foldKeymap, StreamLanguage, indentUnit,
+  syntaxHighlighting, indentOnInput, bracketMatching, foldGutter, foldKeymap, StreamLanguage, indentUnit, syntaxTree,
 } from '@codemirror/language';
 import { searchKeymap, highlightSelectionMatches, search, openSearchPanel } from '@codemirror/search';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, completeAnyWord, startCompletion } from '@codemirror/autocomplete';
@@ -264,7 +264,7 @@ export class Editor {
   /**
    * opts: {doc, language, readOnly, onChange(view), onCursor({line, col, selection}), onCtrlClick({line, col}),
    *        onMarkClick(line), keys: [{key, run}] (editor-local bindings), wrap,
-   *        onGutterMenu(line, event, blameOn) (right click right of the line numbers), onBlameClick(row)}
+   *        onGutterMenu(line, event, blameOn) (right click right of the line numbers), onBlameClick(row, event): a click; Ctrl+click}
    */
   constructor(parent, opts = {}) {
     this.opts = opts;
@@ -331,7 +331,7 @@ export class Editor {
           const b = view.state.field(blameField);
           if (e.button !== 0 || !b || !opts.onBlameClick) return false;
           const r = b.rows[view.state.doc.lineAt(line.from).number - 1];
-          if (r?.hash) opts.onBlameClick(r);
+          if (r?.hash) opts.onBlameClick(r, e);
           return !!r?.hash;
         },
       },
@@ -528,6 +528,59 @@ export class Editor {
     });
   }
 
+  /** Select a range as a hand with the mouse would: the selection grows from its first character to its last over
+   * ms (an agent shows the text it talks about). `text` instead of end_line/end_col: that text, found from the line on. */
+  selectAnimated({ line, col, end_line, end_col, text }, ms = 350) {
+    const d = this.view.state.doc;
+    let from = this.pos(line, col || 1), to;
+    if (text) {
+      const at = d.sliceString(this.pos(line, 1)).indexOf(text);
+      if (at < 0) return false;
+      from = this.pos(line, 1) + at; to = from + text.length;
+    } else to = end_line ? (end_col ? this.pos(end_line, end_col) : this.lineEnd(end_line)) : (col ? from : this.lineEnd(line));
+    if (!col && !text) from = this.pos(line, 1) + (d.line(line).text.length - d.line(line).text.trimStart().length);
+    cancelAnimationFrame(this._sel || 0);
+    // shown even while the focus is elsewhere (the chat the user clicked in), until the user works in the editor
+    const root = this.view.dom;
+    root.classList.add('agent-sel');
+    const off = () => { root.classList.remove('agent-sel'); root.removeEventListener('mousedown', off, true); root.removeEventListener('keydown', off, true); };
+    root.addEventListener('mousedown', off, true); root.addEventListener('keydown', off, true);
+    const t0 = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / ms);
+      this.view.dispatch({ selection: EditorSelection.single(from, Math.round(from + (to - from) * k)) });
+      if (k < 1) this._sel = requestAnimationFrame(step);
+    };
+    this.view.dispatch({ selection: EditorSelection.cursor(from) });
+    this._sel = requestAnimationFrame(step);
+    return { from: this.lineCol(from), to: this.lineCol(to) };
+  }
+
+  /** Scroll smoothly (ms, ease in-out) so that a line comes to the middle: a step of code within the same file. */
+  smoothReveal(line, ms = 350) {
+    const pos = this.pos(line, 1);
+    this.view.dispatch({ selection: EditorSelection.cursor(pos) });
+    slide(this.view, pos, ms);
+  }
+
+  /** Is the line on screen now (the user sees it without scrolling)? */
+  lineVisible(line) { return posVisible(this.view, this.pos(line, 1)); }
+
+  /** The lines of the method (function, constructor) that contains a line, by the syntax tree; null when the language
+   * has no tree or the line is outside any. */
+  methodAt(line) {
+    const st = this.view.state, tree = syntaxTree(st);
+    if (!tree || !tree.length) return null;
+    const ln = st.doc.line(Math.max(1, Math.min(st.doc.lines, line)));
+    const at = ln.from + Math.max(0, ln.text.length - ln.text.trimStart().length);
+    for (let n = tree.resolveInner(at, 1); n; n = n.parent) {
+      if (/^(Method|Constructor|Function)(Declaration|Definition|Expression)?$|^FunctionDecl|^ArrowFunction$/.test(n.name)) {
+        return { line: st.doc.lineAt(n.from).number, end_line: st.doc.lineAt(n.to).number };
+      }
+    }
+    return null;
+  }
+
   /** Highlight lines (whole: true) or a range, with an optional note after the first line. */
   highlight(id, { line, col, end_line, end_col }, message = '', kind = 'focus') {
     const whole = !col;
@@ -652,6 +705,37 @@ function chunkKinds(getChunks, side) {
   });
 }
 
+// the element that scrolls a view: its own scroller, or (a merge view: both sides scroll together) an ancestor
+function scrollerOf(v) {
+  for (let e = v.scrollDOM; e && e !== document.body; e = e.parentElement) {
+    if (e.scrollHeight > e.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)) return e;
+  }
+  return v.scrollDOM;
+}
+function posVisible(v, pos) {
+  const c = v.coordsAtPos(pos);
+  if (!c) return false;
+  const r = scrollerOf(v).getBoundingClientRect();
+  return c.top >= r.top - 1 && c.bottom <= r.bottom + 1;
+}
+// slide the view (ms, ease in-out) so that pos comes to the middle
+function slide(v, pos, ms = 350) {
+  const sc = scrollerOf(v);
+  const c = v.coordsAtPos(pos), r = sc.getBoundingClientRect();
+  const block = v.lineBlockAt(pos);
+  const y = c ? c.top - r.top + sc.scrollTop : block.top + (v.documentTop - sc.getBoundingClientRect().top + sc.scrollTop);
+  const to = Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, y + block.height / 2 - sc.clientHeight / 2));
+  const from = sc.scrollTop, t0 = performance.now();
+  cancelAnimationFrame(sc._slide || 0);
+  if (!ms || Math.abs(to - from) < 2) { sc.scrollTop = to; return; }
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / ms), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+    sc.scrollTop = from + (to - from) * e;
+    if (k < 1) sc._slide = requestAnimationFrame(step);
+  };
+  sc._slide = requestAnimationFrame(step);
+}
+
 export async function createMerge(parent, { left, right, language, editable = false, onChange }) {
   const { MergeView, goToNextChunk, goToPreviousChunk, getChunks } = await import('@codemirror/merge');
   const ext = await loadLanguage(language);
@@ -708,10 +792,16 @@ export async function createMerge(parent, { left, right, language, editable = fa
     v.dispatch({ effects: setHighlight.of({ id, from, to, message: '', kind, whole }) });
   };
   const unmark = (id) => { for (const v of [mv.a, mv.b]) v.dispatch({ effects: setHighlight.of(id ? { id, clear: true } : { clearAll: true }) }); };
-  const show = (s, line) => { const v = viewOf(s); v.dispatch({ effects: EditorView.scrollIntoView(posOf(v, line, 1), { y: 'center' }) }); };
+  // ms: slide there (the next step of the same file), else at once
+  const show = (s, line, ms = 0) => {
+    const v = viewOf(s);
+    if (ms) slide(v, posOf(v, line, 1), ms);
+    else v.dispatch({ effects: EditorView.scrollIntoView(posOf(v, line, 1), { y: 'center' }) });
+  };
+  const visible = (s, line) => posVisible(viewOf(s), posOf(viewOf(s), line, 1));
   return {
     view: mv,
-    mark, unmark, show,
+    mark, unmark, show, visible,
     next: () => go(1),
     prev: () => go(-1),
     first: () => edge(false),

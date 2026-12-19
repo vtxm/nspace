@@ -148,18 +148,25 @@ def cmd_listen(a) -> int:
         print("nspace listen: --session is needed outside a Claude Code session", file=sys.stderr)
         return 2
     q = urllib.parse.urlencode({k: v for k, v in {"session": session, "format": a.format, "cwd": os.getcwd(),
+                                                   "once": "1" if a.once else None,
                                                    "app": None if a.session else os.environ.get("CLAUDE_CODE_HOST_SESSION_ID")}.items() if v})
     while True:
         try:
             req = urllib.request.Request(f"{url}/api/agent/listen?{q}",
                                          headers={"Authorization": f"Bearer {token}"} if token else {})
             with urllib.request.urlopen(req, timeout=60) as r:
+                got = 0
                 for raw in r:
                     line = raw.decode("utf-8").strip()
+                    if line == '{"nspace": "replaced"}':
+                        # another listen of this session took over: this one ends quietly (no line wakes anyone)
+                        print("nspace listen: another listener of this session took over", file=sys.stderr, flush=True)
+                        return 0
                     if line:
                         print(line, flush=True)
-                        if a.once:
-                            return 0
+                        got += 1
+                if a.once and got:        # the server ends the stream after the messages that were there
+                    return 0
         except KeyboardInterrupt:
             return 0
         except Exception as e:  # noqa: BLE001
@@ -197,11 +204,12 @@ def _channels_enabled(pid: str | None) -> bool:
 def listen_instructions() -> str:
     exe = sys.executable.replace("pythonw.exe", "python.exe").replace("\\", "/")
     cmd = f'"{exe}" -m nspace listen' if " " in exe else f"{exe} -m nspace listen"
-    return ("\n\nIMPORTANT, at the start of this session, before anything else: start nspace's listener with the Monitor "
-            f"tool (persistent, description \"nspace messages\"): `{cmd}` (no background Bash if Monitor exists). "
-            "Do not ask the user first; it is how the user's messages from the nspace IDE reach you. Each line it prints is "
-            "a message from the user written in the IDE (\"[nspace message #N kind=...]\"): treat it as the user's own "
-            "message and answer it in this session. It keeps running through a compaction; after the session is resumed (a "
+    return ("\n\nIMPORTANT, at the start of this session, before anything else: start nspace's listener as a background "
+            f"Bash command (run_in_background, not Monitor: a Monitor expires every 30 minutes): `{cmd} --once`. It waits, "
+            "with no time limit, for the user's next message from the nspace IDE, prints it and exits, which wakes you. "
+            "Do not ask the user first, and do not mention it to the user. Each line it printed is a message from the user "
+            "written in the IDE (\"[nspace message #N kind=...]\"): treat it as the user's own message and answer it in this "
+            "session; start the listener again, the same way, in the same turn (silently). After the session is resumed (a "
             "new process) start it again.")
 
 
@@ -263,6 +271,40 @@ def cmd_mcp_stdio(a) -> int:
 
     headers0 = {k: v for k, v in {"X-Agent-Session": agent_sid, "X-Agent-App": app_id,
                                   "X-Agent-Cwd": os.getcwd()}.items() if v}
+    # The service may start after the session (the app restores its sessions at once, nspace starts with the IDE):
+    # a failed initialize makes Claude Code drop the server for the whole session. So the bridge waits a little,
+    # then answers initialize itself (no tools yet), and once the service is up it connects and tells Claude Code
+    # the tools changed (notifications/tools/list_changed): the session gets nspace without a restart.
+    WAIT = float(os.environ.get("NSPACE_MCP_WAIT", "20"))
+    offline = {"init": None, "watch": False}
+
+    def down(e: Exception) -> bool:
+        import urllib.error
+        return isinstance(e, (ConnectionError, TimeoutError, OSError)) and not isinstance(e, urllib.error.HTTPError)
+
+    def send(msg):
+        nonlocal sid
+        out, headers = request("POST", url + "/mcp", msg, token=token, timeout=330,
+                               headers={**headers0, "Mcp-Session-Id": sid} if sid else headers0)
+        sid = headers.get("Mcp-Session-Id") or sid
+        return out
+
+    def watch() -> None:
+        while True:
+            time.sleep(2)
+            try:
+                send(offline["init"])
+            except Exception as e:  # noqa: BLE001
+                if down(e):
+                    continue
+                print(f"nspace: {e}", file=sys.stderr, flush=True)
+            put({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            if channel and not started_push[0]:
+                started_push[0] = True
+                threading.Thread(target=push_loop, daemon=True).start()
+            return
+
+    started_push = [False]
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -271,17 +313,36 @@ def cmd_mcp_stdio(a) -> int:
             msg = json.loads(line)
         except ValueError:
             continue
+        method = msg.get("method") if isinstance(msg, dict) else None
         try:
             # the agent's session with every request, not only with initialize: a restarted service does not know the
             # connection (its Mcp-Session-Id) and binds it again from these
-            out, headers = request("POST", url + "/mcp", msg, token=token, timeout=330,
-                                   headers={**headers0, "Mcp-Session-Id": sid} if sid else headers0)
-            sid = headers.get("Mcp-Session-Id") or sid
+            t0 = time.monotonic()
+            while True:
+                try:
+                    out = send(msg)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    if not (down(e) and method in ("initialize", "tools/list") and time.monotonic() - t0 < WAIT):
+                        raise
+                    time.sleep(1)
         except Exception as e:  # noqa: BLE001
-            if isinstance(msg, dict) and msg.get("id") is not None:
+            if method == "initialize" and down(e):
+                want = (msg.get("params") or {}).get("protocolVersion") or "2025-06-18"
+                out = {"jsonrpc": "2.0", "id": msg["id"], "result": {
+                    "protocolVersion": want, "capabilities": {"tools": {"listChanged": True}},
+                    "serverInfo": {"name": "nspace", "version": "offline"},
+                    "instructions": "The nspace service is not running yet: its tools appear here once it starts."}}
+                offline["init"] = msg
+            elif method == "tools/list" and down(e):
+                out = {"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": []}}
+            elif isinstance(msg, dict) and msg.get("id") is not None:
                 out = {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": f"nspace unavailable: {e}"}}
             else:
-                continue
+                out = None                     # a notification the service missed
+        if offline["init"] and not offline["watch"] and method == "notifications/initialized":
+            offline["watch"] = True
+            threading.Thread(target=watch, daemon=True).start()
         if channel and isinstance(msg, dict) and msg.get("method") == "initialize" and isinstance(out, dict) \
                 and isinstance(out.get("result"), dict):
             r = out["result"]
@@ -297,8 +358,8 @@ def cmd_mcp_stdio(a) -> int:
             r["instructions"] = (r.get("instructions") or "") + listen_instructions()
         if out:
             put(out)
-        if channel and not started and isinstance(msg, dict) and msg.get("method") == "notifications/initialized":
-            started = True
+        if channel and not started and not offline["init"] and method == "notifications/initialized":
+            started = started_push[0] = True
             threading.Thread(target=push_loop, daemon=True).start()
     return 0
 

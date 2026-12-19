@@ -200,6 +200,8 @@ $('#st-screens').onclick = (e) => {
 };
 const host = new PluginHost({
   call, dock, screens, actions: actionsApi, menus: menusApi,
+  point: (what) => pointing.mark(what),
+  undeliverable: (why) => { cue.stop(); if (why) status(why); },
   appearance: { get: () => appearance.get(), set: (p) => appearance.set(p), themes: () => THEMES.slice() },
   ui: {
     toast, status, contextMenu,
@@ -225,23 +227,37 @@ const host = new PluginHost({
     }),
   },
   editor: {
+    // at: {line, col, end_line, end_col, select, highlight (an id), message, kind, smooth (a line further in the file
+    // that is open: scrolled to over 350 ms, or the ms given), method (an id: the method around the line lit too)}
     async open(path, at = {}) {
       const p = curProject();
       const abs = /^([a-zA-Z]:)?[\\/]/.test(path) || !p ? path : `${p.root}/${path}`.replace(/\\/g, '/');
-      await openFile(abs, { line: at.line, col: at.col, end_line: at.end_line, end_col: at.end_col, select: at.select });
-      // the tab comes with the tab.open event: resolve once its editor is there (plugins highlight right after)
       const low = abs.replace(/\\/g, '/').toLowerCase();
-      for (let i = 0; i < 100; i++) {
-        const t = [...S.tabs.values()].find((x) => x.path.replace(/\\/g, '/').toLowerCase() === low);
-        if (t?.editor && S.active === t.path) break;
-        await new Promise((r) => setTimeout(r, 30));
+      const tabOf = () => [...S.tabs.values()].find((x) => x.path.replace(/\\/g, '/').toLowerCase() === low);
+      const open = tabOf();
+      if (at.smooth && at.line && open?.editor && S.active === open.path) {
+        open.editor.smoothReveal(at.line, typeof at.smooth === 'number' ? at.smooth : 350);
+      } else {
+        await openFile(abs, { line: at.line, col: at.col, end_line: at.end_line, end_col: at.end_col, select: at.select });
+        // the tab comes with the tab.open event: resolve once its editor is there (plugins highlight right after)
+        for (let i = 0; i < 100; i++) {
+          const t = tabOf();
+          if (t?.editor && S.active === t.path) break;
+          await new Promise((r) => setTimeout(r, 30));
+        }
       }
       if (at.highlight) host.d.editor.highlight(at.highlight, { ...at, path: abs }, at.message || '', at.kind || 'focus');
+      const t = tabOf();
+      if (at.method && at.line && t?.editor) {
+        t.editor.clearHighlights(at.method);
+        const m = t.editor.methodAt(at.line);
+        if (m) t.editor.highlight(at.method, m, '', at.methodKind || 'info');
+      }
       return { path: abs };
     },
     active: () => ({ project: curProject()?.root || null, ...viewContext() }),
     highlight(id, range, message = '', kind = 'info') {
-      const t = range.path ? [...S.tabs.values()].find((x) => x.path === range.path || x.path.toLowerCase() === String(range.path).toLowerCase()) : S.tabs.get(S.active);
+      const t = range.path ? tabOfPath(range.path) : S.tabs.get(S.active);
       if (t?.editor) t.editor.highlight(id, range, message, kind);
       return !!t?.editor;
     },
@@ -261,17 +277,67 @@ const host = new PluginHost({
     },
     diffMark(key, side, id, range, kind = 'focus') { const t = S.tabs.get(`xdiff:${key}`); if (t?.diff) t.diff.mark(side === 'before' || side === 'a' ? 'a' : 'b', id, range, kind); return !!t; },
     diffUnmark(key, id) { const t = key ? S.tabs.get(`xdiff:${key}`) : null; for (const x of t ? [t] : S.tabs.values()) x.diff?.unmark?.(id); },
-    diffShow(key, side, line) { const t = S.tabs.get(`xdiff:${key}`); if (t?.diff) t.diff.show(side === 'before' || side === 'a' ? 'a' : 'b', line); },
+    diffShow(key, side, line, ms = 0) { const t = S.tabs.get(`xdiff:${key}`); if (t?.diff) t.diff.show(side === 'before' || side === 'a' ? 'a' : 'b', line, ms); },
+    // is the line on screen in that diff tab now (the tab in front)?
+    diffVisible(key, side, line) { const t = S.tabs.get(`xdiff:${key}`); return !!(t?.diff && S.active === `xdiff:${key}` && t.diff.visible(side === 'before' || side === 'a' ? 'a' : 'b', line)); },
     hasDiff: (key) => S.tabs.has(`xdiff:${key}`),
     // a tab blinks (the visualizer: the code goes on in that file)
     blinkTab(key, ms = 700) {
-      const k = S.tabs.has(`xdiff:${key}`) ? `xdiff:${key}` : key;
-      const el = [...document.querySelectorAll('#tabs .tab')].find((x) => x.dataset.p === k);
+      const el = tabEl(key);
       if (!el) return false;
       ensureVisible(el);
+      el.style.setProperty('--blink-ms', `${Math.round(ms / 2)}ms`);
       el.classList.remove('blink'); void el.offsetWidth; el.classList.add('blink');
       setTimeout(() => el.classList.remove('blink'), ms);
       return true;
+    },
+    // the visualizer walks the code as its own code panel does: the eye drawn to the tab the code goes on in (a
+    // bright frame, much larger, shrinks onto it), the call that leads there blinking
+    ringTab(key, ms = 500) {
+      const el = tabEl(key);
+      if (!el) return false;
+      ensureVisible(el);
+      const r = el.getBoundingClientRect();
+      if (!r.width) return false;
+      const w0 = Math.max(r.width * 3, 160), h0 = Math.max(r.height * 4, 64);
+      const x0 = Math.max(2, Math.min(innerWidth - w0 - 2, r.left + r.width / 2 - w0 / 2)), y0 = Math.max(2, r.top + r.height / 2 - h0 / 2);
+      const d = document.createElement('div');
+      d.className = 'tab-ring';
+      Object.assign(d.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      document.body.appendChild(d);
+      d.animate?.([{ transform: `translate(${x0 - r.left}px, ${y0 - r.top}px) scale(${w0 / r.width}, ${h0 / r.height})`, opacity: 0.7, borderWidth: '1px' },
+        { transform: 'none', opacity: 1, borderWidth: '2px' }], { duration: ms, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' });
+      setTimeout(() => d.remove(), ms + 60);
+      return true;
+    },
+    // a file's tab without leaving the one in front (to draw the eye to it before the code moves there)
+    async openBackground(path) {
+      const low = path.replace(/\\/g, '/').toLowerCase();
+      const find = () => [...S.tabs.values()].find((x) => x.path.replace(/\\/g, '/').toLowerCase() === low);
+      if (find()) return find().path;
+      await call('open_tab', { path, record: false, background: true });
+      for (let i = 0; i < 50 && !find(); i++) await new Promise((r) => setTimeout(r, 20));
+      return find()?.path || null;
+    },
+    // the call on a line (its text; none: the whole line) blinks and stays lit until cleared
+    // only where the user looks: the file in front, the line on screen (never scrolls); false when it is not
+    blinkCall(id, path, line, text) {
+      const t = tabOfPath(path);
+      const ed = t?.editor;
+      if (!ed || S.tabs.get(S.active) !== t || !ed.lineVisible(line)) return false;
+      ed.clearHighlights(id);
+      const lt = ed.lineText ? ed.lineText(line) : null;
+      const at = text && lt != null ? lt.indexOf(text) : -1;
+      if (at >= 0) ed.highlight(id, { line, col: at + 1, end_line: line, end_col: at + 1 + text.length }, '', 'call');
+      else ed.highlight(id, { line }, '', 'callline');
+      return true;
+    },
+    activePath: () => S.active,
+    show: (step) => showStep(step || {}),
+    // select text in a file's editor as a hand would (first character to last, ms): {line, col?, end_line?, end_col?, text?}
+    selectText(path, range, ms = 350) {
+      const t = tabOfPath(path);
+      return t?.editor ? t.editor.selectAnimated(range, ms) : false;
     },
   },
   project: () => { const p = curProject(); return p ? { id: p.id, name: p.name, root: p.root } : null; },
@@ -473,6 +539,7 @@ function renderTabs() {
   for (const el of document.querySelectorAll('.tab')) {
     el.onmousedown = (e) => { if (e.button === 1) { e.preventDefault(); closeTab(el.dataset.p); } };
     el.onclick = (e) => { if (e.target.classList.contains('x')) closeTab(el.dataset.p); else showTab(el.dataset.p); };
+    el.oncontextmenu = (e) => { e.preventDefault(); tabMenu(el.dataset.p, e); };
   }
   $('#welcome').classList.toggle('hidden', !!S.active);
   const on = $('.tab.on');
@@ -503,7 +570,7 @@ async function loadTab(t) {
            : { title: 'Annotate with Git Blame', run: () => blame(t) },
         { title: `Toggle Bookmark on line ${line}`, run: () => toggleBookmark(t, line) },
       ], { x: e.clientX, y: e.clientY }),
-      onBlameClick: (row) => blameCommit(t, row),
+      onBlameClick: (row, e) => blameCommit(t, row, e),
     });
     // unsaved text goes to the language server, so errors follow the typing
     // autosave, as in IDEA: a file of an open project that exists on disk is saved a moment after the typing stops
@@ -561,6 +628,7 @@ on['tab.open'] = async (ev) => {
   S.snap = { ...S.snap, ...ev };
   const info = ev.tabs.find((x) => x.path === ev.path) || { path: ev.path };
   ensureTab(info);
+  if (ev.background) { renderTabs(); return; }          // a tab of its own; the one in front stays
   await showTab(ev.path, ev.line ? { line: ev.line, col: ev.col, end_line: ev.end_line, end_col: ev.end_col, select: ev.select } : null);
   // a list that showed a place without leaving (a click in Find Usages): the focus goes back to it
   const keep = S.keepFocus; S.keepFocus = null;
@@ -796,8 +864,74 @@ on['tree.changed'] = (ev) => {
   for (const t of S.tabs.values()) if (t.kind === 'file' && t.editor && t.project === ev.project) refreshBase(t);
 };
 
-async function revealInTree() {
-  const t = S.tabs.get(S.active), p = curProject();
+// a tab's menu: its file in the project tree, its path or name to the clipboard, its folder in the system's file
+// manager (the file selected), closing tabs
+function tabMenu(key, e) {
+  const t = S.tabs.get(key);
+  if (!t) return;
+  const file = t.kind === 'file' ? t.path : t.diffPath || null;
+  const copy = (text, what) => navigator.clipboard.writeText(text).then(() => status(`Copied ${what}: ${text}`), fail);
+  const p = curProject();
+  const rel = file && p && file.replace(/\\/g, '/').toLowerCase().startsWith(p.root.replace(/\\/g, '/').toLowerCase() + '/')
+    ? file.replace(/\\/g, '/').slice(p.root.replace(/\\/g, '/').length + 1) : null;
+  const others = S.order.filter((k) => k !== key && visibleTab(S.tabs.get(k)));
+  contextMenu([
+    ...(file ? [
+      { title: 'Select in Project View', keys: 'Alt+F1', run: async () => { await showTab(key); revealInTree(file); } },
+      '-',
+      { title: 'Copy Path', run: () => copy(file, 'the path') },
+      ...(rel ? [{ title: 'Copy Path From Project Root', run: () => copy(rel, 'the path') }] : []),
+      { title: 'Copy File Name', run: () => copy(base(file), 'the name') },
+      '-',
+      { title: 'Show in Explorer', run: () => call('show_in_folder', { path: file }).catch(fail) },
+      '-',
+    ] : []),
+    { title: 'Close', run: () => closeTab(key) },
+    ...(others.length ? [{ title: 'Close Other Tabs', run: async () => { for (const k of others) await closeTab(k); } }] : []),
+  ], { x: e.clientX, y: e.clientY });
+}
+
+// One step of an agent's walk through the code (editor_show; again from the button of that step in the chat): the
+// file opens (in the same file the view slides, 350 ms), the place is lit with the step's note, the text is selected
+// as a hand would (first character to last, 350 ms), and in the visualization the parts named are ringed.
+async function showStep(a) {
+  if (a.clear) for (const x of S.tabs.values()) x.editor?.clearHighlights(a.clear);   // the previous step may be in another file
+  host.fire('viz.point', a.viz || { ids: [] });                 // each step points at its own parts (none: no rings)
+  if (!a.file && !a.line) return { viz: a.viz || null };
+  let t = a.file ? null : S.tabs.get(S.active);
+  if (a.file) {
+    const r = await host.d.editor.open(a.file, { line: a.line || 1, smooth: 350 });
+    t = tabOfPath(r.path);
+  }
+  await (t && loadTab(t));
+  const ed = t?.editor;
+  if (!ed) return { error: `could not open ${a.file || 'the editor'}` };
+  if (!a.file) ed.reveal({ line: a.line || 1, select: false });
+  const range = { line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col };
+  if (a.highlight) {
+    const id = a.id || `agent-${Date.now()}`;
+    ed.highlight(id, range, a.message || '', a.kind || 'focus');
+    if (a.duration_s) setTimeout(() => ed.clearHighlights(id), a.duration_s * 1000);
+  }
+  if (a.select || a.text) ed.selectAnimated({ ...range, text: a.text }, a.select_ms || 350);
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));   // painted
+  return { file: t.path, line: a.line, end_line: a.end_line || a.line, ...(a.viz ? { viz: a.viz } : {}) };
+}
+
+// the tab of a file, however its path is spelled (slashes, letter case)
+function tabOfPath(path) {
+  const low = String(path).replace(/\\/g, '/').toLowerCase();
+  return [...S.tabs.values()].find((x) => x.path.replace(/\\/g, '/').toLowerCase() === low);
+}
+// a tab's element: by its key (a diff tab: xdiff:<key>) or its file's path, any letter case
+function tabEl(key) {
+  const k = S.tabs.has(`xdiff:${key}`) ? `xdiff:${key}` : key;
+  const low = String(k).replace(/\\/g, '/').toLowerCase();
+  return [...document.querySelectorAll('#tabs .tab')].find((x) => x.dataset.p === k || x.dataset.p.replace(/\\/g, '/').toLowerCase() === low);
+}
+
+async function revealInTree(path) {
+  const t = path ? { path } : S.tabs.get(S.active), p = curProject();
   if (!t || !p) return;
   const rel = t.path.replace(/\\/g, '/').slice(p.root.replace(/\\/g, '/').length + 1);
   if (!rel || rel.startsWith('..')) return;
@@ -942,9 +1076,11 @@ async function blame(t) {
     t.editor.setBlame(r.lines);
   } catch (e) { toast(`Blame: ${e.message || e}`); }
 }
-function blameCommit(t, row) {
+// a click on an annotation: the git history with its commit selected; Ctrl+click: the commit's change of the file
+function blameCommit(t, row, e = {}) {
   const p = S.snap.projects.find((x) => x.id === t.project) || curProject();
   if (!p) return;
+  if (!(e.ctrlKey || e.metaKey)) { gitHistory(null, { select: row.hash }).catch(fail); return; }
   const rel = t.path.replace(/\\/g, '/').slice(p.root.replace(/\\/g, '/').length + 1);
   openDiff({ rel, name: base(t.path) }, row.hash, { pid: p.id }).catch(fail);
 }
@@ -1710,7 +1846,7 @@ function historyHere() {
   }
   return gitHistory();
 }
-async function gitHistory(path) {
+async function gitHistory(path, opts = {}) {
   if (!S.project) return;
   const pid = S.project;               // the panel stays this project's (it is put away when another one is active)
   const wrap = document.createElement('div');
@@ -1722,6 +1858,7 @@ async function gitHistory(path) {
   showBottom(htitle, wrap);
   const input = $('input', wrap), list = $('.commits', wrap), files = $('.files', wrap);
   let rows = [], sel = 0, frows = [], fsel = 0, gen = 0, ftree = [], fcollapsed = new Set();
+  let want = opts.select || null;
   // several commits (Ctrl+click, Shift+click, Shift+arrows): the files show what changed across them - from the
   // oldest one's parent to the newest (`fromParent`), or between the oldest and the newest ("between them")
   let msel = new Set([0]), anchor = 0, fromParent = true, range = null;
@@ -1796,7 +1933,16 @@ async function gitHistory(path) {
     const my = ++gen;
     const r = await call('git_log', { pid, query: input.value, path: path || null, limit: 500 });
     if (my !== gen) return;
-    rows = r; sel = 0; msel = new Set([0]); anchor = 0; draw(); loadFiles();
+    rows = r; sel = 0;
+    if (want) {          // a commit to show (a click on a blame annotation): selected; not among the latest, searched for
+      const i = rows.findIndex((c) => c.hash.startsWith(want) || want.startsWith(c.hash));
+      if (i < 0 && !input.value) {
+        input.value = want; $('.log-search', wrap).classList.remove('hidden'); want = null; load(); return;
+      }
+      sel = Math.max(0, i); want = null;
+      list.focus();
+    }
+    msel = new Set([sel]); anchor = sel; draw(); loadFiles();
   }, 150);
   input.oninput = load;
   // the selection: a click picks one; Ctrl+click adds / removes one; Shift+click (or Shift+arrows) a range from the anchor
@@ -1893,20 +2039,7 @@ on['agent.command'] = async (d) => {
   try {
     const a = d.args || {};
     if (d.command === 'editor.show') {
-      const t = S.tabs.get(a.file) || S.tabs.get(S.active);
-      await (t && loadTab(t));
-      const ed = t?.editor;
-      if (ed) {
-        ed.reveal({ line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col, select: !!a.select });
-        if (a.clear) for (const x of S.tabs.values()) x.editor?.clearHighlights(a.clear);   // the previous step may be in another file
-        if (a.highlight) {
-          const id = a.id || `agent-${Date.now()}`;
-          ed.highlight(id, { line: a.line || 1, col: a.col, end_line: a.end_line, end_col: a.end_col }, a.message || '', a.kind || 'focus');
-          if (a.duration_s) setTimeout(() => ed.clearHighlights(id), a.duration_s * 1000);
-        }
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));   // painted
-        result = { file: t.path, line: a.line, end_line: a.end_line || a.line };
-      }
+      result = await showStep(a);
     } else if (d.command === 'editor.clear') {
       for (const t of S.tabs.values()) t.editor?.clearHighlights(d.args?.id);
       result = { cleared: true };
@@ -1956,7 +2089,7 @@ function showDiagCount(items) {
 
 // ------------------------------------------------------------------------------------------- voice: a toggle, not a held key
 on.voice = (v) => showVoice(v);
-on.speech = (s) => { if (s.state === 'speaking') cue.stop(); $('#st-voice').classList.toggle('speaking', s.state === 'speaking'); if (s.state === 'speaking' && S.voice?.state !== 'recording') $('#st-voice').textContent = '🔊'; else if (S.voice?.state !== 'recording') showVoice(S.voice || { state: 'idle' }); };
+on.speech = (s) => { if (s.state === 'speaking') cue.stop(); $('#st-voice').classList.toggle('speaking', s.state === 'speaking'); $('#st-speak-x').hidden = s.state !== 'speaking'; host.fire('speech', s); if (s.state === 'speaking' && S.voice?.state !== 'recording') $('#st-voice').textContent = '🔊'; else if (S.voice?.state !== 'recording') showVoice(S.voice || { state: 'idle' }); };
 // Voice cues: two notes when the microphone turns on, two short beeps when the recording goes to the agent, and two
 // slower beeps every 3 s while the user waits for the answer (until the agent speaks, a new recording, a cancel, an
 // empty transcript or 3 minutes).
@@ -1983,6 +2116,14 @@ const pointing = {
     this.marks = []; this.last = ''; this.on = true;
   },
   stop() { this.on = false; const m = this.marks; this.marks = []; return m; },
+  // a plugin's view says what the user clicked in it (the visualizer: a block, a link, a message of the scene),
+  // while they speak: it goes to the agent with their words, as an editor click does
+  mark(what) {
+    if (!this.on || !what) return false;
+    this.marks.push({ at: Date.now() / 1000, context: { ...viewContext(), ...what } });
+    if (this.marks.length > 30) this.marks.shift();
+    return true;
+  },
   note(e) {
     if (!this.on) return;
     const at = Date.now() / 1000;
@@ -2077,6 +2218,8 @@ function voiceCancel() {
   call('voice_cancel').then(showVoice).catch(fail);
   status('Recording cancelled: nothing was sent');
 }
+// the agent's speech only: stop it, start nothing
+function speechStop() { $('#st-speak-x').hidden = true; return call('speech_stop').catch(fail); }
 async function voiceToggle() {
   const marks = S.voice?.state === 'recording' ? pointing.stop() : undefined;
   try { showVoice(await call('voice_toggle', { context: viewContext(), ...(marks ? { marks } : {}) })); } catch (e) {
@@ -2389,7 +2532,7 @@ const ACTIONS = [
   { id: 'back', title: 'Back', keys: ['Alt+Left', 'Ctrl+Alt+Left'], run: () => call('navigate', { direction: -1 }) },
   { id: 'forward', title: 'Forward', keys: ['Alt+Right', 'Ctrl+Alt+Right'], run: () => call('navigate', { direction: 1 }) },
   { id: 'line', title: 'Go to Line', keys: ['Ctrl+G'], run: gotoLine },
-  { id: 'reveal', title: 'Select in Project View', keys: ['Alt+F1'], run: revealInTree },
+  { id: 'reveal', title: 'Select in Project View', keys: ['Alt+F1'], run: () => revealInTree() },
   { id: 'project-view', title: 'Project View', keys: ['Alt+1'], run: () => toggleLeft('project') },
   { id: 'commit', title: 'Commit', keys: ['Ctrl+K', 'Alt+0'], run: () => toggleLeft('commit') },
   { id: 'git-branches', title: 'Branches and Worktrees…', keys: ['Ctrl+Shift+`'], run: () => branchSwitcher() },
@@ -2445,6 +2588,7 @@ const ACTIONS = [
   { id: 'fullscreen', title: 'Full Screen', keys: ['F11'], run: toggleFullscreen },
   { id: 'about', title: 'About nspace', keys: [], run: about },
   { id: 'close-project', title: 'Close Project', keys: [], run: () => S.project && call('close_project', { pid: S.project }) },
+  { id: 'voice.stop', title: 'Stop the Agent Speaking', keys: ['Ctrl+Shift+.'], run: speechStop },
   { id: 'voice', title: 'Talk to the Agent (press again to send)', keys: ['Ctrl+R', 'Ctrl+Alt+Space', 'Ctrl+Shift+Space'], run: voiceToggle },
   { id: 'voice-cancel', title: 'Cancel the Recording (nothing is sent)', keys: ['Ctrl+Shift+R'], run: voiceCancel },
   { id: 'voice-session', title: 'Choose the Agent Session for Voice', keys: ['Alt+Shift+A'], run: chooseSession },
@@ -3025,6 +3169,7 @@ async function start() {
   if (snap.service?.state === 'connected') host.loadAll().catch(fail);
   $('#st-voice').onclick = () => voiceToggle();
   $('#st-voice-x').onclick = (e) => { e.stopPropagation(); voiceCancel(); };
+  $('#st-speak-x').onclick = (e) => { e.stopPropagation(); speechStop(); };
   $('#branch').onclick = () => branchSwitcher();
   $('#branch').title = 'Branches and worktrees (Ctrl+Shift+`)';
   renderMenubar();

@@ -19,8 +19,10 @@ They look like `[nspace message #12 kind=batch batch=b-... reply_with=reply_thre
 - with the result of any nspace tool call ("New messages from nspace"),
 - from the hooks (with the user's prompt, or when you are about to stop: then continue and handle them),
 - from `inbox_read(wait_seconds=N)` (long-poll),
-- live, if you run `python -m nspace listen --session <id>` with the **Monitor** tool (one JSON line per message;
-  each line wakes you). Do this when the user expects you to react to nspace while idle (voice, review threads).
+- live, if you run `python -m nspace listen --session <id> --once` as a background Bash command (run_in_background;
+  not Monitor, which expires every 30 minutes): it waits with no time limit, exits with the next messages (one a line)
+  and so wakes you; read its output file, handle them, start it again, silently. Do this when the user expects you to
+  react to nspace while idle (voice, review threads).
 - or, when MCP is unreachable, via `claude -p --resume <id>` (a headless turn in your session).
 
 Handle each message as its header says:

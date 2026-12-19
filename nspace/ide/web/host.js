@@ -211,7 +211,8 @@ export class Dock {
     if (!v.open) { v.open = true; this._attach(v); }
     if (v.area === 'float') { v.fw.style.zIndex = String(++this.z); }
     else {
-      this.areas[v.area].active = id;
+      // background: a tab of its own in the area, the one in front stays in front
+      if (!opts.background || !this.areas[v.area].active || this.areas[v.area].active === id) this.areas[v.area].active = id;
       if (this.isCollapsed(v.area) && !opts.keepCollapsed) {
         if (v.area === 'left') this.d.app.classList.remove('no-left'); else this.areas[v.area].collapsed = false;
         this._areasChanged();
@@ -252,7 +253,12 @@ export class Dock {
   _attach(v) {
     if (v.area === 'float') return this._float(v);
     const a = this.areas[v.area];
-    if (!a.ids.includes(v.id)) a.ids.push(v.id);
+    if (!a.ids.includes(v.id)) {
+      a.ids.push(v.id);
+      // a view's spec may say where its tab stands (order: smaller first; no order: after, in the order opened)
+      const ord = (id) => this.views.get(id)?.spec?.order ?? 1000;
+      a.ids = a.ids.map((id, i) => [id, i]).sort((x, y) => ord(x[0]) - ord(y[0]) || x[1] - y[1]).map((x) => x[0]);
+    }
     a.active = v.id;
     this._render(v.area);
   }
@@ -719,6 +725,12 @@ export class PluginHost {
         diffShow: (key, side, line) => d.editor.diffShow(key, side, line),
         hasDiff: (key) => d.editor.hasDiff(key),
         blinkTab: (key, ms) => d.editor.blinkTab(key, ms),
+        ringTab: (key, ms) => d.editor.ringTab(key, ms),
+        openBackground: (path) => d.editor.openBackground(path),
+        blinkCall: (id, path, line, text) => d.editor.blinkCall(id, path, line, text),
+        selectText: (path, range, ms) => d.editor.selectText(path, range, ms),
+        // one step of a walk through the code: {file, line, end_line?, text?, select?, message?, viz?: {ids, step?}}
+        show: (step) => d.editor.show(step),
       },
       project: () => d.project(),
       projects: () => d.projects(),
@@ -734,6 +746,10 @@ export class PluginHost {
         // the project's session (voice and ide.agent.send go to it): set it, read it
         use: (sessionId) => d.call('set_agent_session', { session_id: sessionId || null }),
         current: () => d.call('voice_session').catch(() => null),
+        // what the user points at in this plugin's view while they speak ({clicked, ...}): sent with their words
+        point: (what) => !!(d.point && d.point(what)),
+        // the message cannot reach the session now: no waiting beeps, the reason in the status line
+        undeliverable: (why) => d.undeliverable && d.undeliverable(why),
         skill: (skill, args, text) => d.call('agent_send', {
           text: `/${skill}${args && Object.keys(args).length ? ` ${JSON.stringify(args)}` : ''}${text ? `\n\n${text}` : ''}`,
           meta: { plugin: name, skill } }),

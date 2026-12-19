@@ -229,11 +229,18 @@ body.dragging iframe { pointer-events: none; }
 .tok-inserted { color: var(--st-new); } .tok-deleted { color: var(--st-untracked); } .tok-invalid { color: var(--st-untracked); }
 .cm-hl-focus { background: var(--hl-focus); } .cm-hl-info { background: var(--hl-info); } .cm-hl-warning { background: var(--hl-warn); }
 .cm-hl.cm-hl-focus { box-shadow: inset 3px 0 0 var(--hl-focus-b); }
-/* the visualizer: the call a step goes through blinks; the tab of the file the code goes on in blinks */
-.cm-hlm.cm-hl-call { background: var(--hl-focus); outline: 1px solid var(--acc); border-radius: 2px; animation: hl-call .35s ease-in-out 3; }
-@keyframes hl-call { 50% { background: transparent; outline-color: transparent; } }
-#tabs .tab.blink { animation: tab-blink .35s ease-in-out 2; }
-@keyframes tab-blink { 50% { background: var(--acc); color: var(--bg); } }
+/* the visualizer walks the code as its own code panel does (the same colors): the step's lines lit, the method
+   around them faint, the call that leads on blinking, the next file's tab drawn to (a frame) and blinking */
+.cm-hl.cm-hl-hit { box-shadow: inset 3px 0 0 #f2c55c; background: rgba(242, 197, 92, .22); }
+.cm-hl.cm-hl-method { box-shadow: inset 2px 0 0 rgba(242, 197, 92, .4); background: rgba(242, 197, 92, .06); }
+.cm-hlm.cm-hl-call { background: rgba(255, 214, 102, .55); box-shadow: 0 0 0 1px #ffd666, 0 0 10px 2px rgba(255, 214, 102, .7); border-radius: 3px; animation: hl-call .8s ease-in-out forwards; }
+.cm-hl.cm-hl-callline { background: rgba(255, 214, 102, .35); box-shadow: inset 3px 0 0 #ffd666; animation: hl-call .8s ease-in-out forwards; }
+@keyframes hl-call { 0% { opacity: 0; } 25% { opacity: 1; } 50% { opacity: .35; } 75% { opacity: 1; } 100% { opacity: .8; } }
+#tabs .tab.blink { color: #1e1f22; background: #ffd666; animation: tab-blink var(--blink-ms, .35s) ease-in-out 2; }
+@keyframes tab-blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.cm-editor.agent-sel .cm-selectionBackground { background: rgba(80, 140, 255, .5) !important; }
+.tab-ring { position: fixed; z-index: 1000; pointer-events: none; box-sizing: border-box; border: 2px solid #ffd666; border-radius: 4px;
+  transform-origin: 0 0; box-shadow: 0 0 12px 2px rgba(255, 214, 102, .55); }
 .cm-note { margin-left: 18px; font-style: italic; color: var(--a); font-family: var(--ui-font); font-size: calc(var(--ed-size) - 1px); }
 .cm-threads-gutter .cm-gutterElement { cursor: pointer; }
 .cm-thread-mark { color: var(--acc); font-size: calc(var(--ui-size) - 3px); padding: 0 2px; }
@@ -293,6 +300,8 @@ body.dragging iframe { pointer-events: none; }
 #st-voice { cursor: pointer; }
 #st-voice.rec { color: #fff; background: #c0392b; padding: 0 6px; border-radius: 3px; animation: recpulse 1.2s infinite; }
 #st-voice.speaking { color: var(--acc); }
+#st-speak-x { cursor: pointer; margin-left: 4px; padding: 0 6px; border-radius: 3px; color: var(--acc); border: 1px solid var(--acc); line-height: 1.2; }
+#st-speak-x:hover { background: var(--acc); color: var(--bg); }
 #st-voice-x { cursor: pointer; margin-left: 4px; padding: 0 5px; border-radius: 3px; color: var(--fg); opacity: .75; }
 #st-voice-x:hover { opacity: 1; background: var(--hover, rgba(127,127,127,.25)); }
 @keyframes recpulse { 50% { opacity: .65; } }

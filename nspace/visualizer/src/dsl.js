@@ -108,7 +108,7 @@
     object: ['id', 'type', 'name', 'at', 'state', 'attrs', 'volatile', 'tone'],
     link: ['id', 'type', 'from', 'to', 'label'],
     invariant: ['id', 'text'],
-    step: ['at', 'text', 'ops', 'result', 'code', 'transition']
+    step: ['at', 'text', 'ops', 'result', 'code', 'transition', 'select']
   };
 
   const TONE_RULES = [
@@ -184,7 +184,7 @@
     if (sc.dsl !== VERSION) err('scenario', `"dsl" must be "${VERSION}"`);
     if (typeof sc.title !== 'string' || !sc.title) err('scenario', '"title" is required');
     if (!KINDS.includes(sc.kind)) err('scenario', `"kind" is required: ${KINDS.concat('diff').map((k) => '"' + k + '"').join(' or ')} (a bug must show a violation, a normal run a success, a proof its happens-before claims, a diff two runs: now and after a change)`);
-    if (sc.source !== undefined) err('scenario', '"source" belongs to "kind": "diff"');
+    if (sc.source !== undefined && (!sc.source || typeof sc.source !== 'object' || Array.isArray(sc.source) || Object.keys(sc.source).some((k) => k !== 'root') || typeof sc.source.root !== 'string')) err('scenario', '"source" of a scenario that is not a diff is {"root": the folder its "code" references are in}; a diff gives its change')
     if (!Array.isArray(sc.actors) || sc.actors.length === 0) err('scenario', '"actors" must be a non-empty array');
     if (!Array.isArray(sc.steps) || sc.steps.length === 0) err('scenario', '"steps" must be a non-empty array');
     const onlyKeys = (o, allowed, where) => { if (o && typeof o === 'object') for (const k of Object.keys(o)) if (!allowed.includes(k)) err(where, `unknown field "${k}" (allowed: ${allowed.join(', ')})`); };
@@ -672,7 +672,36 @@
       for (const [id, m] of Object.entries(next.msgs)) if (m.status === 'inflight' && (!live(m.from) && !live(m.to))) delete next.msgs[id];
       // messages of a step fly together, an exchange one after the other: phases (a response after its request)
       const phases = 1 + Math.max(0, ...events.filter((e) => e.kind === 'send').map((e) => e.phase || 0));
-      steps.push({ at: step.at || '', text: step.text || '', result: !!step.result, events, desc, touched: [...touchedIds], code: Array.isArray(step.code) ? step.code.slice() : [], phases, uses });
+      // the code of the step, as it is (no sides): refs {file, side: null, from, to}; its transition: the call on its
+      // code that leads to the next step {file, line, text?} (no text: the whole line blinks)
+      const code = [];
+      let transition = null;
+      if (step.code !== undefined) {
+        if (!Array.isArray(step.code)) err(`steps[${si}]`, '"code" must be an array of code references');
+        else step.code.forEach((c) => { const p = parseRef(c, null); if (p.error) err(`steps[${si}]`, p.error); else code.push(p); });
+      }
+      if (step.transition !== undefined) {
+        const tr = step.transition, wt = `steps[${si}].transition`;
+        const extra = tr && typeof tr === 'object' ? Object.keys(tr).filter((k) => !['line', 'text', 'file'].includes(k)) : [];
+        if (!tr || typeof tr !== 'object' || Array.isArray(tr)) err(wt, 'must be {"line": N, "text"?: "the call", "file"?: "File.java"}');
+        else if (extra.length) err(wt, `unknown field "${extra[0]}" (line, text, file)`);
+        else if (!Number.isInteger(tr.line) || tr.line < 1) err(wt, '"line" is a line number (1-based)');
+        else if (tr.text != null && (typeof tr.text !== 'string' || !tr.text.trim())) err(wt, '"text" is the call to light up, as it is written on that line');
+        else if (tr.file == null && !code.length) err(wt, 'give "file", or a "code" reference on this step (its first file is used)');
+        else transition = { file: tr.file != null ? tr.file : code[0].file, side: null, line: tr.line, text: tr.text || null };
+      }
+      // "select": text the editor selects on this step, as a hand would (first character to last): {line, text?, end_line?, file?}
+      let select = null;
+      if (step.select !== undefined) {
+        const x = step.select, ws = `steps[${si}].select`;
+        const extra = x && typeof x === 'object' ? Object.keys(x).filter((k) => !['line', 'text', 'end_line', 'file'].includes(k)) : [];
+        if (!x || typeof x !== 'object' || Array.isArray(x)) err(ws, 'must be {"line": N, "text"?: "what to select", "end_line"?: M, "file"?: "File.java"}');
+        else if (extra.length) err(ws, `unknown field "${extra[0]}" (line, text, end_line, file)`);
+        else if (!Number.isInteger(x.line) || x.line < 1) err(ws, '"line" is a line number (1-based)');
+        else if (x.file == null && !code.length) err(ws, 'give "file", or a "code" reference on this step');
+        else select = { file: x.file != null ? x.file : code[0].file, line: x.line, text: x.text || null, end_line: x.end_line || null };
+      }
+      steps.push({ at: step.at || '', text: step.text || '', result: !!step.result, events, desc, touched: [...touchedIds], code, transition, select, phases, uses });
       snaps.push(next);
       cur = next;
     });
@@ -733,7 +762,7 @@
     }
 
     const model = {
-      meta: { id: sc.id || '', kind: sc.kind, title: sc.title, summary: sc.summary || '', invariants: sc.invariants || [], initial: sc.initial || '' },
+      meta: { id: sc.id || '', kind: sc.kind, title: sc.title, summary: sc.summary || '', invariants: sc.invariants || [], initial: sc.initial || '', source: sc.source && sc.kind !== 'diff' ? sc.source : null },
       decl, order, steps, snaps, hb, intro: errors.length ? [] : introOf(sc)
     };
     return { errors, warnings, model: errors.length ? null : model };
@@ -799,7 +828,7 @@
       else onlyKeys(sc.source, FIELDS.source, 'source');
     } else {
       if (!KINDS.includes(sc.kind)) err('scenario', `"kind" is required: ${KINDS.concat('diff').map((k) => '"' + k + '"').join(' or ')}`);
-      if (sc.source !== undefined) err('scenario', '"source" belongs to "kind": "diff"');
+      if (sc.source !== undefined && (!sc.source || typeof sc.source !== 'object' || Array.isArray(sc.source) || Object.keys(sc.source).some((k) => k !== 'root') || typeof sc.source.root !== 'string')) err('scenario', '"source" of a scenario that is not a diff is {"root": the folder its "code" references are in}; a diff gives its change')
     }
     if (baseSpec !== undefined && (!baseSpec || typeof baseSpec !== 'object' || Array.isArray(baseSpec))) { err('baseline', 'must be an object: {"name", "kind"?, "title"?, "claims"?}'); baseSpec = {}; }
     baseSpec = baseSpec || {};
@@ -1061,6 +1090,7 @@
     };
     for (const run of RUNS) {
       const m = models[run];
+      if (!isDiff && sc.source) m.meta.source = sc.source;      // where the code references are (not a diff)
       m.decl = decl; m.order = order;
       m.branch = run;
       m.alt = alt;

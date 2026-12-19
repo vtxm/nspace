@@ -344,14 +344,21 @@ class _Voice:  # voice and typing through the service: run as part of CoreTest (
             self.assertLess(paths.index("/api/p/speech/stop"), paths.index("/api/p/speech/listen/start"))
             # second press: sent with where the user looks (0-based for the agent), and what was clicked meanwhile
             marks = [{"at": 1000.5, "context": {"focus": {"panel": "Git history", "commits": ["abc first"]}}},
-                     {"at": 1002.0, "context": {"file": f, "line": 1, "col": 15}}]
+                     {"at": 1002.0, "context": {"file": f, "line": 1, "col": 15}},
+                     # a click on the visualizer's scene: what it hit goes on with the editor's place
+                     {"at": 1003.0, "context": {"file": f, "line": 1, "col": 1, "focus": {"panel": "visualizer.player"},
+                                                "clicked": "actor LeaseUpdater (component)",
+                                                "extra": {"visualizer scene": "scenario L, 3d view, actor id LeaseUpdater"}}}]
             v = await c.voice_toggle({"file": f, "line": 1, "col": 15}, marks)
             self.assertEqual(v["state"], "transcribing")
             body = dict(fake.calls)["/api/p/speech/listen/stop"]
             self.assertEqual((body["session"], body["frontend"]), ("s-mine", "fe1"))
             self.assertEqual({k: body["context"][k] for k in ("file", "line", "column", "word")},
                              {"file": "src/A.java", "line": 0, "column": 14, "word": "x"})
-            self.assertEqual([m["at"] for m in body["marks"]], [1000.5, 1002.0])
+            self.assertEqual([m["at"] for m in body["marks"]], [1000.5, 1002.0, 1003.0])
+            scene = body["marks"][2]["context"]
+            self.assertEqual(scene["clicked"], "actor LeaseUpdater (component)")
+            self.assertEqual(scene["extra"]["visualizer scene"], "scenario L, 3d view, actor id LeaseUpdater")
             self.assertEqual(body["marks"][0]["context"]["focus"]["commits"], ["abc first"])
             self.assertEqual(body["marks"][1]["context"]["file"], "src/A.java")
             fake.push("speech.transcribed", {"text": "explain this"})

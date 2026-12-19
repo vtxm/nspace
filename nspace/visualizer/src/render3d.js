@@ -385,6 +385,7 @@
         return;
       }
       disposeWorld();
+      hoverId = hoverFrame = null; glints.length = 0;
       model = m; L = layout; hbG = null;
       world = new T.Group(); scene.add(world);
       center = { x: L.bounds.w / 2, y: L.bounds.h / 2 };
@@ -406,8 +407,14 @@
       if (lastBg) setBackground(lastBg.bg, lastBg.board);
       // node frames: flat strips (crisp at any zoom) with pads at the corners
       // nested containers get the same frame, thinner and smaller (their scale), a little dimmer
-      const frames = [...L.tops.map((t) => [L.blocks[t], 1]), ...Object.values(L.subs || {}).map((b) => [b, b.s])];
-      for (const [b, k] of frames) {
+      const frames = [...L.tops.map((t) => [L.blocks[t], 1, t]), ...Object.entries(L.subs || {}).map(([id, b]) => [b, b.s, id])];
+      frameFills = {};
+      for (const [b, k, fid] of frames) {
+        // the space inside the frame: lit a little under the pointer, a glint runs across it on a click
+        const fill = new T.Mesh(new T.PlaneGeometry(b.w, b.h), new T.MeshBasicMaterial({ color: 0x1c3a50, transparent: true, opacity: 0, depthWrite: false, blending: T.AdditiveBlending }));
+        fill.rotation.x = -Math.PI / 2; fill.position.copy(W(b.x + b.w / 2, b.y + b.h / 2, (k < 1 ? 0.012 : 0.006) - 0.001)); fill.renderOrder = 2;
+        fill.visible = false; world.add(fill);
+        frameFills[fid] = { mesh: fill, b };
         const fm = new T.MeshBasicMaterial({ color: k < 1 ? 0x3aa8e6 : 0x4cc4ff, transparent: true, opacity: k < 1 ? 0.8 : 0.95 });
         const fw = 0.06 * Math.max(0.3, k), hy = k < 1 ? 0.012 : 0.006;
         for (const [cx, cy, sw, sh] of [[b.x + b.w / 2, b.y, b.w + fw, fw], [b.x + b.w / 2, b.y + b.h, b.w + fw, fw], [b.x, b.y + b.h / 2, fw, b.h], [b.x + b.w, b.y + b.h / 2, fw, b.h]]) {
@@ -737,9 +744,130 @@
       }
     }
 
+    let lastFr = null;
+    // the pointer over the scene: the block under it a little brighter; a click: a glint runs across it
+    let hoverId = null, hoverFrame = null, frameFills = {};
+    const glints = [];                    // {g, mesh, t0}
+    const GLINT_S = 0.55;
+    function glintMat(size) {
+      return new T.ShaderMaterial({
+        uniforms: { t: { value: 0 }, size: { value: new T.Vector3(size[0], size[1], size[2]) } },
+        vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        // a bright band that sweeps diagonally across the block, from its lower left to its upper right
+        fragmentShader: 'uniform float t; uniform vec3 size; varying vec3 vP; void main(){ vec3 q = vP / size + 0.5; float d = (q.x + q.y * 1.3 + q.z * 0.4) / 2.7; float c = t * 1.5 - 0.25; float b = exp(-pow((d - c) / 0.07, 2.0)); float fade = 1.0 - smoothstep(0.75, 1.0, t); gl_FragColor = vec4(vec3(1.0, 0.97, 0.85) * b * 0.9 * fade, 1.0); }',
+        transparent: true, depthWrite: false, depthTest: false, blending: T.AdditiveBlending, side: T.DoubleSide
+      });
+    }
+    function hover(cx, cy) {
+      const h = cx == null ? null : pick(cx, cy);
+      const id = h && !h.frame && (h.kind === 'actor' || h.kind === 'object') ? h.id : null;
+      const fid = h && h.frame ? h.id : null;
+      renderer.domElement.style.cursor = h ? 'pointer' : '';
+      if (id === hoverId && fid === hoverFrame) return;
+      if (hoverFrame && frameFills[hoverFrame]) frameFills[hoverFrame].mesh.visible = false;
+      hoverId = id; hoverFrame = fid;
+      if (fid && frameFills[fid]) { frameFills[fid].mesh.visible = true; frameFills[fid].mesh.material.opacity = 1; }
+      if (onChange) onChange();
+    }
+    function glint(id, frame) {
+      const ff = frame && frameFills[id];
+      if (ff) {                           // the space inside a frame: the glint runs across the plane
+        const p = ff.mesh, mesh = new T.Mesh(p.geometry, glintMat([ff.b.w, ff.b.h, 1]));
+        mesh.rotation.copy(p.rotation); mesh.position.copy(p.position); mesh.renderOrder = 10;
+        world.add(mesh);
+        glints.push({ g: world, mesh, t0: performance.now(), shared: true });
+        if (onChange) onChange();
+        return;
+      }
+      const g = objs[id];
+      if (!g) return;
+      const u = g.userData, geo = u.glass && u.glass.geometry;
+      if (!geo) return;
+      const mesh = new T.Mesh(geo, glintMat(u.size));
+      mesh.position.copy(u.glass.position);
+      mesh.renderOrder = 10;
+      g.add(mesh);
+      glints.push({ g, mesh, t0: performance.now() });
+      if (onChange) onChange();
+    }
+    function glintsTick() {
+      const now = performance.now();
+      for (let i = glints.length - 1; i >= 0; i--) {
+        const x = glints[i], t = (now - x.t0) / 1000 / GLINT_S;
+        if (t >= 1) { x.g.remove(x.mesh); x.mesh.material.dispose(); glints.splice(i, 1); continue; }
+        x.mesh.material.uniforms.t.value = t;
+      }
+    }
+    // what is under a point of the screen (client coordinates), as the camera sees the scene now (its zoom, turn,
+    // position): a message (its sphere), a link (its curve), a block (its box; the innermost one); null: nothing
+    function pick(cx, cy) {
+      const fr = lastFr;
+      if (!fr) return null;
+      const r = renderer.domElement.getBoundingClientRect();
+      const x = cx - r.left, y = cy - r.top;
+      const scr = (v) => { const p = v.clone().project(camera); return p.z > 1 ? null : { x: ((p.x + 1) / 2) * r.width, y: ((1 - p.y) / 2) * r.height }; };
+      const dist = (a) => (a ? Math.hypot(a.x - x, a.y - y) : Infinity);
+      let best = null;
+      for (const m of fr.msgs) {
+        const rt = routes['M:' + m.id];
+        if (m.alpha < 0.05 || !rt) continue;
+        const d = dist(scr(rt.curve.getPoint(Math.max(0, Math.min(1, m.t)))));
+        if (d < 18 && (!best || d < best.d)) best = { kind: 'message', id: m.id, d };
+      }
+      if (best) return { kind: best.kind, id: best.id };
+      for (const l of fr.links) {
+        const rt = routes['L:' + l.id];
+        if (l.alpha < 0.05 || !rt) continue;
+        let prev = null;
+        for (let i = 0; i <= 24; i++) {
+          const p = scr(rt.curve.getPoint(i / 24));
+          if (p && prev) {              // the distance to the segment prev-p
+            const vx = p.x - prev.x, vy = p.y - prev.y, len = vx * vx + vy * vy || 1;
+            const t = Math.max(0, Math.min(1, ((x - prev.x) * vx + (y - prev.y) * vy) / len));
+            const d = Math.hypot(prev.x + vx * t - x, prev.y + vy * t - y);
+            if (d < 7 && (!best || d < best.d)) best = { kind: 'link', id: l.id, d };
+          }
+          prev = p;
+        }
+      }
+      if (best) return { kind: best.kind, id: best.id };
+      const box = new T.Box3();
+      for (const e of fr.ents) {
+        const g = objs[e.id];
+        if (!g || !g.visible || e.alpha < 0.05) continue;
+        box.setFromObject(g);
+        if (box.isEmpty()) continue;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, ok = false;
+        for (const cx3 of [box.min.x, box.max.x]) for (const cy3 of [box.min.y, box.max.y]) for (const cz3 of [box.min.z, box.max.z]) {
+          const p = scr(new T.Vector3(cx3, cy3, cz3));
+          if (!p) continue;
+          ok = true; x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
+        }
+        if (!ok || x < x0 || x > x1 || y < y0 || y > y1) continue;
+        const area = (x1 - x0) * (y1 - y0);
+        if (!best || area < best.area) best = { kind: e.kind === 'actor' ? 'actor' : 'object', id: e.id, area };
+      }
+      if (best) return { kind: best.kind, id: best.id };
+      // the space inside a frame (a node, a nested container): the smallest frame around the point
+      for (const [fid, ff] of Object.entries(frameFills)) {
+        const e = fr.ents.find((x) => x.id === fid);
+        if (e && e.alpha < 0.05) continue;
+        const b = ff.b, q = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]].map(([a, c]) => scr(W(a, c, 0)));
+        if (q.some((v) => !v)) continue;
+        let inside = false;               // point in the projected quad
+        for (let i = 0, j = 3; i < 4; j = i++) if ((q[i].y > y) !== (q[j].y > y) && x < ((q[j].x - q[i].x) * (y - q[i].y)) / (q[j].y - q[i].y) + q[i].x) inside = !inside;
+        if (!inside) continue;
+        const area = b.w * b.h;
+        if (!best || area < best.area) best = { kind: e && e.kind !== 'actor' ? 'object' : 'actor', id: fid, area, frame: true };
+      }
+      return best ? { kind: best.kind, id: best.id, frame: true } : null;
+    }
+
     function render(fr, dt = 0.016) {
       if (!model) return;
+      lastFr = fr;
       time += dt;
+      glintsTick();
       const seen = new Set();
       const pos = {};
       occupied.length = 0;
@@ -824,7 +952,7 @@
         u.ring.material.color.set(toneHex);
         u.ring.material.opacity = Math.max(vio * 0.55, good ? 0.4 + 0.1 * Math.sin(time * 2) : 0, e.hot ? 0.22 : 0, pulse * 0.5) * e.alpha;
         u.ring.scale.setScalar(Math.max(u.size[0], u.size[2]) * (1.1 + (e.violated ? 0.15 * Math.sin(time * 5) : 0) + pulse * 0.4));
-        if (fr.highlight === e.id) { // intro: this actor is being introduced
+        if (fr.highlight === e.id || (fr.points && fr.points.includes(e.id))) { // intro: this actor is being introduced; or the host points at it
           u.ring.material.color.set(0x7fe0ff);
           u.ring.material.opacity = (0.7 + 0.3 * Math.sin(time * 4)) * e.alpha;
           u.ring.scale.setScalar(Math.max(u.size[0], u.size[2]) * (1.3 + 0.06 * Math.sin(time * 4)));
@@ -841,6 +969,18 @@
         u.check.material.opacity = (good && !down ? 0.95 : 0) * e.alpha;
         u.check.visible = u.check.material.opacity > 0.01;
         if (e.kind === 'actor' && e.state === 'paused') u.core.material.emissiveIntensity *= 0.35 + 0.25 * Math.sin(time * 3);
+        if (hoverId === e.id && !u.hoverShell && u.glass) {
+          const m = new T.Mesh(u.glass.geometry, new T.MeshBasicMaterial({ color: 0x2f5872, transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
+          m.position.copy(u.glass.position); m.renderOrder = 9;
+          g.add(m); u.hoverShell = m;
+        }
+        if (u.hoverShell) { u.hoverShell.visible = hoverId === e.id; u.hoverShell.material.opacity = e.alpha; }
+        if (hoverId === e.id) {           // under the pointer: a little brighter
+          u.core.material.emissiveIntensity *= 1.35;
+          u.edges.material.opacity = Math.min(1, u.edges.material.opacity + 0.3);
+          u.rim.material.uniforms.color.value.lerp(new T.Color(0xffffff), 0.5);
+          u.rim.material.uniforms.opacity.value = e.alpha * 2.2;
+        }
 
         const div = labels[e.id];
         if (div) {
@@ -987,7 +1127,7 @@
 
     function setVisible(v) { renderer.domElement.style.display = v ? '' : 'none'; overlay.style.display = v ? '' : 'none'; }
 
-    return { setModel, setHB, setBackground, render, resize, onChange: (f) => { onChange = f; }, busy: () => !!camAnim, isMoved: () => userMoved && !camAnim, lodOf: () => Object.fromEntries(Object.entries(objs).map(([k, g]) => [k, g.userData.lod || 'top'])), setVisible, setLabelScale, resetView, getLabelScale: () => labelMul, renderer, camera, controls };
+    return { setModel, setHB, setBackground, render, resize, pick, hover, glint, onChange: (f) => { onChange = f; }, busy: () => !!camAnim || glints.length > 0, isMoved: () => userMoved && !camAnim, lodOf: () => Object.fromEntries(Object.entries(objs).map(([k, g]) => [k, g.userData.lod || 'top'])), setVisible, setLabelScale, resetView, getLabelScale: () => labelMul, renderer, camera, controls };
   }
 
   (root.ExecViz = root.ExecViz || {}).render3d = { create, available: () => !!(T && (() => { try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { return false; } })()) };
