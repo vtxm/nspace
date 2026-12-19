@@ -110,8 +110,26 @@ Ctrl+S и Ctrl+Q (XON/XOFF) доходят: Textual переводит терм�
 | F12 | — | панель Commit |
 | F1 / F5 / F8 / F9 / F10 | — | Actions / Structure / Select In / методы |
 
-В TUI совсем нет: переключателя и Ctrl+E с панелями, закладок, Show Diff, Save All, Open File/Folder,
-Replace, автодополнения, переключения проектов, веток, настроек, показа и скрытия панелей.
+Всё, что есть в окне, есть и в TUI (`nspace/ide/tui_extra.py`); то, у чего в терминале нет своей клавиши,
+вызывается из F1 (Actions) под теми же названиями, что в окне:
+
+- **Ctrl+E** — недавние файлы проекта и панели: при пустом фильтре цифра открывает панель
+  (1 Project, 2 Agents, 3 Find Usages, 4 Chat, 5 Tickets, 6 Visualizations, 7 Terminal, 8 Bookmarks,
+  9 Git history, 0 Commit). Только цифры: буква начинает фильтр. Буквы окна (T — Terminal) там идут с Ctrl.
+- **Ctrl+F / Ctrl+R** — поиск и замена в файле (полоса под редактором: Enter и ↓ — следующее, ↑ — предыдущее,
+  Alt+C — регистр, Enter в поле замены — заменить и дальше, Alt+A — заменить всё).
+- **Ctrl+/** (приходит как Ctrl+_) — закомментировать; **Ctrl+Space** — автодополнение.
+- Из F1: закладки, Quick Documentation, Next Highlighted Error, Save All, Compare with HEAD, история файла,
+  Annotate with Git Blame (вкладка с авторами строк), Branches and Worktrees, Open File or Folder, Open Recent
+  Project, Close Project, Next/Previous Project, Languages and Language Servers, Secrets, Exit and Stop Service,
+  граф выполнения (отсюда, что ведёт сюда, метода).
+- Плагины: Agents и Chat (сессии, чат, ввод, новая сессия, визуализации сессии), Tickets (доска списком,
+  карточка, сообщение агенту тикета, очередь), Terminal (оболочка в этом же терминале, `exit` — назад),
+  визуализатор (`tools/term.js` в этом же терминале: пиксели sixel/kitty или Брайль, с озвучкой; Q — назад).
+- Команды агента `ide.*`: TUI выполняет то, что может (граф выполнения, визуализация, сообщение в чат,
+  свои действия), а на остальное отвечает, что в терминале этого нет.
+
+Клавиши для того, что сейчас только в F1, — задача замены через Ctrl+Q (ниже).
 
 ## Что из этого следует для замены через Ctrl+Q
 

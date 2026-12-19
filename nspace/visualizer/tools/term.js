@@ -13,8 +13,10 @@
 //   --fps <n>         frames per second at most (default 30; pixels: as fast as the terminal takes them)
 //   --frame <pos>     print one picture and exit: pos 0 is the start, k the end of step k (2.5: the middle of step 3)
 //   --size <C>x<R>    the picture's size in characters (default: the terminal's, or 120x40 for --frame)
+//   --voice on|off    the voice-over (audio/<ID>/, made by tools/voice.py), played by ffplay, mpv, paplay or Python
+//                     (soundfile + sounddevice); a step lasts as long as its voice. Default: on when there is one
 // Keys: Space pause · ←/→ previous/next step · Home/End · A/D turn and W/S (↑/↓) tilt the camera ·
-//       +/− zoom · C camera back to auto · G pixels/braille · [ ] speed · Tab next run · L labels · Q quit
+//       +/− zoom · C camera back to auto · G pixels/braille · [ ] speed · Tab next run · L labels · V voice · Q quit
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -36,6 +38,7 @@ let speed = +(flag('--speed') || 1) || 1;
 const fps = Math.max(5, Math.min(60, +(flag('--fps') || 30) || 30));
 const frameArg = flag('--frame');
 const sizeArg = flag('--size');
+const voiceArg = flag('--voice');
 let showLabels = !args.includes('--no-labels');
 const pos0 = args.filter((a) => !a.startsWith('--'));
 if (pos0.length !== 1 || !rt.GLYPHS[glyphs] || (gfx && gfx !== 'kitty' && gfx !== 'sixel')) {
@@ -99,7 +102,7 @@ function decorate(cells, fr, playing) {
   bar(cells, r0, [[head + '  ', fr.step && fr.step.result ? (bad ? RED : GREEN) : AMBER], [lines[0] || '', WHITE]]);
   bar(cells, r0 + 1, [[' '.repeat(head.length + 2), WHITE], [lines[1] || '', WHITE]]);
   bar(cells, r0 + 2, bad ? [['▲ ' + bad, RED]] : good != null ? [['√ ' + good, GREEN]] : [['', WHITE]]);
-  const keys = `${playing ? '▶' : '‖'} ${speed}× · ${glyphs === 'pixel' ? 'пиксели: ' + (gfx || '?') : rt.GLYPHS[glyphs].title} · Пробел пауза · ←/→ шаги · A/D W/S камера · +/− зум · C авто · G пиксели/Брайль · [ ] скорость${alt ? ' · Tab вариант' : ''} · Q выход`;
+  const keys = `${playing ? '▶' : '‖'} ${speed}× · ${VOICE && PLAYER ? (voiceOn ? 'голос V · ' : 'без голоса V · ') : ''}${glyphs === 'pixel' ? 'пиксели: ' + (gfx || '?') : rt.GLYPHS[glyphs].title} · Пробел пауза · ←/→ шаги · A/D W/S камера · +/− зум · C авто · G пиксели/Брайль · [ ] скорость${alt ? ' · Tab вариант' : ''} · Q выход`;
   bar(cells, r0 + 3, [[keys, DIM]]);
 }
 
@@ -163,6 +166,45 @@ function image(cells) {
 }
 const isBar = (cells) => (y) => y < PIC.top || y >= cells.rows - PIC.bottom;
 
+// ---- the voice-over: audio/<ID>/voice.js (its manifest) and a clip per step ----------------------------------------
+const { spawn, spawnSync } = require('child_process');
+const VOICE = (() => {
+  if (voiceArg === 'off') return null;
+  const id = res.model.meta.id || path.basename(file, '.json');
+  const mf = path.join(DATA, 'audio', id, 'voice.js');
+  if (!fs.existsSync(mf)) return null;
+  try { const t = fs.readFileSync(mf, 'utf8'); return JSON.parse(t.slice(t.indexOf('= {') + 2).trim().replace(/;$/, '')); } catch (e) { return null; }
+})();
+// a command that plays an audio file: the first one found on PATH
+const PLAYER = (() => {
+  if (!VOICE) return null;
+  const has = (cmd) => { try { return spawnSync(process.platform === 'win32' ? 'where' : 'which', [cmd], { stdio: 'ignore' }).status === 0; } catch (e) { return false; } };
+  if (has('ffplay')) return (f) => ['ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', f]];
+  if (has('mpv')) return (f) => ['mpv', ['--no-video', '--really-quiet', f]];
+  if (has('paplay')) return (f) => ['paplay', [f]];
+  const py = process.env.EXECVIZ_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const code = 'import sys,soundfile as f,sounddevice as d;a,r=f.read(sys.argv[1]);d.play(a,r);d.wait()';
+  if (spawnSync(py, ['-c', 'import soundfile, sounddevice'], { stdio: 'ignore' }).status === 0) return (f) => [py, ['-c', code, f]];
+  return null;
+})();
+let voiceOn = !!(VOICE && PLAYER), clip = null;
+/** The clip of step k (0-based) of the run on screen: only when its text is the step's text (not a stale one). */
+function clipOf(kk) {
+  if (!VOICE || (alt && run !== runs[0])) return null;
+  const v = (VOICE.steps || [])[kk], step = model.steps[kk];
+  if (!v || !step || (v.src != null && step.text != null && v.src !== step.text)) return null;
+  const f = path.join(DATA, v.file);
+  return fs.existsSync(f) ? { file: f, dur: +v.dur || 0 } : null;
+}
+function hush() { if (clip) { try { clip.kill(); } catch (e) { /* gone */ } clip = null; } }
+function say(kk) {
+  hush();
+  const c = voiceOn && clipOf(kk);
+  if (!c) return;
+  const [cmd, a] = PLAYER(c.file);
+  try { clip = spawn(cmd, a, { stdio: 'ignore', windowsHide: true }); clip.on('error', () => { clip = null; }); } catch (e) { clip = null; }
+}
+
 // ---- one picture --------------------------------------------------------------------------------------------------
 if (frameArg != null || !process.stdout.isTTY || !process.stdin.isTTY) {
   const sz = sizeArg ? size() : { cols: 120, rows: 40 };
@@ -179,12 +221,17 @@ if (frameArg != null || !process.stdout.isTTY || !process.stdin.isTTY) {
 
 // ---- playing --------------------------------------------------------------------------------------------------------
 // the step clock of the player (app.js): a step lasts TIMING.step × phaseK seconds at 1×, its motion takes
-// TRANSITION of that, the rest holds
-const stepLen = (k) => (engine.TIMING.step * engine.phaseK(model.steps[k])) / speed;
+// TRANSITION of that, the rest holds; with the voice-over on, at least as long as its clip and a pause after it
+const stepLen = (k) => {
+  const base = (engine.TIMING.step * engine.phaseK(model.steps[k])) / speed;
+  const c = voiceOn && clipOf(k);
+  return c ? Math.max(base, c.dur + (engine.TIMING.voicePause || 0.6)) : base;
+};
 const animLen = (k) => Math.min((engine.TIMING.step * engine.TRANSITION * engine.phaseK(model.steps[k])) / speed, stepLen(k));
 let k = 0, t = 0, playing = true, hold = 1.2;   // k: the step playing (0-based), t: seconds into it; hold: a pause at the start
+let said = -1;                                   // the step whose clip was started
 const pos = () => (k >= n ? n : k + engine.stepU(t, stepLen(k), animLen(k)));
-const goTo = (kk) => { k = Math.max(0, Math.min(n, kk)); t = 0; };
+const goTo = (kk) => { k = Math.max(0, Math.min(n, kk)); t = 0; said = -1; hush(); };
 
 const out = process.stdout;
 let quitting = false;
@@ -192,11 +239,12 @@ const clearImages = () => (gfx === 'kitty' ? '\x1b_Ga=d,d=A,q=2\x1b\\' : '');
 function quit() {
   if (quitting) return;
   quitting = true;
+  hush();
   out.write(clearImages() + '\x1b[0m\x1b[?25h\x1b[?1049l');
   process.exit(0);
 }
 process.on('SIGINT', quit);
-process.on('exit', () => { if (!quitting) out.write(clearImages() + '\x1b[0m\x1b[?25h\x1b[?1049l'); });
+process.on('exit', () => { hush(); if (!quitting) out.write(clearImages() + '\x1b[0m\x1b[?25h\x1b[?1049l'); });
 let prev = null, fresh = true, touched = true, prevLabels = null;   // the last frame on screen
 out.on('resize', () => { out.write('\x1b[2J'); fresh = true; });
 
@@ -204,7 +252,8 @@ function onKey(s) {
   const u = st.cam.user;
   touched = true;
   if (s === 'q' || s === 'Q' || s === '\x03' || s === '\x1b') return quit();
-  if (s === ' ') { if (k >= n) goTo(0); playing = !playing; }
+  if (s === ' ') { if (k >= n) goTo(0); playing = !playing; if (!playing) hush(); else { t = 0; said = -1; } }
+  else if ((s === 'v' || s === 'V' || s === 'м' || s === 'М') && VOICE && PLAYER) { voiceOn = !voiceOn; if (!voiceOn) hush(); else said = -1; }
   else if (s === '\x1b[C') { goTo(k + 1); playing = false; }
   else if (s === '\x1b[D') { goTo(t > 0.3 ? k : k - 1); playing = false; }
   else if (s === '\x1b[H' || s === '\x1b[1~') { goTo(0); }
@@ -262,6 +311,7 @@ function loop() {
   if (playing && k < n) {
     if (hold > 0) hold -= dt;
     else {
+      if (said !== k) { said = k; say(k); }
       t += dt;
       if (t >= stepLen(k)) { k += 1; t = 0; }
     }

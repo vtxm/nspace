@@ -5,6 +5,9 @@ Terminals do not deliver every key combination (Ctrl+Shift+letter usually arrive
 Backspace, Ctrl+Tab as Tab). Every action therefore also has a function-key fallback, the same as in vimconf:
 F1 actions, F2 find in files, F3 usages, F4 jump to source, F5 structure, F6/F7 differences, F8 select in the tree,
 F9/F10 previous/next method, F11 tree, F12 commit view, Alt+F2 hierarchy.
+
+The rest of the window's features (find and replace, bookmarks, git, projects, settings, the plugins' panels: agents,
+tickets, the execution graph, the terminal, the visualizer) are in tui_extra.py; Ctrl+E opens the panels by digit.
 """
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ from textual.widgets.option_list import Option
 from textual.widgets.text_area import Selection
 
 from nspace.ide.core import IdeCore
+from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
 
 TS_LANG = {"java": "java", "python": "python", "javascript": "javascript", "typescript": "javascript", "json": "json",
            "markdown": "markdown", "toml": "toml", "yaml": "yaml", "xml": "xml", "html": "html", "css": "css",
@@ -120,7 +124,10 @@ class Picker(ModalScreen):
             self.reload()
 
     @on(Input.Changed)
-    def changed(self):
+    def changed(self, ev):
+        self.filtered(ev.value)
+
+    def filtered(self, value: str):
         self.reload()
 
     @work(exclusive=True, group="picker")
@@ -128,6 +135,8 @@ class Picker(ModalScreen):
         self.gen += 1
         my = self.gen
         await asyncio.sleep(0.08)
+        if not self.is_attached:          # dismissed meanwhile
+            return
         q = self.query_one(Input).value
         if not q and not self.allow_empty:
             self.rows = []
@@ -135,9 +144,10 @@ class Picker(ModalScreen):
             try:
                 res = await self.source(q)
             except Exception as e:  # noqa: BLE001
-                self.query_one("#info", Static).update(str(e))
+                if self.is_attached:
+                    self.query_one("#info", Static).update(str(e))
                 return
-            if my != self.gen:
+            if my != self.gen or not self.is_attached:
                 return
             info = ""
             if isinstance(res, dict):
@@ -190,6 +200,21 @@ class Picker(ModalScreen):
             self.dismiss(self.rows[ol.highlighted])
 
 
+class Switcher(Picker):
+    """Ctrl+E: the recent files of the project, and the panels - with the filter empty, a panel's digit
+    opens it (the window's switcher takes Ctrl+digit; a terminal does not deliver it)."""
+
+    def __init__(self, panels, *a, **kw):
+        super().__init__(*a, **kw)
+        self.panels = {k.lower(): act for k, _, act in panels}
+
+    def filtered(self, v: str):
+        if len(v) == 1 and v.lower() in self.panels:      # the first key typed: a panel (the Input has the keys)
+            self.dismiss({"panel": self.panels[v.lower()]})
+            return
+        self.reload()
+
+
 class Prompt(ModalScreen):
     BINDINGS = [Binding("escape", "dismiss(None)", show=False)]
     DEFAULT_CSS = """
@@ -215,7 +240,7 @@ class Prompt(ModalScreen):
 
 
 # ------------------------------------------------------------------------------------------- the app
-class IdeTui(App):
+class IdeTui(Extra, App):
     TITLE = "nspace"
     CSS = """
     Screen { layout: vertical; }
@@ -273,6 +298,7 @@ class IdeTui(App):
         Binding("escape", "hide_bottom", show=False),
         Binding("ctrl+d", "duplicate_line", show=False, priority=True),
         Binding("ctrl+y", "delete_line", show=False, priority=True),
+        *EXTRA_BINDINGS,
     ]
 
     def __init__(self, core: IdeCore, paths: list[str] | None = None, connect: bool = True):
@@ -301,7 +327,8 @@ class IdeTui(App):
             with Vertical(id="center"):
                 yield Static("", id="tabs")
                 with ContentSwitcher(id="editors", initial="welcome"):
-                    yield Static("nspace — F1 actions · Ctrl+N class · Alt+N file · F2 find · Ctrl+E recent · Alt+H history", id="welcome")
+                    yield Static("nspace — F1 actions · Ctrl+N class · Alt+N file · F2 find · Ctrl+E recent and panels · Alt+H history", id="welcome")
+                yield FindBar(self)
         with Vertical(id="bottom", classes="hidden"):
             yield Static("", id="bottom-title")
             yield Tree("", id="bottom-tree")
@@ -343,6 +370,8 @@ class IdeTui(App):
                 self.render_status()
         elif ev == "tree.changed":
             self.call_later(self.render_left)
+        elif ev == "plugin.event":
+            self.call_later(self.on_plugin_event, data)
 
     async def _open_event(self, ev):
         info = next((t for t in ev["tabs"] if t["path"] == ev["path"]), {"language": "text"})
@@ -437,9 +466,18 @@ class IdeTui(App):
     @on(TextArea.Changed)
     def text_changed(self, ev):
         for t in self.tabs.values():
-            if t.widget is ev.text_area and not t.dirty and t.kind == "file":
-                t.dirty = True
-                self.render_tabs()
+            if t.widget is ev.text_area and t.kind == "file":
+                if not t.dirty:
+                    t.dirty = True
+                    self.render_tabs()
+                self._overlay(t)
+
+    def _overlay(self, t):
+        """The unsaved text goes to the service (its index and the language server see it), as the window does."""
+        old = getattr(t, "_ov", None)
+        if old:
+            old.stop()
+        t._ov = self.set_timer(0.4, lambda: self.core.buffer(t.path, t.widget.text if isinstance(t.widget, TextArea) else None))
 
     @on(TextArea.SelectionChanged)
     def selection_changed(self, ev):
@@ -681,17 +719,43 @@ class IdeTui(App):
 
     def action_recent(self):
         async def src(q):
-            return [r for r in self.core.recent() if not q or q.lower() in r["rel"].lower()]
-        self._pick("Recent Files", src, lambda r, q: Text.assemble((r["name"], "bold"), (f"  {r['project'] or ''} {r['rel']}", "dim")),
-                   lambda r: self.call_later(self.core.open_tab, r["path"]), allow_empty=True, initial=1)
+            return [r for r in self.core.recent(self.project) if not q or q.lower() in r["rel"].lower()]
+        panels = self.panels()
+        legend = " · ".join(f"{k} {t}" for k, t, _ in panels)
+
+        def take(r):
+            if r is None:
+                return
+            if "panel" in r:
+                return self.call_later(self.run_action, r["panel"])
+            self.call_later(self.core.open_tab, r["path"])
+        self.push_screen(Switcher(panels, f"Recent Files — a key with the filter empty opens a panel: {legend}", src,
+                                  lambda r, q: Text.assemble((r["name"], "bold"), (f"  {r['project'] or ''} {r['rel']}", "dim")),
+                                  allow_empty=True, initial=1), take)
 
     def action_find_action(self):
-        acts = [(b.description or b.action, b.key, b.action) for b in self.BINDINGS if b.action not in ("quit",)]
+        names = {"find_action": "Find Action", "classes": "Go to Class", "files": "Go to File", "symbols": "Go to Symbol",
+                 "find_text": "Find in Files", "recent": "Recent Files and Panels", "definition": "Go to Declaration",
+                 "implementation": "Go to Implementation(s)", "super": "Go to Super Method / Class",
+                 "hierarchy": "Type Hierarchy", "calls": "Call Hierarchy", "usages": "Find Usages",
+                 "structure": "File Structure", "adjacent('previous')": "Previous Method", "adjacent('next')": "Next Method",
+                 "navigate(-1)": "Back", "navigate(1)": "Forward", "goto_line": "Go to Line",
+                 "reveal": "Select in Project View", "toggle_tree('project')": "Project View",
+                 "toggle_tree('commit')": "Commit", "git_history": "Git History", "save": "Save",
+                 "close_tab": "Close Tab", "cycle_tab(1)": "Next Tab", "cycle_tab(-1)": "Previous Tab",
+                 "projects": "Switch Project", "next_change": "Next Difference", "prev_change": "Previous Difference",
+                 "diff_source": "Jump to Source", "voice": "Talk to the Agent (press again to send)",
+                 "voice_session": "Choose the Agent Session for Voice", "hide_bottom": "Hide Active Panel",
+                 "duplicate_line": "Duplicate Line", "delete_line": "Delete Line"}
+        extra = {a for _, _, a in EXTRA_ACTIONS}
+        acts = [(names.get(b.action, b.description or b.action), b.key.replace(",", " · "), b.action)
+                for b in self.BINDINGS if b.action not in ("quit",) and b.action not in extra]
+        acts += list(EXTRA_ACTIONS) + [("Exit", "Ctrl+Q", "quit")]
         acts += [(f"Theme: {t}", "", f"theme('{t}')") for t in ("textual-dark", "nord", "gruvbox", "monokai", "dracula", "tokyo-night", "textual-light")]
 
         async def src(q):
             return [a for a in acts if not q or q.lower() in f"{a[0]} {a[2]}".lower()]
-        self._pick("Actions", src, lambda a, q: Text.assemble((a[0] if a[0] != a[2] else a[2].replace("_", " "), "bold"), (f"  {a[1]}", "dim")),
+        self._pick("Actions", src, lambda a, q: Text.assemble((a[0], "bold"), (f"  {a[1]}", "dim")),
                    lambda a: self.call_later(self.run_action, a[2]), allow_empty=True)
 
     def action_theme(self, name):
@@ -980,7 +1044,12 @@ class IdeTui(App):
     async def _agent(self, d):
         result = None
         a = d.get("args") or {}
-        if d["command"] == "editor.show":
+        if d["command"].startswith("ide."):
+            try:
+                result = await self.ide_command(d["command"], a)
+            except Exception as e:  # noqa: BLE001
+                result = {"error": str(e)}
+        elif d["command"] == "editor.show":
             t = self.tabs.get(a.get("file") or "")
             if t:
                 await self.show_tab(t.path)
