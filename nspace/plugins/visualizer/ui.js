@@ -55,6 +55,8 @@ export function activate(ide) {
     // a click on the scene while the user speaks: what it hit goes to the agent with their words
     if (m.type === 'execviz.pick') ide.agent.point?.({ clicked: describePick(m), extra: { 'visualizer scene': `scenario ${m.scenario}, ${m.view} view, ${m.kind} id ${m.id}${m.version ? `, run ${m.version}` : ''}` } });
     if (m.type === 'execviz.load' && playWhenLoaded && m.scenario === playWhenLoaded) { playWhenLoaded = null; send({ type: 'execviz.play' }); }
+    // one voice at a time: the visualization plays, the agent stops speaking
+    if (m.type === 'execviz.play') ide.backend.tool('speech_stop', {}).catch(() => {});
     // a diff's code: its diff tabs; any other scenario tied to code: the project's files in editor tabs
     if (m.type === 'execviz.code' && m.diff === false) { codeSeen.add(m.scenario); walkFiles(m); }
     else if (m.type === 'execviz.code' && m.focus) chain = chain.then(() => showCode(m)).catch((err) => console.warn('visualizer: code', err));
@@ -192,6 +194,10 @@ export function activate(ide) {
   };
   window.addEventListener('message', onMessage);
   ide.onDispose(() => window.removeEventListener('message', onMessage));
+  // one voice at a time: the agent starts speaking, the visualization pauses (its voice-over with it)
+  ide.events.on('speech', (sp) => {
+    if (sp?.state === 'speaking' && ready && frame?.contentWindow) frame.contentWindow.postMessage({ type: 'execviz.pause' }, '*');
+  });
   // an agent's walk points at parts of the scene: rings around them (a step of the scenario first, if it names one)
   ide.events.on('viz.point', (p) => { if (p) send({ type: 'execviz.point', ids: p.ids || [], step: p.step }); });
 

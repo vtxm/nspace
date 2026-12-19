@@ -89,6 +89,49 @@ class StdioBridgeTest(unittest.IsolatedAsyncioTestCase):
             if s:
                 await s.stop()
 
+    # "отправил сообщение и оно зависло": the agent started a stray `listen --once` (in a foreground command, its
+    # output to a file) and then its real background one; the stray one took the message and woke no one
+    async def test_a_newer_listener_of_a_session_replaces_the_older(self):
+        from aiohttp.test_utils import TestServer
+        from nspace.web.server import make_app
+        from tests.helpers import make_service
+        s, tmp = make_service()
+        await s.start()
+        srv = TestServer(make_app(s))
+        await srv.start_server()
+        procs = []
+        try:
+            await s.register_session("two-1", name="x", cwd=str(tmp), status="seen", seen=1.0)
+            env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8", "CLAUDE_CODE_SESSION_ID")}
+            env.update(PYTHONPATH=str(ROOT))
+
+            async def listen():
+                p = await asyncio.create_subprocess_exec(
+                    sys.executable, "-m", "nspace", "listen", "--session", "two-1", "--once", "--url",
+                    str(srv.make_url("")).rstrip("/"), env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                procs.append(p)
+                for _ in range(200):                                  # until it listens
+                    if any((l.meta or {}).get("kind") == "listen" for l in s.bus.listeners()):
+                        break
+                    await asyncio.sleep(0.05)
+                return p
+            stray = await listen()
+            await asyncio.sleep(1.5)
+            real = await listen()
+            out, err = await asyncio.wait_for(stray.communicate(), 20)       # replaced: it ends, takes nothing
+            self.assertEqual(out.decode("utf-8").strip(), "", err.decode("utf-8", "replace"))
+            self.assertIn("took over", err.decode("utf-8", "replace"))
+            await s.sessions.send("two-1", "до агента", source="nspace-ide")
+            out, err = await asyncio.wait_for(real.communicate(), 20)
+            self.assertIn("до агента", out.decode("utf-8"), err.decode("utf-8", "replace"))
+        finally:
+            for p in procs:
+                if p.returncode is None:
+                    p.kill()
+                    await p.wait()
+            await srv.close()
+            await s.stop()
+
     # the Claude app starts sessions without channels: the session hears nspace through `nspace listen` (Monitor), which
     # knows its session from Claude Code's environment and takes messages to any transcript of the app's session
     async def test_listen_in_a_session_wakes_it_with_the_message(self):

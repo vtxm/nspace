@@ -253,7 +253,12 @@ export class Dock {
   _attach(v) {
     if (v.area === 'float') return this._float(v);
     const a = this.areas[v.area];
-    if (!a.ids.includes(v.id)) a.ids.push(v.id);
+    if (!a.ids.includes(v.id)) {
+      a.ids.push(v.id);
+      // a view's spec may say where its tab stands (order: smaller first; no order: after, in the order opened)
+      const ord = (id) => this.views.get(id)?.spec?.order ?? 1000;
+      a.ids = a.ids.map((id, i) => [id, i]).sort((x, y) => ord(x[0]) - ord(y[0]) || x[1] - y[1]).map((x) => x[0]);
+    }
     a.active = v.id;
     this._render(v.area);
   }

@@ -110,6 +110,8 @@ def make_app(service) -> web.Application:
     # the long streams (events, a session's listen): ended at once on shutdown - aiohttp waits for running handlers,
     # and one waiting for the next event held a stop (and a test's server) for minutes
     streams: set = set()
+    # one `nspace listen` per session: a stray one (started twice, a leftover) took messages that woke no one
+    listening: dict = {}
 
     async def end_streams(_app):
         for t in list(streams):
@@ -609,6 +611,20 @@ def make_app(service) -> web.Application:
         await s.bus.emit("agent.listen.started", {"id": sid}, source="agent", session_id=sid, persist=False)
 
         once = req.query.get("once") == "1"      # `nspace listen --once`: the messages there are, then the end
+        # a newer listen of the session replaces this one: it ends without taking anything (the newest is the one the
+        # agent waits on)
+        slot = (sid, via)
+        old = listening.get(slot)
+        if old is not None:
+            old.meta["replaced"] = True
+            old.queue.put_nowait(None)
+        listening[slot] = listener
+
+        async def replaced() -> bool:
+            if not listener.meta.get("replaced"):
+                return False
+            await resp.write((json.dumps({"nspace": "replaced"}) + "\n").encode())
+            return True
 
         async def flush() -> int:
             got = await s.sessions.take(sid, via, app_id=app_id)
@@ -627,6 +643,8 @@ def make_app(service) -> web.Application:
             while True:
                 try:
                     await asyncio.wait_for(listener.queue.get(), timeout=25)
+                    if await replaced():
+                        return resp
                     if await flush() and once:
                         return resp
                 except asyncio.TimeoutError:
@@ -636,6 +654,8 @@ def make_app(service) -> web.Application:
         finally:
             s.bus.remove_listener(listener)
             streams.discard(asyncio.current_task())
+            if listening.get(slot) is listener:
+                listening.pop(slot, None)
         return resp
 
     async def agent_new(req):

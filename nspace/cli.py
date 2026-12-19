@@ -158,6 +158,10 @@ def cmd_listen(a) -> int:
                 got = 0
                 for raw in r:
                     line = raw.decode("utf-8").strip()
+                    if line == '{"nspace": "replaced"}':
+                        # another listen of this session took over: this one ends quietly (no line wakes anyone)
+                        print("nspace listen: another listener of this session took over", file=sys.stderr, flush=True)
+                        return 0
                     if line:
                         print(line, flush=True)
                         got += 1

@@ -541,7 +541,7 @@ export function activate(ide) {
     } catch (err) { list.innerHTML = `<div class="empty">${esc(String(err.message || err))}</div>`; }
   }
   ide.views.register('agents.files', {
-    title: 'Files', area: 'right', description: 'what the agent of the chosen session sent: its visualizations',
+    title: 'Files', area: 'right', order: 20, description: 'what the agent of the chosen session sent: its visualizations',
     create(el) {
       el.innerHTML = '<div class="ag-files"><div class="ag-head"><span class="ag-title ttl"></span></div>'
         + '<div class="tabs"><span class="on" data-tab="viz">Visualizations</span></div><div class="list"></div></div>';
@@ -570,7 +570,7 @@ export function activate(ide) {
   }
 
   ide.views.register('agents.chat', {
-    title: 'Chat', area: 'right', description: 'the chat of the agent session chosen in Agents', switcher: '4',
+    title: 'Chat', area: 'right', order: 10, description: 'the chat of the agent session chosen in Agents', switcher: '4',
     create(el) {
       el.innerHTML = `<div class="ag-chat"><div class="ag-head"><span class="ag-title"></span><span class="grow"></span>
         <button class="tb stop" data-a="hush" title="Stop the agent speaking (Ctrl+Shift+.)" hidden>■</button><button class="tb" data-a="voice" title="Talk (Ctrl+R; Ctrl+Shift+R: cancel)">🎤</button></div>
