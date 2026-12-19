@@ -18,6 +18,10 @@ class DockLeftChoiceTest(unittest.TestCase):
         self.assertEqual(out[0]["chosen"], None, r.stdout + r.stderr)             # Ctrl+K before it came: Commit stays
         self.assertTrue(all(a is None for a in out[0]["renders"]))
         self.assertEqual(out[1]["unchosen"], "agents.sessions")                  # no choice yet: it comes back in front
+        # spec.always (Agents): a tab from the start, the project stays in front; closed by the user: not again
+        self.assertEqual((out[2]["tab"], out[2]["front"]), (["agents.sessions"], None), r.stdout + r.stderr)
+        self.assertTrue(out[2]["saved"]["closed"])
+        self.assertEqual(out[2]["after"], [])
 
 
 if __name__ == "__main__":

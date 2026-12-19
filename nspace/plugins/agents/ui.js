@@ -163,7 +163,12 @@ export function activate(ide) {
   const st = { list: null, chat: null, perProject: new Map(), archived: ide.storage.get('archived', false), timer: null, voice: null };
   const mine = () => {
     const k = root();
-    if (!st.perProject.has(k)) st.perProject.set(k, { connected: null, sessions: [], open: new Set(), sel: ide.storage.get(`sel:${k}`, null), chats: new Map() });
+    if (!st.perProject.has(k)) {
+      // the list as it was last time: shown at once, the service's answer replaces it
+      const c = ide.storage.get(`list:${k}`, null);
+      st.perProject.set(k, { connected: c?.connected ?? null, available: c?.available, sessions: c?.sessions || [], open: new Set(),
+                             sel: ide.storage.get(`sel:${k}`, null), chats: new Map() });
+    }
     return st.perProject.get(k);
   };
   const keyOf = (s) => (s ? `${s.id}${s.child ? `/${s.child}` : ''}` : '');
@@ -176,6 +181,8 @@ export function activate(ide) {
       const a = await ide.backend.call('agents', { root: r });
       p.connected = a.connected; p.available = a.available;
       p.sessions = a.connected.length ? (await ide.backend.call('sessions', { root: r, archived: st.archived })).sessions : [];
+      p.error = null;
+      if (!st.archived) ide.storage.set(`list:${r}`, { connected: p.connected, available: p.available, sessions: p.sessions });
     } catch (e) { p.error = String(e.message || e); }
     if (r === root()) drawList();
   }
@@ -242,7 +249,7 @@ export function activate(ide) {
   }
 
   ide.views.register('agents.sessions', {
-    title: 'Agents', area: 'left', description: 'agent sessions of the project', switcher: '2',
+    title: 'Agents', area: 'left', description: 'agent sessions of the project', switcher: '2', always: true,
     global: true,                          // one list for all projects: it shows the active project's sessions itself
     create(el) {
       el.innerHTML = '<div class="ag"><div class="ag-head"></div><div class="ag-list" tabindex="0"></div></div>';
@@ -281,6 +288,7 @@ export function activate(ide) {
         e.preventDefault();
       });
       loadList();
+      drawList();                          // the last list at once; the service's below
       return { focus: () => list.focus(), shown: () => loadList(), dispose: () => { st.list = null; } };
     },
   });
@@ -730,7 +738,15 @@ export function activate(ide) {
     },
   });
   ide.menus.add('View', 'agents.show');
-  ide.backend.on('changed', (d) => { if (d.root === root()) loadList(); });
+  // the service tells: a session began or was renamed in a folder (the project's or one inside it), the agents changed
+  const inside = (a, b) => { const n = (x) => String(x || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase(); return n(a) === n(b) || n(a).startsWith(`${n(b)}/`); };
+  let soon = null;
+  ide.backend.on('changed', (d) => {
+    const r = root();
+    if (!r || !(d.root ? inside(d.root, r) : d.cwd ? inside(d.cwd, r) || n2wt(d.cwd, r) : true)) return;
+    clearTimeout(soon); soon = setTimeout(loadList, 200);
+  });
+  const n2wt = (cwd, r) => /[\\/]\.claude[\\/]worktrees[\\/]/i.test(cwd) && inside(cwd.split(/[\\/]\.claude[\\/]worktrees[\\/]/i)[0], r);
   ide.events.on('project', () => { loadList(); drawChat(true); });
   ide.events.on('speech', (sp) => {
     const b = st.chat?.querySelector('[data-a=hush]'); if (b) b.hidden = sp?.state !== 'speaking';

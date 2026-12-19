@@ -328,6 +328,11 @@ class SessionsView(Vertical):
 
     def on_mount(self):
         self.tui.backend.on("changed", self._changed)
+        self.root = self.tui.project()
+        self._head()
+        cached = (self.tui.storage.get("lists") or {}).get(self.root or "")
+        if cached is not None and not self.archived:      # the last list at once; the service's answer replaces it
+            self.draw(cached)
         self.app.call_later(self.load)
 
     def focus_target(self):
@@ -337,8 +342,17 @@ class SessionsView(Vertical):
         self.app.call_later(self.load)
 
     def _changed(self, d):
-        if self.is_attached and (d or {}).get("root") in (None, self.tui.project()):
-            self.app.call_later(self.load)
+        """The service tells: a session began or was renamed (d.cwd: in that folder), the agents changed (d.root)."""
+        d, r = d or {}, self.tui.project()
+        if not self.is_attached or not r:
+            return
+        where = d.get("root") or d.get("cwd")
+        if where:
+            w = os.path.normcase(os.path.realpath(where.split(os.sep + ".claude" + os.sep + "worktrees")[0]))
+            base = os.path.normcase(os.path.realpath(r))
+            if w != base and not w.startswith(base + os.sep):
+                return
+        self.app.call_later(self.load)
 
     def _head(self):
         click = lambda a: Style(meta={"@click": f"app.plugin('command:{a}')"})   # noqa: E731
@@ -362,13 +376,22 @@ class SessionsView(Vertical):
             ol.clear_options()
             ol.add_option(Option(Text(f"Agents: {e}", style="red"), disabled=True))
             return
+        if not self.archived:
+            lists = dict(self.tui.storage.get("lists") or {})
+            lists[self.root or ""] = r.get("sessions") or []
+            self.tui.storage["lists"] = lists
+            self.tui.save()
+        self.draw(r.get("sessions") or [])
+
+    def draw(self, sessions: list):
+        ol = self.query_one("#sv-list", OptionList)
         flat = []
 
         def add(xs, depth):
             for x in xs:
                 flat.append({**x, "depth": depth})
                 add(x.get("sessions") or [], depth + 1)
-        add(r.get("sessions") or [], 0)
+        add(sessions, 0)
         self.rows = flat
         keep = ol.highlighted
         ol.clear_options()

@@ -126,7 +126,7 @@ export class Dock {
     const views = { ...this.saved.views };
     for (const v of this.views.values()) {
       if (v.transient) continue;
-      views[v.id] = { area: v.area, open: v.open, float: v.float || null };
+      views[v.id] = { area: v.area, open: v.open, float: v.float || null, ...(v.closed ? { closed: true } : {}) };
     }
     const st = this.d.app.style;
     const sizes = {};
@@ -146,11 +146,17 @@ export class Dock {
     const saved = this.saved.views[id] || {};
     const area = AREAS.includes(saved.area) ? saved.area : (AREAS.includes(spec.area) ? spec.area : 'right');
     const v = { id, owner, spec, title: spec.title || id, area, open: false, el: null, inst: null,
-                float: saved.float || null, transient: !!spec.transient };
+                float: saved.float || null, transient: !!spec.transient, closed: !!saved.closed };
     this.views.set(id, v);
     const mine = !spec.global && this.project != null ? this.saved.projects?.[this.project] : null;
-    const open = (mine ? mine.open.includes(id) : saved.open) || !!spec.keep;   // closed before it was kept: open again
-    if (open && !spec.transient) setTimeout(() => this.views.get(id) === v && this.show(id, { focus: false, keepCollapsed: true }), 0);
+    const was = mine ? mine.open.includes(id) : saved.open;
+    const open = was || !!spec.keep;   // closed before it was kept: open again
+    // spec.always: a tab of its area from the start (Agents next to Project), there in the background - not in front,
+    // its content loads at once; the user closing it is kept
+    const always = !open && spec.always && !saved.closed;
+    if ((open || always) && !spec.transient) {
+      setTimeout(() => this.views.get(id) === v && this.show(id, { focus: false, keepCollapsed: true, quiet: always }), 0);
+    }
     return v;
   }
 
@@ -209,8 +215,9 @@ export class Dock {
     if (opts.area && opts.area !== v.area) { this.move(id, opts.area); return v; }
     // a view brought back quietly (the start, a plugin loaded later) does not take the left panel from what the
     // user chose in it since (Ctrl+K: the Commit view stays)
-    const quiet = v.area === 'left' && this.leftChosen && opts.focus === false && opts.keepCollapsed;
+    const quiet = opts.quiet || (v.area === 'left' && this.leftChosen && opts.focus === false && opts.keepCollapsed);
     this._create(v);
+    v.closed = false;
     if (!v.open) { v.open = true; this._attach(v, quiet); }
     if (v.area === 'float') { v.fw.style.zIndex = String(++this.z); }
     else {
@@ -246,6 +253,7 @@ export class Dock {
     const v = this.views.get(id);
     if (!v) return;
     if (v.spec.keep) { if (v.area !== 'float' && v.area !== 'editor') this.collapse(v.area, true); return; }
+    if (v.spec.always) v.closed = true;          // closed by the user: not opened at the start any more (show: again)
     this.hide(id);
   }
 

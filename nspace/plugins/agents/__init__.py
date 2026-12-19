@@ -190,6 +190,15 @@ def setup(ctx):
         await ctx.ui.emit("changed", {"root": root})
         return await agents({"root": root}, call)
 
+    @ctx.subscribe("agent.session.new")
+    async def on_session_new(ev):
+        """A session began (a hook, the follow scan): the Agents lists of its folder reload, nobody waits for a poll."""
+        await ctx.ui.emit("changed", {"cwd": (ev.get("data") or {}).get("cwd")})
+
+    @ctx.subscribe("agent.session.renamed")
+    async def on_session_renamed(ev):
+        await ctx.ui.emit("changed", {})
+
     @ctx.rpc("sessions")
     async def sessions(args, call):
         root = args["root"]
