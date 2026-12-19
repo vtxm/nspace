@@ -43,10 +43,12 @@ class Item(Static):
         super().__init__(text, **kw)
         self.what = what
 
+    BINDINGS = [Binding("enter", "take", show=False)]       # (a key_enter method was not always called)
+
     def on_click(self):
         self.screen.choose(self.what)
 
-    def key_enter(self):
+    def action_take(self):
         self.screen.choose(self.what)
 
 
@@ -84,7 +86,9 @@ class Card(Static):
         self.focus()
         self.screen.open_ticket(self.t.get("key") or (self.queue or {}).get("ticket_key"))
 
-    def key_enter(self):
+    BINDINGS = [Binding("enter", "take", show=False)]
+
+    def action_take(self):
         self.screen.open_ticket(self.t.get("key") or (self.queue or {}).get("ticket_key"))
 
 
@@ -290,7 +294,7 @@ class Board(Screen):
         elif kind == "cand":
             return self.app.call_later(self.open_candidate, int(v))
         elif kind == "queue_new":
-            return self.app.call_later(self.queue_new)
+            return self.app.plugins.fire(self.queue_new)          # a worker: the prompt gets its keys (Esc)
         self.tui.save()
         self.app.call_later(self.action_reload)
 

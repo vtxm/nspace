@@ -79,6 +79,7 @@ class HistoryView(Vertical):
         """Opened again (another file's history, the whole project's): the list for it."""
         self.pid = self.app_.project
         self.path, self.want = path, select
+        self._files_key = None
         self.query_one("#hv-q", Input).value = ""
         self.call_later(self.load)
 

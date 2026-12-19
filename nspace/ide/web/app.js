@@ -268,7 +268,7 @@ const host = new PluginHost({
       const k = `xdiff:${key}`;
       let t = S.tabs.get(k);
       if (!t) {
-        t = ensureTab({ path: k, name: base(path || key), kind: 'diff' });
+        t = ensureTab({ path: k, name: base(path || key), kind: 'diff', project: (path && S.snap?.projects?.find((p) => slash(path).startsWith(`${slash(p.root)}/`))?.id) || S.project });
         t.title = title || path || key;
         t.source = { path: null, rel: path || null };
         t.diff = await createMerge(t.pane, { left: left || '', right: right || '', language: langOfPath(path || ''), editable: false });
@@ -399,6 +399,7 @@ async function switchProject(id) {
   else { S.active = null; for (const x of S.tabs.values()) x.pane.classList.remove('on'); renderTabs(); }
 }
 // the tab bar shows the tabs of the active project, and loose files (outside every project)
+const slash = (x) => String(x || '').replace(/\\/g, '/').toLowerCase();
 const visibleTab = (t) => !t.project || !S.project || t.project === S.project || !S.snap.projects.some((p) => p.id === t.project);
 async function updateBranch() {
   if (!S.project) { $('#branch').textContent = ''; return; }
@@ -1224,7 +1225,7 @@ async function openDiff(node, commit, { list = null, at = 'first', replace = nul
     return;
   }
   const d = await call('git_diff', { pid, rel: node.rel, commit: commit || null, base: baseRev || null });
-  const t = ensureTab({ path: key, name: base(node.rel), kind: 'diff' });
+  const t = ensureTab({ path: key, name: base(node.rel), kind: 'diff', project: pid });   // a tab of that project only
   t.title = `${node.rel}: ${d.left_title} ↔ ${d.right_title}`;
   t.diffPath = !commit && d.editable ? d.path : null;
   t.diff = await createMerge(t.pane, { left: d.left, right: d.right, language: d.language, editable: !!t.diffPath,

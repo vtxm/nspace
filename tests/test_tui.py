@@ -200,6 +200,25 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             app.action_file_history(str(r / "src/B.java"))
             await pilot.pause(0.5)
             self.assertEqual([c["subject"] for c in app.query_one(HistoryView).rows], ["add B"])
+            # another project, Ctrl+Q, H again: the panel loads that project's history ("и все вывалилось")
+            other = self.tmp / "other"
+            other.mkdir()
+            sh(other, "git", "init", "-q", "-b", "main")
+            sh(other, "git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "other's")
+            await app._open_project(str(other))
+            await pilot.pause(0.2)
+            app.action_git_history()
+            await pilot.pause(0.5)
+            self.assertEqual([c["subject"] for c in app.query_one(HistoryView).rows], ["other's"])
+            self.assertEqual(len(app.query(HistoryView)), 1)
+            # the diff opened from the first project's history stays with that project ("остается в наборе вкладок
+            # для другого проекта"): not among this one's tabs, not in front
+            self.assertFalse(any(k.startswith("diff:") for k in app._tab_paths), app._tab_paths)
+            self.assertFalse((app.active or "").startswith("diff:"))
+            first = next(k for k, p in app.core.projects.items() if p.root.replace("\\", "/").rstrip("/").endswith("/repo"))
+            await app._switch_project(first)
+            await pilot.pause(0.2)
+            self.assertTrue(any(k.startswith("diff:") for k in app._tab_paths), app._tab_paths)
             # "при попытке открыть визуализацию в терминале терминал вываливается": a command's own argument named id
             api = app.plugins.loaded["agents"].api
             got = {}
@@ -496,9 +515,21 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.focused.queue["ticket_key"], "A-2")
             await pilot.press("down")
             self.assertEqual(getattr(app.focused, "what", None), "queue_new")
+            # Queue a ticket: Enter asks for the key; Esc closes it, back on the board (it waited in the IDE's own
+            # loop before: no key reached the window)
+            scr.query_one("#add").focus()
+            await pilot.press("enter")
+            await pilot.pause(0.3)
+            from nspace.ide.tui import Prompt
+            self.assertIsInstance(app.screen, Prompt, app.screen_stack)
+            await pilot.press("escape")
+            await pilot.pause(0.3)
+            self.assertIs(app.screen, scr)
             # Ctrl+Q, - : the views (Code, Tickets) in a list; 0.5 s after the last press the marked one is taken
             from nspace.ide.tui_keys import PickWindow
-            await pilot.press("ctrl+q", "minus")
+            await pilot.press("ctrl+q")
+            await pilot.pause(0.1)
+            await pilot.press("minus")
             await pilot.pause(0.1)
             self.assertIsInstance(app.screen, PickWindow)
             self.assertEqual(app.screen.query_one("OptionList").highlighted, 0)   # Code, [Tickets]: Code

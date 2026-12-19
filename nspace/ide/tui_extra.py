@@ -622,10 +622,8 @@ class Extra:
         if spec is None:
             spec = self.plugins.panels_["git.history"] = PanelSpec("git.history", title, lambda api, **a: HistoryView(self, **a), "", None, "bottom")
         spec.title = title
-        w = self._right_panels().get("git.history")
-        if w is not None and getattr(w, "pid", None) != self.project:        # another project's: made anew
-            self.drop_panel("git.history")
-            self.plugins.panels_["git.history"] = spec
+        # made once; opened again (another file, another project) it loads that - made anew it would meet the old
+        # one, not yet gone, under the same id (it ended the IDE)
         self.show_panel("git.history", path=rel or None, select=select)
 
     async def action_blame(self):
@@ -657,6 +655,7 @@ class Extra:
             out.append(line + "\n")
         key = f"blame:{t.path}"
         tab = self.ensure_tab(key, t.language, "blame", f"{t.name} (blame)")
+        tab.project = getattr(self.core.project_for(t.path), "id", None)
         from textual.widgets import ContentSwitcher
         sw = self.query_one("#editors", ContentSwitcher)
         if tab.widget is not None:

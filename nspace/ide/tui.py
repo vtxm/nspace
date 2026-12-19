@@ -116,6 +116,7 @@ class TabView:
     source: str | None = None
     conflict: bool = False          # changed on disk by another program: no autosave until Ctrl+S
     saving: bool = False
+    project: str | None = None      # the project of a diff or blame tab (its key is not a path of the project)
 
 
 # ------------------------------------------------------------------------------------------- screens
@@ -594,8 +595,8 @@ class IdeTui(CommitMixin, Extra, App):
         self._tab_paths = []
         for p in self.order:
             t = self.tabs[p]
-            proj = self.core.project_for(p)
-            if proj and self.project and proj.id != self.project:
+            pid = self._tab_project(p)
+            if pid and self.project and pid != self.project:
                 continue                    # each project shows its own tabs
             i = len(self._tab_paths)
             self._tab_paths.append(p)
@@ -1059,7 +1060,25 @@ class IdeTui(CommitMixin, Extra, App):
         await self.render_left()
         if snap.get("active_tab") in self.tabs:
             await self.show_tab(snap["active_tab"])
+        cur = self.tabs.get(self.active or "")
+        if cur is not None and self._tab_project(self.active) not in (None, pid):     # another project's (a diff)
+            mine = [p for p in self.order if self._tab_project(p) in (None, pid)]
+            if mine:
+                await self.show_tab(mine[-1])
+            else:
+                self.active = None
+                self.query_one("#editors", ContentSwitcher).current = "welcome"
+                self.query_one("#md-preview", MdPreview).detach()
         self.render_tabs()
+
+    def _tab_project(self, path: str | None) -> str | None:
+        t = self.tabs.get(path or "")
+        if t is None:
+            return None
+        if t.project:
+            return t.project
+        p = self.core.project_for(path)
+        return p.id if p else None
 
     # ------------------------------------------------------------------ navigation
     async def _code(self, kind):
@@ -1290,6 +1309,7 @@ class IdeTui(CommitMixin, Extra, App):
         key = f"diff:{f'{base}..' if base else ''}{commit or 'work'}:{rel}"
         d = await self.core.git_diff(pid or self.project, rel, commit, base)
         t = self.ensure_tab(key, d["language"], "diff", os.path.basename(rel))
+        t.project = pid or self.project                         # shown with that project's tabs only
         t.source = d.get("path")
         if t.widget is None:
             text, hunks = render_diff(d["left"], d["right"], d["left_title"], d["right_title"])
