@@ -845,6 +845,13 @@ $('#left-body').addEventListener('keydown', async (e) => {
   const r = rows[i];
   if (e.key === 'ArrowDown') { treeSelect(Math.min(rows.length - 1, i + 1)); }
   else if (e.key === 'ArrowUp') { treeSelect(Math.max(0, i - 1)); }
+  // Home / End (with Ctrl too, as in an editor): the first / last row; Page Up / Down: a page of rows
+  else if (e.key === 'Home' && rows.length) { treeSelect(0); }
+  else if (e.key === 'End' && rows.length) { treeSelect(rows.length - 1); }
+  else if ((e.key === 'PageDown' || e.key === 'PageUp') && rows.length) {
+    const page = Math.max(1, Math.floor($('#left-body').clientHeight / ($('#left-body .row')?.offsetHeight || 22)) - 1);
+    treeSelect(e.key === 'PageDown' ? Math.min(rows.length - 1, Math.max(0, i) + page) : Math.max(0, i - page));
+  }
   else if (e.key === 'ArrowRight' && r) {
     if (r.dir && !ts.expanded.has(r.rel)) await treeToggle(r, true); else if (r.dir) treeSelect(i + 1);
   } else if (e.key === 'ArrowLeft' && r) {
@@ -999,7 +1006,7 @@ async function renderCommit() {
   S.commitRows = rows;
   const sel = S.commitSel ?? 0;
   $('#left-body').innerHTML = `<div class="tree">${rows.map((n, i) => `
-    <div class="row ${i === sel ? 'sel' : ''} st-${n.status}" data-i="${i}" style="padding-left:${4 + n.depth * 14}px">
+    <div class="row ${i === sel ? 'sel' : ''} ${n.dir ? '' : `st-${n.status}`}" data-i="${i}" style="padding-left:${4 + n.depth * 14}px">
       ${n.dir ? '<span class="tw">▾</span>' : `<input type="checkbox" class="chk" ${staged.has(n.rel) ? 'checked' : ''} data-rel="${esc(n.rel)}">`}
       <span class="nm">${esc(n.name)}</span></div>`).join('') || '<div class="empty mut" style="padding:10px">No changes</div>'}</div>
     <div class="commit-box"><textarea id="commit-msg" placeholder="Commit message (Ctrl+Enter)"></textarea>
@@ -1025,6 +1032,8 @@ function commitKeys(e) {
   let i = S.commitSel ?? 0;
   if (e.key === 'ArrowDown') i = Math.min(rows.length - 1, i + 1);
   else if (e.key === 'ArrowUp') i = Math.max(0, i - 1);
+  else if (e.key === 'Home') i = 0;
+  else if (e.key === 'End') i = Math.max(0, rows.length - 1);
   else if (e.key === 'Enter' && rows[i]) { openDiff(rows[i], null, { list: rows.filter((x) => !x.dir) }); e.preventDefault(); return; }
   else if ((e.key === ' ' || e.code === 'KeyS' || e.code === 'KeyU') && rows[i] && !rows[i].dir) {
     stage([rows[i].rel], e.code === 'KeyU' ? false : e.code === 'KeyS' ? true : !S.commit.staged.includes(rows[i].rel)); e.preventDefault(); return;
@@ -1180,8 +1189,8 @@ function showBottom(title, el) {
 function hideBottom() {
   const v = document.activeElement?.closest?.('.view');
   const a = v ? dock.views.get(v.dataset.view) : null;
-  if (a && a.area !== 'left') dock.hide(a.id);
-  else { const b = dock.areas.bottom; if (b.active) dock.hide(b.active); }
+  if (a && a.area !== 'left') dock.close(a.id);
+  else { const b = dock.areas.bottom; if (b.active) dock.close(b.active); }
   S.tabs.get(S.active)?.editor?.focus();
 }
 
@@ -1915,7 +1924,7 @@ async function gitHistory(path, opts = {}) {
     frows = flatTree(ftree, fcollapsed);
     fsel = Math.max(0, Math.min(fsel, frows.length - 1));
     const on = files.contains(document.activeElement) || focusSel;
-    files.innerHTML = `<div class="tree">${frows.map((f, i) => `<div class="row st-${f.status} ${on && i === fsel ? 'sel' : ''}" data-i="${i}" style="padding-left:${4 + f.depth * 14}px">`
+    files.innerHTML = `<div class="tree">${frows.map((f, i) => `<div class="row ${f.dir ? '' : `st-${f.status}`} ${on && i === fsel ? 'sel' : ''}" data-i="${i}" style="padding-left:${4 + f.depth * 14}px">`
       + (f.dir ? `<span class="tw">${fcollapsed.has(f.rel) ? '▸' : '▾'}</span><span class="nm">${esc(f.name)}</span>`
         : `${ficon(f.name)}<span class="nm">${esc(f.name)}</span>`) + '</div>').join('')}</div>`;
     files.querySelectorAll('.row').forEach((el) => {

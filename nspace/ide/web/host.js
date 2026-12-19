@@ -149,7 +149,7 @@ export class Dock {
                 float: saved.float || null, transient: !!spec.transient };
     this.views.set(id, v);
     const mine = !spec.global && this.project != null ? this.saved.projects?.[this.project] : null;
-    const open = mine ? mine.open.includes(id) : saved.open;
+    const open = (mine ? mine.open.includes(id) : saved.open) || !!spec.keep;   // closed before it was kept: open again
     if (open && !spec.transient) setTimeout(() => this.views.get(id) === v && this.show(id, { focus: false, keepCollapsed: true }), 0);
     return v;
   }
@@ -237,6 +237,15 @@ export class Dock {
     if (v.spec.disposeOnHide) this._dispose(v);
   }
 
+  // what the user closes (a tab's ✕, the panel's ✕, middle click, Shift+Esc, the menu): a view that is always there
+  // (spec.keep: the agents' Chat and Files - nothing would open them again) is not closed; its panel is collapsed
+  close(id) {
+    const v = this.views.get(id);
+    if (!v) return;
+    if (v.spec.keep) { if (v.area !== 'float' && v.area !== 'editor') this.collapse(v.area, true); return; }
+    this.hide(id);
+  }
+
   toggle(id) { this.isOpen(id) && this._visible(this.views.get(id)) ? this.hide(id) : this.show(id); }
   _visible(v) { return v.area === 'float' || (this.areas[v.area].active === v.id && !this.isCollapsed(v.area)); }
 
@@ -303,7 +312,7 @@ export class Dock {
         + `<button class="tb" data-a="menu" title="Move, close">⋯</button><button class="tb" data-a="min" title="Collapse the panel (its tabs stay)">▁</button>`
         + `<button class="tb" data-a="close" title="Close the view (Shift+Esc)">✕</button></div>`
         + `<div class="dock-body"></div>`;
-      root.querySelector('[data-a=close]').onclick = () => a.active && this.hide(a.active);
+      root.querySelector('[data-a=close]').onclick = () => a.active && this.close(a.active);
       root.querySelector('[data-a=min]').onclick = () => this.collapse(area, true);
       root.querySelector('[data-a=menu]').onclick = (e) => a.active && this.viewMenu(a.active, e.currentTarget);
       this._dropTarget(root, area);
@@ -315,14 +324,14 @@ export class Dock {
     const tabs = root.querySelector('.dock-tabs');
     tabs.innerHTML = a.ids.map((id) => {
       const v = this.views.get(id);
-      return `<span class="dock-tab ${id === a.active ? 'on' : ''}" draggable="true" data-id="${esc(id)}" title="${esc(v.spec.description || v.title)}">${esc(v.title)}<i data-x>✕</i></span>`;
+      return `<span class="dock-tab ${id === a.active ? 'on' : ''}" draggable="true" data-id="${esc(id)}" title="${esc(v.spec.description || v.title)}">${esc(v.title)}${v.spec.keep ? '' : '<i data-x>✕</i>'}</span>`;
     }).join('');
     tabs.onclick = (e) => {
       const t = e.target.closest('.dock-tab'); if (!t) return;
-      if (e.target.closest('[data-x]')) this.hide(t.dataset.id); else this.show(t.dataset.id);
+      if (e.target.closest('[data-x]')) this.close(t.dataset.id); else this.show(t.dataset.id);
     };
     tabs.oncontextmenu = (e) => { const t = e.target.closest('.dock-tab'); if (t) { e.preventDefault(); this.viewMenu(t.dataset.id, t); } };
-    tabs.onauxclick = (e) => { const t = e.target.closest('.dock-tab'); if (t && e.button === 1) this.hide(t.dataset.id); };
+    tabs.onauxclick = (e) => { const t = e.target.closest('.dock-tab'); if (t && e.button === 1) this.close(t.dataset.id); };
     for (const t of tabs.querySelectorAll('.dock-tab')) this._dragSource(t, t.dataset.id);
     const body = root.querySelector('.dock-body');
     for (const id of a.ids) {
@@ -350,7 +359,7 @@ export class Dock {
       + `<button class="tb" data-a="menu" title="Dock, close">⋯</button><button class="tb" data-a="close" title="Close">✕</button></div><div class="dock-body"></div>`;
     fw.querySelector('.dock-body').appendChild(this._container(v));
     v.el.classList.remove('hidden');
-    fw.querySelector('[data-a=close]').onclick = () => this.hide(v.id);
+    fw.querySelector('[data-a=close]').onclick = () => this.close(v.id);
     fw.querySelector('[data-a=menu]').onclick = (e) => this.viewMenu(v.id, e.currentTarget);
     fw.addEventListener('mousedown', () => { fw.style.zIndex = String(++this.z); }, true);
     const head = fw.querySelector('.fw-head');
@@ -432,7 +441,7 @@ export class Dock {
     if (!v) return;
     const items = [
       ...['left', 'right', 'bottom', 'editor', 'float'].filter((a) => a !== v.area).map((a) => ({ title: a === 'float' ? 'Float' : `Move to ${AREA_TITLES[a]}`, run: () => this.move(id, a) })),
-      { title: 'Close', run: () => this.hide(id) },
+      ...(v.spec.keep ? [] : [{ title: 'Close', run: () => this.hide(id) }]),
     ];
     this.d.contextMenu(items, anchor);
   }
