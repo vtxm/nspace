@@ -450,6 +450,19 @@ def _is_prompt(e: dict) -> bool:
     return any(x.get("type") == "image" or (x.get("type") == "text" and said(x.get("text") or "")) for x in parts)
 
 
+def _wakes(e: dict) -> bool:
+    """An entry that gives the agent something to do: a user-role entry that is not a tool's result (a task
+    notification, a channel event), not Claude Code's own meta lines."""
+    if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary"):
+        return False
+    c = (e.get("message") or {}).get("content")
+    if isinstance(c, str):
+        return bool(c.strip()) and not c.lstrip().startswith("<system-reminder>")
+    parts = [x for x in c or [] if isinstance(x, dict)]
+    return bool(parts) and not any(x.get("type") == "tool_result" for x in parts) \
+        and not all(x.get("type") == "text" and (x.get("text") or "").lstrip().startswith("<system-reminder>") for x in parts)
+
+
 def tool_label(name: str, inp) -> tuple[str, str]:
     """A tool call as the progress line shows it: (what, detail)."""
     inp = inp if isinstance(inp, dict) else {}
@@ -492,7 +505,9 @@ def turn_progress(path: str | Path, tail_bytes: int = 2 << 20) -> dict:
         except ValueError:
             continue
         ts = _ts(e.get("timestamp"))
-        if _is_prompt(e):
+        # a turn starts with the user's prompt, or, after the last turn ended, with whatever woke the agent (the
+        # notification of its `nspace listen` that a message from the IDE came, a background task's end)
+        if _is_prompt(e) or (ended and _wakes(e)):
             started, skills, calls, ended = ts, [], {}, False
         if started is None:
             continue
