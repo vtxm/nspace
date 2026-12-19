@@ -265,6 +265,7 @@ class IdeTui(Extra, App):
     #left.hidden, #bottom.hidden { display: none; }
     #left-title { height: 1; background: $panel; padding: 0 1; text-style: bold; }
     #tree { height: 1fr; }
+    #left-views { height: 1fr; }
     #center { width: 1fr; }
     #right { width: 56; }
     #right.hidden { display: none; }
@@ -357,7 +358,7 @@ class IdeTui(Extra, App):
             with Vertical(id="left"):
                 yield Splitter("#left", side="right", min_size=12, on_change=lambda n: self.keep_size("left", n))
                 yield Static("Project", id="left-title")
-                yield Tree("", id="tree")
+                yield ContentSwitcher(Tree("", id="tree"), id="left-views", initial="tree")
             with Vertical(id="center"):
                 yield Static("", id="tabs")
                 with ContentSwitcher(id="editors", initial="welcome"):
@@ -796,6 +797,7 @@ class IdeTui(Extra, App):
                 ed.focus()
             return
         left.remove_class("hidden")
+        self.left_tree()
         self.left_mode = mode
         self.call_later(self._show_tree)
 
@@ -810,6 +812,7 @@ class IdeTui(Extra, App):
         rel = p.rel(self.active)
         self.left_mode = "project"
         self.query_one("#left").remove_class("hidden")
+        self.left_tree()
         await self.render_left()
         tree = self.query_one("#tree", Tree)
         node = tree.root

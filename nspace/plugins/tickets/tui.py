@@ -127,6 +127,10 @@ class Board(Screen):
     Board .card:hover { border: round $accent; }
     Board .card:focus { border: heavy $accent; background: $boost; }
     Board #empty { padding: 1 2; color: $text-muted; }
+    Board #lanes .cand { height: 1; padding: 0 1; }
+    Board #lanes .cand:hover { background: $boost; }
+    Board #lanes .cand:focus { background: $accent 30%; }
+    Board #side .none { padding: 0 2; height: 1; }
     Board #keys { dock: bottom; height: 1; background: $panel; color: $text-muted; padding: 0 1; }
     """
 
@@ -135,6 +139,7 @@ class Board(Screen):
         self.tui, self.open_key = tui, key
         st = tui.storage
         self.filter, self.person = st.get("filter"), st.get("person")
+        self.section = "board"                 # or "cands": the ticket candidates in place of the board, as in the window
         self.b: dict = {}
         self.grid: list[list[list[Card]]] = []
 
@@ -185,10 +190,16 @@ class Board(Screen):
 
         nav = self.query_one("#nav")
         await nav.remove_children()
-        items = [Item("▦ Board" + ("" if b.get("configured") else "  (columns: statuses)"), "filter:", classes="on" if not self.filter else "")]
-        for f in b.get("filters") or []:
-            ic = "☰" if f.get("view") == "list" else "⌕"
-            items.append(Item(f"{ic} {f.get('title') or f['id']}", f"filter:{f['id']}", classes="on" if self.filter == f["id"] else ""))
+        board = self.section == "board"
+        cands = b.get("candidates") or []
+        f = next((x for x in b.get("filters") or [] if x["id"] == self.filter), None)
+        items = [Item(Text("▦ Tickets", style="bold"), "all", classes="on" if board and not f else ""),
+                 Item(Text.assemble("⚲ Quick filters", ("  ›", "dim")), "filters", classes="on" if board and f else "")]
+        if f:
+            items.append(Item(Text.assemble(("    " + ("☰ " if f.get("view") == "list" else "") + (f.get("title") or f["id"]), "#6c9ef8"),
+                                            ("  ✕", "dim")), "filter:"))
+        items.append(Item(Text.assemble("✧ Ticket candidates  ", (f" {len(cands)} ", "reverse bold")) if cands
+                          else Text("✧ Ticket candidates"), "cands", classes="on" if not board else ""))
         await nav.mount_all(items)
 
         side = self.query_one("#sidelist")
@@ -196,10 +207,8 @@ class Board(Screen):
         q = b.get("queue") or []
         sec = [Static(Text.assemble("NEEDS ATTENTION  ", (f" {len(q)} ", "reverse bold" if q else "dim")), classes="sec")]
         sec += [Card({"key": x.get("ticket_key"), "title": x.get("title")}, subs, queue=x) for x in q]
-        cands = b.get("candidates") or []
-        sec.append(Static(Text.assemble("TICKET CANDIDATES  ", (f" {len(cands)} ", "reverse" if cands else "dim")), classes="sec"))
-        sec += [Item(Text.assemble("◇ ", (c.get("title") or "", ""), (f"  {c.get('source') or ''}", "dim")), f"cand:{c['id']}")
-                for c in cands]
+        if not q:
+            sec.append(Static(Text("Nothing needs your reaction", style="dim"), classes="none"))
         await side.mount_all(sec)
 
         people = self.query_one("#people")
@@ -219,6 +228,20 @@ class Board(Screen):
         lanes = self.query_one("#lanes")
         await lanes.remove_children()
         self.grid = []
+        people.display = board
+        if not board:                          # the ticket candidates: what plugins suggest a ticket for
+            head.display = False
+            if not cands:
+                await lanes.mount(Static("No ticket candidates. Plugins put here what may deserve a ticket: an alert, a red "
+                                         "nightly build, a message in a chat (tickets_candidate_add).", id="empty"))
+                return
+            await lanes.mount_all([Item(Text.assemble(("✧ ", "#0ea5e9"), (c.get("title") or "", "bold"),
+                                                      ("  " + " · ".join(x for x in (c.get("source") and f"from {c['source']}", c.get("project")) if x), "dim")),
+                                        f"cand:{c['id']}", classes="cand") for c in cands])
+            first = lanes.query(Item)
+            if first and not isinstance(self.focused, Item):
+                first.first().focus()
+            return
         if listed:
             lanes_data = [{"name": next((f.get("title") for f in b.get("filters") or [] if f["id"] == self.filter), "List"),
                            "me": True, "tickets": b.get("list") or []}]
@@ -252,7 +275,15 @@ class Board(Screen):
     # ---------------------------------------------------------------- choosing
     def choose(self, what: str):
         kind, _, v = what.partition(":")
-        if kind == "filter":
+        if kind == "all":
+            self.section, self.filter = "board", None
+            self.tui.storage["filter"] = None
+        elif kind == "cands":
+            self.section = "cands"
+        elif kind == "filters":
+            return self.pick_filter()
+        elif kind == "filter":
+            self.section = "board"
             self.filter = v or None
             self.tui.storage["filter"] = self.filter
         elif kind == "person":
@@ -264,6 +295,16 @@ class Board(Screen):
             return self.app.call_later(self.queue_new)
         self.tui.save()
         self.app.call_later(self.action_reload)
+
+    def pick_filter(self):
+        fs = self.b.get("filters") or []
+
+        async def src(q):
+            return [f for f in fs if not q or q.lower() in (f.get("title") or f["id"]).lower()]
+        self.tui.ui.pick("Quick filters", src,
+                         lambda f, q: Text.assemble(("☰ " if f.get("view") == "list" else "⚲ ", "dim"), (f.get("title") or f["id"], "bold"),
+                                                    (f"  {f.get('tracker') or ''} {f.get('query') or ''}".rstrip(), "dim")),
+                         lambda f: self.choose(f"filter:{f['id']}"))
 
     def _side(self) -> list:
         return [w for w in self.query("#nav Item, #sidelist Card, #sidelist Item, #add") if w.display]

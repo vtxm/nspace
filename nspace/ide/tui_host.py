@@ -17,8 +17,9 @@ what the window's `ide` gives a ui.js, as far as a terminal has it:
   tui.editor.open(path, line=None) / here()         open a file; the caret's file and line
   tui.project()                                     the active project's root
   tui.run_external(argv, cwd=, env=, banner=)       a program that needs a terminal (a player): on Windows in a console window of its own
-  tui.panels.register(id, title=, create=, key=, area="right"|"bottom")
-                                                    a panel of the IDE's right or bottom area, a tab beside the others
+  tui.panels.register(id, title=, create=, key=, area="right"|"bottom"|"left")
+                                                    a panel of an area of the IDE (left: in place of the project tree,
+                                                    one at a time; right, bottom: a tab beside the others)
                                                     (the window's areas): create(tui, **args) -> a widget; it may have
                                                     update_args(**args), shown(), focus_target(); key: its Ctrl+E digit
   tui.panels.show(id, focus=True, **args) / toggle(id) / hide(area)
@@ -108,8 +109,8 @@ class _Panels:
         self.api = api
 
     def register(self, id: str, *, title: str, create: Callable, key: str | None = None, area: str = "right"):
-        if area not in ("right", "bottom"):
-            raise ValueError(f"no area {area} (right, bottom)")
+        if area not in ("left", "right", "bottom"):
+            raise ValueError(f"no area {area} (left, right, bottom)")
         h = self.api.host
         h.panels_[id] = PanelSpec(id, title, self.api._guard(create), self.api.name, key, area)
 

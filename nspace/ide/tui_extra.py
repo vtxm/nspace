@@ -839,7 +839,14 @@ class Extra:
 
     # ------------------------------------------------- the right and bottom areas: the plugins' panels as tabs
     # right: Chat, Files (agents); bottom: the IDE's own results (Usages, a plugin's tree) and Terminal.
-    _AREAS = {"right": ("#right", "#right-views", "#right-tabs"), "bottom": ("#bottom", "#bottom-views", "#bottom-title")}
+    _AREAS = {"left": ("#left", "#left-views", "#left-title"), "right": ("#right", "#right-views", "#right-tabs"),
+              "bottom": ("#bottom", "#bottom-views", "#bottom-title")}
+
+    def left_tree(self):
+        """The left area's own view in front: the project tree (or the commit tree)."""
+        self.query_one("#left-views", ContentSwitcher).current = "tree"
+        self._area_cur()["left"] = None
+        self.query_one("#left-title").display = True
 
     def _right_panels(self) -> dict:
         if not hasattr(self, "_rpanels"):
@@ -880,7 +887,10 @@ class Extra:
             return
         self.query_one(self._AREAS[spec.area][1], ContentSwitcher).current = w.id
         self._area_cur()[spec.area] = id
-        self.render_area_tabs(spec.area)
+        if spec.area == "left":              # one view at a time, as in the window: the panel has its own header
+            self.query_one("#left-title").display = False
+        else:
+            self.render_area_tabs(spec.area)
         if hasattr(w, "shown"):
             w.shown()
         if focus:
@@ -917,6 +927,8 @@ class Extra:
                     self.query_one("#right").add_class("hidden")
                 if area == "bottom":
                     self.show_results()
+                if area == "left":
+                    self.left_tree()
         self.render_area_tabs("right")
         self.render_area_tabs("bottom")
 

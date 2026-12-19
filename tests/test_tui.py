@@ -188,6 +188,20 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.query_one("#right").has_class("hidden"))
             app.hide_right()
             self.assertTrue(app.query_one("#right").has_class("hidden"))
+            # Ctrl+E, 2: the sessions in the left area in place of the project tree (as in the window), not a screen
+            await pilot.press("ctrl+e", "2")
+            await pilot.pause(0.4)
+            self.assertIsNone(getattr(app.screen, "plugin_screen", None))
+            self.assertEqual(app.query_one("#left-views").current, "rp-agents-sessions")
+            self.assertEqual(app.focused.id, "sv-list")
+            self.assertIn("fix the race", str(app.focused.get_option_at_index(0).prompt))
+            await pilot.press("enter")                               # Enter: the chat on the right, the caret in it
+            await pilot.pause(0.3)
+            self.assertFalse(app.query_one("#right").has_class("hidden"))
+            self.assertEqual(app.focused.id, "cv-input")
+            await pilot.press("alt+1")                               # the project tree again
+            await pilot.pause(0.3)
+            self.assertEqual(app.query_one("#left-views").current, "tree")
 
     async def test_the_tickets_board_by_keys_and_mouse(self):
         calls = []
@@ -242,10 +256,20 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("main menu", str(app.screen.rows))
             await pilot.press("w")
             await pilot.pause(0.2)
-            self.assertEqual(app.focused.what, "filter:")
-            await pilot.press("down", "enter")
+            self.assertEqual(app.focused.what, "all")                         # Tickets, Quick filters ›, candidates
+            self.assertEqual([i.what for i in scr.query("#nav Item")], ["all", "filters", "cands"])
+            await pilot.press("down", "enter")                                # Quick filters: a list of them
             await pilot.pause(0.3)
+            await pilot.press("enter")
+            await pilot.pause(0.4)
             self.assertEqual(scr.filter, "rev")
+            self.assertEqual([i.what for i in scr.query("#nav Item")], ["all", "filters", "filter:", "cands"])
+            scr.choose("cands")                                               # the candidates in place of the board
+            await pilot.pause(0.4)
+            self.assertIn("No ticket candidates", str(scr.query_one("#empty").render()))
+            scr.choose("all")
+            await pilot.pause(0.4)
+            self.assertIsNone(scr.filter)
             await pilot.press("ctrl+q", "й")
             await pilot.pause(0.2)
             self.assertEqual(app.focused.queue["ticket_key"], "A-2")
@@ -256,15 +280,15 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("ctrl+q", "minus")
             await pilot.pause(0.1)
             self.assertIsInstance(app.screen, PickWindow)
-            self.assertEqual(app.screen.query_one("OptionList").highlighted, 1)   # Code, Agents, [Tickets]: Agents
-            await pilot.press("minus")                                        # once more: Code
+            self.assertEqual(app.screen.query_one("OptionList").highlighted, 0)   # Code, [Tickets]: Code
+            await pilot.press("minus", "minus")                               # around and back: Code again
             await pilot.pause(0.8)
             self.assertIsNone(getattr(app.screen, "plugin_screen", None))
             await pilot.press("ctrl+q", "equals_sign")
             await pilot.pause(0.1)
-            await pilot.press("enter")                                        # Enter: at once (Code, [Agents])
+            await pilot.press("enter")                                        # Enter: at once
             await pilot.pause(0.2)
-            self.assertEqual(app.screen.plugin_screen, "agents")
+            self.assertEqual(app.screen.plugin_screen, "tickets")
 
     async def test_the_terminal_is_a_bottom_panel(self):
         calls = []
