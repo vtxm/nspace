@@ -30,6 +30,7 @@ from textual.widgets.text_area import Selection
 
 from nspace.ide.core import IdeCore
 from nspace.ide.tui_host import TuiPlugins
+from nspace.ide.tui_edit import CodeArea
 from nspace.ide.tui_keys import remap
 from nspace.ide.tui_split import Splitter
 from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
@@ -442,7 +443,7 @@ class IdeTui(Extra, App):
             if f.get("binary") or f.get("too_large"):
                 t.widget = Static("binary file" if f.get("binary") else "too large", id=f"t{len(sw.children)}")
             else:
-                ta = TextArea.code_editor(f.get("text", ""), id=f"t{len(sw.children)}", soft_wrap=False,
+                ta = CodeArea.code_editor(f.get("text", ""), id=f"t{len(sw.children)}", soft_wrap=False,
                                           read_only=bool(f.get("readonly")), tab_behavior="indent")
                 self.set_language(ta, f["language"])
                 t.widget = ta

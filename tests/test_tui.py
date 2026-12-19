@@ -63,8 +63,8 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             self.assertIs(app.focused, ta)
             # replace all: one edit
-            await pilot.press("ctrl+r")
-            await pilot.press("tab")
+            await pilot.press("ctrl+r")                                    # the find text is there: the replace field
+            self.assertEqual(app.focused.id, "fb-repl")
             await pilot.press(*"long")
             await pilot.press("alt+a")
             await pilot.pause(0.05)
@@ -324,6 +324,39 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             src = next(n for n in tree.root.children if n.data and n.data["rel"] == "src")
             self.assertTrue(src.is_expanded)
             self.assertEqual(tree.cursor_node.data["rel"], "src/A.java")
+
+    async def test_indent_on_enter_and_the_completion_popup(self):
+        from nspace.ide.tui_edit import Completion
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            ta = await self.open(app, pilot)
+            ta.text = "class A {\n    void f() {}\n}\n"
+            ta.move_cursor((1, 14))                         # between { and }
+            await pilot.press("enter")
+            self.assertEqual(ta.text.split("\n")[1:4], ["    void f() {", "        ", "    }"])
+            self.assertEqual(ta.cursor_location, (2, 8))
+            await pilot.press(*"int a;", "enter")
+            self.assertEqual(ta.cursor_location, (3, 8))     # the same indent as the line above
+            await pilot.press("}")                           # a closing bracket on an empty line steps back
+            self.assertEqual(ta.document.get_line(3), "    }")
+
+            async def complete(path, line, col, explicit=False):
+                return {"items": [{"label": "length", "detail": "int"}, {"label": "lengthOf"}, {"label": "other"}]}
+            app.core.complete = complete
+            ta.text = "x = s.le"
+            ta.move_cursor((0, 8))
+            await app.action_complete()
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, Completion)
+            ol = app.screen.query_one("OptionList")
+            self.assertEqual(ol.option_count, 2)               # le: length, lengthOf
+            x, y = ta.cursor_screen_offset
+            self.assertEqual(ol.region.y, y + 1)                # under the word, not in the middle
+            self.assertLessEqual(ol.region.height, 6)
+            await pilot.press("n", "g", "t", "h", "O")       # typing goes on into the editor and narrows the list
+            self.assertEqual(ol.option_count, 1)
+            await pilot.press("enter")
+            self.assertEqual(ta.text, "x = s.lengthOf")
 
     async def test_a_plugins_tui_py(self):
         d = self.tmp / "plug"

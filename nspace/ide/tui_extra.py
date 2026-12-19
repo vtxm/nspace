@@ -14,6 +14,7 @@ import os
 import re
 
 from rich.markdown import Markdown
+from rich.style import Style
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
@@ -61,38 +62,60 @@ def _when(t) -> str:
 
 
 # ------------------------------------------------------------------------------------------- widgets
-class FindBar(Horizontal):
-    """Find (and replace) in the file: under the editor, as in the window. Enter / ↓ next, ↑ previous; in the
-    replace field Enter replaces the match and goes to the next one, Alt+A replaces all. Esc closes."""
+class FindBar(Vertical):
+    """Find and replace in the file: two compact rows under the editor, as the window's search panel.
+    Enter / ↓ next, ↑ previous; in the replace row Enter replaces the match and goes to the next one, Alt+A replaces
+    all; Alt+C match case, Alt+W words, Alt+X regex; Tab between the fields; Esc closes. Every button is a click too."""
     DEFAULT_CSS = """
-    FindBar { height: 3; dock: bottom; background: $panel; padding: 0 1; display: none; }
-    FindBar.on { display: block; layout: horizontal; }
-    FindBar Input { width: 1fr; }
-    FindBar #fb-repl { display: none; }
-    FindBar.repl #fb-repl { display: block; }
-    FindBar #fb-info { width: 18; color: $text-muted; padding: 1 1; }
+    FindBar { height: 2; dock: bottom; background: $panel; display: none; }
+    FindBar.on { display: block; }
+    FindBar > Horizontal { height: 1; }
+    FindBar .lab { width: 9; color: $text-muted; padding: 0 1; }
+    FindBar Input { width: 1fr; height: 1; border: none; padding: 0 1; background: $boost; }
+    FindBar Input:focus { border: none; background: $accent 25%; }
+    FindBar .btns { width: auto; padding: 0 1; link-style: none; link-color: $text; link-background: transparent;
+                    link-style-hover: bold; link-background-hover: $panel-lighten-2; link-color-hover: $text; }
+    FindBar #fb-info { width: 12; color: $text-muted; padding: 0 1; }
     """
     BINDINGS = [Binding("escape", "close", show=False, priority=True), Binding("down", "step(1)", show=False, priority=True),
                 Binding("up", "step(-1)", show=False, priority=True), Binding("alt+a", "replace_all", show=False, priority=True),
-                Binding("alt+c", "toggle_case", show=False, priority=True)]
+                Binding("alt+c", "toggle('case')", show=False, priority=True),
+                Binding("alt+w", "toggle('words')", show=False, priority=True),
+                Binding("alt+x", "toggle('regex')", show=False, priority=True)]
 
     def __init__(self, app):
         super().__init__(id="findbar")
         self.ide = app
-        self.case = False
+        self.case = self.words = self.regex = False
 
     def compose(self) -> ComposeResult:
-        yield Input(placeholder="find (Alt+C: match case)", id="fb-find")
-        yield Input(placeholder="replace with (Enter: one, Alt+A: all)", id="fb-repl")
-        yield Static("", id="fb-info")
+        with Horizontal():
+            yield Static("Find", classes="lab")
+            yield Input(placeholder="text", id="fb-find")
+            yield Static("", id="fb-info")
+            yield Static("", id="fb-opts", classes="btns")
+        with Horizontal():
+            yield Static("Replace", classes="lab")
+            yield Input(placeholder="with (Enter: this one)", id="fb-repl")
+            yield Static("", id="fb-rbtns", classes="btns")
+
+    def on_mount(self):
+        self._buttons()
+
+    def _buttons(self):
+        def b(label, act, on=False):
+            return (f" {label} ", Style(bold=on, reverse=on) + Style(meta={"@click": f"app.findbar('{act}')"}))
+        self.query_one("#fb-opts", Static).update(Text.assemble(
+            b("Aa", "case", self.case), b("W", "words", self.words), b(".*", "regex", self.regex),
+            b("↑", "prev"), b("↓", "next"), b("×", "close")))
+        self.query_one("#fb-rbtns", Static).update(Text.assemble(b("Replace", "one"), b("All", "all")))
 
     def open(self, replace: bool, text: str = ""):
         self.set_class(True, "on")
-        self.set_class(replace, "repl")
         f = self.query_one("#fb-find", Input)
         if text:
             f.value = text
-        f.focus()
+        (self.query_one("#fb-repl", Input) if replace and f.value else f).focus()
         self.count()
 
     def action_close(self):
@@ -101,17 +124,26 @@ class FindBar(Horizontal):
         if ed:
             ed.focus()
 
-    def action_toggle_case(self):
-        self.case = not self.case
+    def action_toggle(self, what: str):
+        setattr(self, what, not getattr(self, what))
+        self._buttons()
         self.count()
+
+    def action_toggle_case(self):
+        self.action_toggle("case")
 
     def _matches(self, ta: TextArea) -> list[tuple[int, int]]:
         q = self.query_one("#fb-find", Input).value
         if not q:
             return []
-        text = ta.text
-        flags = 0 if self.case else re.IGNORECASE
-        return [(m.start(), m.end()) for m in re.finditer(re.escape(q), text, flags)]
+        pat = q if self.regex else re.escape(q)
+        if self.words:
+            pat = rf"\b(?:{pat})\b"
+        try:
+            rx = re.compile(pat, 0 if self.case else re.IGNORECASE)
+        except re.error:
+            return []
+        return [(m.start(), m.end()) for m in rx.finditer(ta.text) if m.end() > m.start()]
 
     @staticmethod
     def _loc(text: str, i: int) -> tuple[int, int]:
@@ -126,8 +158,9 @@ class FindBar(Horizontal):
     def count(self, at: int | None = None):
         ta = self.ide.active_editor()
         ms = self._matches(ta) if ta else []
-        k = f"{at + 1}/{len(ms)}" if at is not None and ms else f"{len(ms)} found"
-        self.query_one("#fb-info", Static).update(f"{k}{'  Aa' if self.case else ''}")
+        q = self.query_one("#fb-find", Input).value
+        k = f"{at + 1}/{len(ms)}" if at is not None and ms else (f"{len(ms)} found" if ms or not q else "no matches")
+        self.query_one("#fb-info", Static).update(k)
 
     def action_step(self, d: int):
         ta = self.ide.active_editor()
@@ -167,8 +200,18 @@ class FindBar(Horizontal):
         text = ta.text
         s, e = self._off(text, ta.selection.start), self._off(text, ta.selection.end)
         if (s, e) in ms:
-            ta.replace(self.query_one("#fb-repl", Input).value, ta.selection.start, ta.selection.end)
+            ta.replace(self._with(text[s:e]), ta.selection.start, ta.selection.end)
         self.action_step(1)
+
+    def _with(self, found: str) -> str:
+        rep = self.query_one("#fb-repl", Input).value
+        if not self.regex:
+            return rep
+        q = self.query_one("#fb-find", Input).value
+        try:                                    # $1 / \1 groups, as in the window
+            return re.sub(q, rep.replace("$", "\\"), found, count=1, flags=0 if self.case else re.IGNORECASE)
+        except re.error:
+            return rep
 
     def action_replace_all(self):
         ta = self.ide.active_editor()
@@ -177,11 +220,10 @@ class FindBar(Horizontal):
         ms = self._matches(ta)
         if not ms:
             return
-        rep = self.query_one("#fb-repl", Input).value
         text = ta.text
         out, last = [], 0
         for s, e in ms:
-            out.append(text[last:s] + rep)
+            out.append(text[last:s] + self._with(text[s:e]))
             last = e
         new = "".join(out) + text[last:]
         end = self._loc(text, len(text))
@@ -227,6 +269,20 @@ class Extra:
 
     def action_replace_in_file(self):
         self.action_find_in_file(True)
+
+    def action_findbar(self, what: str):
+        """The find bar's buttons (a click)."""
+        fb = self.query_one(FindBar)
+        if what in ("case", "words", "regex"):
+            fb.action_toggle(what)
+        elif what in ("next", "prev"):
+            fb.action_step(1 if what == "next" else -1)
+        elif what == "one":
+            fb._replace_one()
+        elif what == "all":
+            fb.action_replace_all()
+        elif what == "close":
+            fb.action_close()
 
     def action_comment(self):
         ta = self.active_editor()
@@ -434,16 +490,18 @@ class Extra:
         m = re.search(r"[\w$]*$", line[:h["col"] - 1])
         word_from = (m.start() if m else h["col"] - 1)
 
-        async def src(q):
-            return [x for x in items if not q or x["label"].lower().startswith(q.lower()) or q.lower() in x["label"].lower()]
+        from nspace.ide.tui_edit import Completion
 
-        def take(x):
+        def take(x):                    # what was typed since: the word up to the caret now
+            r, c = ta.cursor_location
             frm = (x["from_col"] - 1) if x.get("from_col") else word_from
-            ta.replace(x.get("insert") or x["label"], (h["line"] - 1, frm), (h["line"] - 1, h["col"] - 1))
+            ta.replace(x.get("insert") or x["label"], (r, frm), (r, c))
             for e in x.get("edits") or []:
                 ta.replace(e["text"], (e["line"] - 1, e["col"] - 1), (e["end_line"] - 1, e["end_col"] - 1))
-        self._pick("Completion", src, lambda x, q: Text.assemble((x["label"], "bold"), (f"  {x.get('detail') or x.get('kind') or ''}", "dim")),
-                   take, value=line[word_from:h["col"] - 1], allow_empty=True)
+        pre = line[word_from:h["col"] - 1].lower()
+        if not any(pre in x["label"].lower() for x in items):
+            return self.notify("No suggestions")
+        self.push_screen(Completion(ta, items, word_from, take))
 
     def action_next_error(self):
         ta = self.active_editor()
