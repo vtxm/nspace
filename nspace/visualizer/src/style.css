@@ -233,18 +233,15 @@
 .execviz[data-size~="narrow"] aside { border-left: 0; border-top: 1px solid var(--line); }
 .execviz[data-size~="small"] header { padding: 4px 6px; gap: 6px; }
 .execviz[data-size~="small"] header .brand, .execviz[data-size~="small"] header .file { display: none; }
-.execviz[data-size~="small"] footer { gap: 4px; padding: 4px 6px; }
+.execviz[data-size~="small"] footer { gap: 4px; padding: 4px 6px; flex-wrap: wrap; }   /* nothing is hidden: it wraps */
 .execviz[data-size~="small"] footer .btn { font-size: 14px; min-width: 32px; height: 30px; padding: 0 6px; }
 .execviz[data-size~="small"] footer .btn.play { min-width: 40px; font-size: 15px; }
 .execviz[data-size~="small"] footer .btn.toggle { font-size: 11px; }
 .execviz[data-size~="small"] footer .ev-counter { font-size: 12px; min-width: 44px; }
 .execviz[data-size~="small"] footer label, .execviz[data-size~="small"] footer select { font-size: 12px; }
 .execviz[data-size~="small"] footer select { height: 28px; }
-.execviz[data-size~="small"] footer .ev-first, .execviz[data-size~="small"] footer .ev-stepmode, .execviz[data-size~="small"] footer .speedl > span { display: none; }
 .execviz[data-size~="small"] .ev-caption { font-size: 12px; padding: 5px 8px; }
-.execviz[data-size~="small"] .ev-what { display: none; }
 .execviz[data-size~="small"] .ev-hud { left: 6px; right: 6px; }
-.execviz[data-size~="tiny"] footer .btn.toggle { display: none; }
 .execviz[data-size~="tiny"] .ev-scrub { min-width: 40px; }
 /* panels switched off by the host (options or the API) */
 .execviz[data-steps="0"] main { grid-template-columns: 1fr; grid-template-rows: 1fr; }
@@ -268,18 +265,14 @@
 .execviz[data-theme="light"] .ev-steps li.intro { color: #2f6680; }
 .execviz[data-theme="light"] footer .btn.toggle.on { color: #fff; }
 .execviz[data-theme="light"] .ev-stage { background: #05080c; }
-/* small: the scene gets the room; the step list is off (the caption tells the step), unless the host keeps it on */
-.execviz[data-size~="small"]:not([data-steps="1"]) main { grid-template-columns: 1fr; grid-template-rows: 1fr; }
-.execviz[data-size~="small"]:not([data-steps="1"]) aside { display: none; }
+/* a small player hides nothing: the step list stays (beside the scene, or under it when narrow) and the scene gets
+   what is left - the user makes the panel bigger if they want more of it. Only the host turns panels off (data-steps) */
 .execviz .ev-scrub { min-width: 60px; width: 0; }
 .execviz[data-size~="small"] footer .btn.toggle { padding: 0 6px; min-width: 0; }
-.execviz[data-size~="small"] .ev-hb3dbtn { display: none; }
-.execviz[data-size~="small"] .dv-cols, .execviz[data-size~="small"] .dv-title { display: none; }
 /* never wider than the container: long code lines or a long title must not widen the grid */
 .execviz { grid-template-columns: minmax(0, 1fr); }
 .execviz main { grid-template-columns: minmax(0, 1fr) 380px; }
 .execviz[data-size~="narrow"] main, .execviz[data-steps="0"] main { grid-template-columns: minmax(0, 1fr); }
-.execviz[data-size~="small"]:not([data-steps="1"]) main { grid-template-columns: minmax(0, 1fr); }
 .execviz header > *, .execviz footer > * { min-width: 0; }
 .execviz .ev-scenario { min-width: 0; text-overflow: ellipsis; }
 /* fixed rows: a hidden header or footer (display: none) must not move the others up */
@@ -322,7 +315,7 @@
 .execviz .ev-caption.say { font-style: italic; border-color: color-mix(in srgb, var(--base) 50%, transparent); }
 .execviz[data-run="added"] .ev-caption { border-color: color-mix(in srgb, var(--added) 55%, transparent); }
 .execviz[data-run="added2"] .ev-caption { border-color: color-mix(in srgb, var(--added2) 55%, transparent); }
-.execviz[data-size~="small"] .ev-narr { display: none; }
+
 .execviz[data-size~="small"] .ev-runs .chip { padding: 3px 8px; font-size: 11px; }
 /* with alternatives the caption ends left of the chips of the runs (top right) */
 .execviz[data-alt="1"] .ev-hud { right: var(--runsw, 190px); }

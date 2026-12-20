@@ -1120,7 +1120,7 @@
     fit();
     return panels();
   }
-  const panels = () => ({ steps: root.dataset.steps === '1' || (root.dataset.steps !== '0' && !/small/.test(root.dataset.size || '')), header: root.dataset.header !== '0', controls: root.dataset.controls !== '0', code: !!st.codeOn, hb: hbShown(), codePanel: root.dataset.codepanel });
+  const panels = () => ({ steps: root.dataset.steps !== '0', header: root.dataset.header !== '0', controls: root.dataset.controls !== '0', code: !!st.codeOn, hb: hbShown(), codePanel: root.dataset.codepanel });
 
   // ---- events for the host: step, play, pause, ended, version, load, error, code
   let lastStepKey = null, lastPlaying = false;
