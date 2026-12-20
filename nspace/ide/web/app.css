@@ -720,7 +720,8 @@ body.dragging iframe { pointer-events: none; }
 #left-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* the code note under its line (a block between the lines of the editor / a diff's side) */
-.note-win.inline { position: relative; box-sizing: border-box; max-width: 820px; max-height: 420px; margin: 4px 12px 6px 4px; box-shadow: none;
+.cm-inline-note { padding: 4px 12px 6px 4px; }
+.note-win.inline { position: relative; top: 0; right: auto; box-sizing: border-box; max-width: 820px; max-height: 420px; margin: 0; box-shadow: none;
   white-space: normal; font: var(--ui-size) var(--ui-font, inherit); cursor: auto; user-select: text; }
 .note-win.inline .nw-msgs { max-height: 220px; }
 /* the note in a window of its own (from the panel) */

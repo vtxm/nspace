@@ -191,10 +191,15 @@ const marksField = StateField.define({
 });
 // a code note under its line: a block between the lines (it moves them apart, it covers none) - {line, dom} | null
 const setInline = StateEffect.define();
+// The note goes in a wrapper whose padding makes the space around it: CodeMirror measures a block widget by its
+// element's height (margins are not counted - the room left between the lines was shorter than the note)
 class InlineWidget extends WidgetType {
   constructor(dom) { super(); this.dom = dom; }
   eq(o) { return o.dom === this.dom; }
-  toDOM() { return this.dom; }
+  toDOM() {
+    if (!this.dom._wrap) { const w = document.createElement('div'); w.className = 'cm-inline-note'; w.appendChild(this.dom); this.dom._wrap = w; }
+    return this.dom._wrap;
+  }
   ignoreEvent() { return true; }              // the note's own keys and clicks stay its own
 }
 const inlineField = StateField.define({
@@ -224,8 +229,14 @@ function showInline(view, line, dom) {
   if (dom) fitInline(view, dom);
   view.dispatch({ effects: setInline.of(dom ? { line, dom } : null) });
   if (!dom) return;
-  const ro = new ResizeObserver(() => fitInline(view, dom));
+  // the editor resized: the note's width; the note grew or shrank (its messages came, the field was resized): the
+  // room between the lines is measured again, so the lines under it move with it and none is covered
+  const ro = new ResizeObserver((es) => {
+    if (es.some((e) => e.target === view.scrollDOM)) fitInline(view, dom);
+    view.requestMeasure();
+  });
   ro.observe(view.scrollDOM);
+  ro.observe(dom);
   view._inlineRO = ro;
   requestAnimationFrame(() => {
     const x = view.scrollDOM.scrollLeft;

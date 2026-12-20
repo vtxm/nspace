@@ -487,6 +487,36 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("feature", names)
             await pilot.press("escape")
 
+    async def test_an_inline_note_far_down_a_long_file_sits_in_its_gap(self):
+        """The note under line 143 of a long file: in the blank rows the editor leaves under that line, the next line
+        right under the note - not shifted down over 144, 145, 146."""
+        import types
+        lines = [f"    int v{i} = {i};" + (" // a long comment that wraps" * 6 if i % 17 == 0 else "") for i in range(1, 301)]
+        (self.repo / "src/L.java").write_text("\n".join(lines) + "\n")
+
+        async def notes(pid):
+            return {"code": [], "review": [], "branch": "main", "root": str(self.repo)}
+        self.core.notes = notes
+        self.core.service = types.SimpleNamespace(connected=True, status=lambda: {"state": "connected"},
+                                                  open_workspace=lambda root: None)
+        app = await self.app()
+        async with app.run_test(size=(150, 45)) as pilot:
+            ta = await self.open(app, pilot, "src/L.java")
+            ta.move_cursor((142, 0))
+            await pilot.pause(0.2)
+            await pilot.press("ctrl+q", "w")
+            await pilot.pause(0.5)
+            from nspace.ide.tui_notes import NoteBox
+            box = app.query_one("#note-inline", NoteBox)
+            sy = int(ta.scroll_offset.y)
+            row, h = ta.gap
+            self.assertEqual(h, box.outer_size.height)
+            self.assertEqual(box.region.y, ta.region.y + row + 1 - sy)
+            under = "".join(seg.text for seg in ta.render_line(box.region.bottom - ta.region.y))
+            self.assertIn("v144 ", under)
+            over = "".join(seg.text for seg in ta.render_line(box.region.y - 1 - ta.region.y))
+            self.assertIn("v143 ", over)
+
     async def test_code_notes_in_the_editor_a_diff_and_the_panel(self):
         """Ctrl+Q, W: a note on the caret's line (a draft: it waits); its mark left of the line, a click on it opens it;
         the CodeNotes panel (Ctrl+E, 5) shows it in Pending; a diff's cursor row takes a note too. The service: a fake."""
