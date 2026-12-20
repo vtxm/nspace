@@ -55,6 +55,69 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         out = await handle_hook(self.s, {"hook_event_name": "PostToolUse", "session_id": "h1"})
         self.assertIn("now Z", out["hookSpecificOutput"]["additionalContext"])
 
+    async def test_a_message_goes_into_the_sessions_own_channel(self):
+        """Claude Code's own inbound channel (its hooks tell nspace where it is): the message goes in at once, no
+        listener; a channel that fails leaves the message pending for the other channels."""
+        import os
+        import secrets
+        import sys
+        import threading
+        got = []
+        if sys.platform == "win32":
+            from multiprocessing.connection import Listener
+            addr = rf"\\.\pipe\LOCAL\cc-msg-{secrets.token_hex(16)}"
+            lst = Listener(addr, family="AF_PIPE")
+
+            def serve():
+                with lst.accept() as c:
+                    got.append(c.recv_bytes())
+        else:
+            import socket
+            import tempfile
+            addr = os.path.join(tempfile.mkdtemp(), f"cc-msg-{secrets.token_hex(16)}")
+            lst = socket.socket(socket.AF_UNIX)
+            lst.bind(addr)
+            lst.listen(1)
+
+            def serve():
+                c, _ = lst.accept()
+                with c:
+                    b = b""
+                    while not b.endswith(b"\n") or b.count(b"\n") < 2:
+                        b += c.recv(65536)
+                    got.append(b)
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        tok = secrets.token_hex(8)
+        out = await handle_hook(self.s, {"hook_event_name": "SessionStart", "session_id": "d1", "cwd": "/w",
+                                         "messaging": {"socket": addr, "token": tok}})
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Do NOT start `nspace listen`", ctx)
+        self.assertNotIn(tok, ctx)
+        m = await self.s.sessions.send("d1", "привет из IDE")
+        await asyncio.to_thread(t.join, 5)
+        lst.close()
+        lines = [json.loads(x) for x in got[0].decode("utf-8").splitlines()]
+        self.assertEqual(lines[0], {"type": "auth", "token": tok})
+        self.assertEqual(lines[1]["type"], "user")
+        self.assertEqual(lines[1]["message"]["role"], "user")
+        self.assertIn(f"[nspace message #{m['id']} kind=message]", lines[1]["message"]["content"])
+        self.assertIn("привет из IDE", lines[1]["message"]["content"])
+        r = await self.s.db.aone("SELECT status, delivered_via FROM inbox WHERE id = ?", (m["id"],))
+        self.assertEqual((r["status"], r["delivered_via"]), ("delivered", "socket"))
+        # the channel is gone (the session ended without SessionEnd): the message waits for the hooks
+        m2 = await self.s.sessions.send("d1", "второе")
+        r = await self.s.db.aone("SELECT status FROM inbox WHERE id = ?", (m2["id"],))
+        self.assertEqual(r["status"], "pending")
+        self.assertNotIn("d1", self.s.cc_channels)
+        out = await handle_hook(self.s, {"hook_event_name": "UserPromptSubmit", "session_id": "d1"})
+        self.assertIn("второе", out["hookSpecificOutput"]["additionalContext"])
+        # a hook from another machine (through a remote): its channel is not reachable from here
+        out = await handle_hook(self.s, {"hook_event_name": "SessionStart", "session_id": "d2", "messaging":
+                                         {"socket": addr, "token": tok}}, "other-host", local=False)
+        self.assertNotIn("d2", self.s.cc_channels)
+        self.assertIn("listen", out["hookSpecificOutput"]["additionalContext"])
+
     async def test_batch_and_replies(self):
         await self.s.sessions.register("s2", name="GG-9 work")
         anchor = {"file": "src/A.java", "start": {"line": 9}, "end": {"line": 10}, "snippet": "int x;\nx++;",

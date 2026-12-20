@@ -7,6 +7,7 @@ nothing and exits 0. Standard library only, so it starts fast.
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 
@@ -22,6 +23,10 @@ def main() -> int:
         return 0
     if payload.get("hook_event_name") == "PostToolUse":      # after every tool call: only who and where, not the data
         payload = {k: payload.get(k) for k in ("hook_event_name", "session_id", "cwd", "transcript_path")}
+    # Claude Code's own channel into this session (agent/ccmsg.py): messages from nspace arrive by themselves
+    sock, tok = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET"), os.environ.get("CLAUDE_CODE_MESSAGING_TOKEN")
+    if sock and tok:
+        payload["messaging"] = {"socket": sock, "token": tok}
     try:
         from nspace.client import base_url, request
         url, token = base_url()

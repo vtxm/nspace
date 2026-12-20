@@ -164,8 +164,29 @@ the way its header asks (reply_with=reply_threads / speak / inbox_ack). For a li
 it waits for the next message with no time limit and exits with it, which wakes you; read its output file, handle
 the messages, start it again the same way. Do it silently: no word to the user about the listener."""
 
+# the session's own channel is known (agent/ccmsg.py): messages come in by themselves, as the user's own - nothing to run
+SESSION_CONTEXT_DIRECT = """nspace is connected to this session.
+Your nspace session id: {sid}. Pass it as `session` to nspace MCP tools (or call `session_bind` once).
+Messages from nspace (code review threads, voice, buttons, what the user writes in the nspace IDE) arrive by
+themselves as messages in this conversation, "[nspace message #N ...]" blocks: answer each the way its header asks
+(reply_with=reply_threads / speak / inbox_ack); one with no reply_with is the user's own message, written in the IDE.
+Do NOT start `nspace listen`: this session needs no listener (nspace writes into it directly)."""
 
-async def handle_hook(service, payload: dict, host: str | None = None) -> dict:
+
+def _note_channel(service, sid: str, payload: dict, local: bool) -> bool:
+    """The session's own inbound channel (Claude Code's, agent/ccmsg.py), when its hook runs on this machine: kept in
+    memory, the token never stored. True when the session can be written to directly."""
+    from nspace.agent import ccmsg
+    m = payload.get("messaging") or {}
+    chans = getattr(service, "cc_channels", None)
+    if chans is None:
+        return False
+    if local and ccmsg.valid(m.get("socket")) and m.get("token"):
+        chans[sid] = {"socket": m["socket"], "token": m["token"]}
+    return sid in chans
+
+
+async def handle_hook(service, payload: dict, host: str | None = None, local: bool = True) -> dict:
     """Claude Code hook (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd). Returns the hook's JSON output.
     PostToolUse: a message sent while the agent works (from the IDE's chat) reaches it after its next tool call, not
     at the end of its turn."""
@@ -175,11 +196,12 @@ async def handle_hook(service, payload: dict, host: str | None = None) -> dict:
         return {}
     sessions = service.sessions
     reg = dict(cwd=payload.get("cwd"), transcript=payload.get("transcript_path"), host=host)
+    direct = _note_channel(service, sid, payload, local)
     if ev == "SessionStart":
         await sessions.register(sid, status="active", data={"source": payload.get("source"),
                                                              "model": payload.get("model")}, **reg)
         listen = f"python -m nspace listen --session {sid}"
-        ctx = SESSION_CONTEXT.format(sid=sid, listen=listen)
+        ctx = (SESSION_CONTEXT_DIRECT if direct else SESSION_CONTEXT).format(sid=sid, listen=listen)
         pending = await sessions.take(sid, "hook")
         if pending:
             ctx += "\n\nPending messages:\n" + format_inbox(pending)
@@ -207,6 +229,7 @@ async def handle_hook(service, payload: dict, host: str | None = None) -> dict:
         await sessions.register(sid, status="idle", **reg)
         return {}
     if ev == "SessionEnd":
+        getattr(service, "cc_channels", {}).pop(sid, None)
         await sessions.register(sid, status="ended", **reg)
         return {}
     await sessions.register(sid, status="active", **reg)

@@ -10,6 +10,9 @@ Delivery: `send` stores the message (status pending) and wakes every channel:
   mcp    - the agent calls `inbox_read` (long-poll) / it is shown with the result of any nspace tool call
   hook   - Claude Code hooks: UserPromptSubmit adds pending messages to the prompt, Stop makes the session continue
   pipe   - `claude -p --resume <id>`: when MCP is unavailable or nobody picked the message up (see agent.pipe_*)
+  socket - Claude Code's own channel into a running session (agent/ccmsg.py; its hooks tell nspace where it is): the
+           message goes in at once, as the user's message - first, when the channel is known; if the write fails the
+           message stays pending for the others
 The first channel that takes a message marks it delivered (atomic UPDATE), so it is never delivered twice.
 """
 from __future__ import annotations
@@ -149,7 +152,52 @@ class Sessions:
                               source=source or "agent", session_id=sid)
         if channel == "pipe":
             await self.s.jobs.submit("agent.pipe", {"inbox_id": mid}, owner=source)
+        elif channel in ("auto", "socket"):
+            ch = await self.channel_of(sid)
+            if ch:
+                await self.push(mid, *ch)
         return msg
+
+    async def channel_of(self, session_id: str) -> tuple[str, dict] | None:
+        """The session's own inbound channel (or that of a later transcript of the same app session: Claude Code goes
+        on in a new one after a compaction or a resume) -> (the session it belongs to, {socket, token})."""
+        chans = getattr(self.s, "cc_channels", None) or {}
+        if session_id in chans:
+            return session_id, chans[session_id]
+        r = await self.db.aone("SELECT json_extract(data, '$.app_id') AS app FROM sessions WHERE id = ?", (session_id,))
+        if r and r.get("app"):
+            for x in await self.db.aquery("SELECT id FROM sessions WHERE json_extract(data, '$.app_id') = ?"
+                                          " ORDER BY last_seen DESC", (r["app"],)):
+                if x["id"] in chans:
+                    return x["id"], chans[x["id"]]
+        return None
+
+    async def push(self, inbox_id: int, session_id: str, ch: dict) -> bool:
+        """Write one message into the session's own channel. Taken first (so no other channel delivers it too); not
+        written (the session ended, the channel changed): back to pending, the channel forgotten until a hook tells it
+        again."""
+        from nspace.agent import ccmsg
+        row = await self.take_one(inbox_id, "socket")
+        if not row:
+            return False
+        try:
+            await ccmsg.push(ch["socket"], ch["token"], format_inbox([row]))
+        except Exception as e:  # noqa: BLE001 - the token is never in the message
+            import logging
+            logging.getLogger("nspace.agent").info("session %s: its own channel failed (%s); the message waits",
+                                                   session_id[:8], type(e).__name__)
+            chans = getattr(self.s, "cc_channels", {})
+            if chans.get(session_id) is ch:
+                chans.pop(session_id, None)
+            await self.db.aexecute("UPDATE inbox SET status = 'pending', delivered_via = NULL, delivered_at = NULL"
+                                   " WHERE id = ? AND delivered_via = 'socket'", (inbox_id,))
+            ev = self._waiters.get(row["session_id"])
+            if ev:
+                ev.set()
+            return False
+        await self.s.bus.emit("agent.inbox.delivered", {"ids": [inbox_id], "via": "socket"}, source="agent",
+                              session_id=row["session_id"])
+        return True
 
     async def take(self, session_id: str, via: str, limit: int = 50, kinds: list[str] | None = None,
                    app_id: str | None = None) -> list[dict]:

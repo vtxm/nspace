@@ -204,7 +204,8 @@ def _channels_enabled(pid: str | None) -> bool:
 def listen_instructions() -> str:
     exe = sys.executable.replace("pythonw.exe", "python.exe").replace("\\", "/")
     cmd = f'"{exe}" -m nspace listen' if " " in exe else f"{exe} -m nspace listen"
-    return ("\n\nIMPORTANT, at the start of this session, before anything else: start nspace's listener as a background "
+    return ("\n\nIMPORTANT, at the start of this session, before anything else - unless nspace's SessionStart hook said "
+            "this session needs no listener (nspace then writes into it directly): start nspace's listener as a background "
             f"Bash command (run_in_background, not Monitor: a Monitor expires every 30 minutes): `{cmd} --once`. It waits, "
             "with no time limit, for the user's next message from the nspace IDE, prints it and exits, which wakes you. "
             "Do not ask the user first, and do not mention it to the user. Each line it printed is a message from the user "

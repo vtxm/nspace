@@ -390,9 +390,13 @@ def setup(ctx):
         return r
 
     def delivery(sess: dict) -> str:
-        """How a message reaches the session now: channel (pushed at once), mcp (with its next nspace tool call),
-        listen (`nspace listen` in the session), none (nothing of nspace runs in it)."""
+        """How a message reaches the session now: direct (Claude Code's own channel into it: at once, nothing to
+        run), channel (pushed at once), mcp (with its next nspace tool call), listen (`nspace listen` in the session),
+        none (nothing of nspace runs in it)."""
         sid, app = sess["id"], (sess.get("data") or {}).get("app_id")
+        chans = getattr(s, "cc_channels", {})
+        if sid in chans:
+            return "direct"
         mine = lambda x, y: (x and x == sid) or (app and y == app)          # noqa: E731
         kinds = {(l.meta or {}).get("kind") for l in s.bus.listeners()
                  if mine((l.meta or {}).get("session") or l.session_id, (l.meta or {}).get("app"))}

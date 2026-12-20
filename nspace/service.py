@@ -64,6 +64,9 @@ class Service:
         self.mcp = McpServer(self)
         self.frontends: dict[str, dict] = {}
         self.session_frontend: dict[str, str] = {}   # agent session -> the frontend its user talks from
+        # agent session -> Claude Code's own inbound channel {socket, token} (agent/ccmsg.py): memory only, the token
+        # is a secret; the hooks tell it again with every event
+        self.cc_channels: dict[str, dict] = {}
         self._rpc: dict[str, asyncio.Future] = {}
         self.speech = None
         from nspace.code.languages import Registry

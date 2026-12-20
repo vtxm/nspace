@@ -6,6 +6,7 @@
 // out unless "Show archived". The agent writes into the chat too: ide_command('agents.chat.send', {text}).
 // how a queued message reaches the session (chat rpc: delivery)
 const DELIVERY = {
+  direct: 'Delivering: nspace writes into the session itself (Claude Code\'s own channel), its agent gets the message at once',
   channel: 'Delivering through the nspace channel…',
   mcp: 'Waits for the agent\'s next call to nspace: the session does not listen yet. nspace asks a new session to start its listener when it begins its first turn; in an older one ask the agent to run `nspace listen --once` as a background command',
   listen: 'Delivering: the session listens to nspace (nspace listen), its agent gets the message at once',

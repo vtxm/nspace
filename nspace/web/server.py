@@ -620,8 +620,8 @@ def make_app(service) -> web.Application:
 
     async def hook(req):
         payload = await _body(req)
-        host = req.headers.get("X-Nspace-Host") or s.instance_id
-        return _json(await handle_hook(s, payload, host))
+        remote = req.headers.get("X-Nspace-Host")
+        return _json(await handle_hook(s, payload, remote or s.instance_id, local=not remote))
 
     async def listen(req: web.Request):
         """NDJSON stream of inbox messages for one session; messages are taken (delivered via 'listen')."""

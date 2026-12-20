@@ -15,7 +15,9 @@ description: Work with the nspace workspace service - bind the session, handle "
      `status: "resolved"` only when the question is fully answered or the change is done.
    - `reply_with=speak`: see the skill `nspace-voice`.
    - otherwise do what it asks; `inbox_ack([N])` when done.
-4. When the user wants you to react to nspace while you are idle (review threads, voice), start
+4. If nspace's SessionStart hook said this session needs no listener, messages come in by themselves (nspace writes
+   into the session through Claude Code's own channel): start nothing. Otherwise, when the user wants you to react to
+   nspace while you are idle (review threads, voice), start
    `python -m nspace listen --session <id> --once` as a background Bash command (run_in_background; not Monitor, which
    expires every 30 minutes): it exits with the next messages, one a line, which wakes you; read its output file,
    handle them, start it again. Silently: no word to the user about the listener.
