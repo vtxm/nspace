@@ -1241,7 +1241,30 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
                    value=sel if sel and "\n" not in sel else "",
                    preview=lambda r: {"path": r.get("abs_path"), "line": r.get("line"), "col": r.get("col"), "end_col": r.get("end_col")})
 
+    def own_key(self, key: str):
+        """A part of the screen with a key of its own (a code note: Ctrl+G its code, Ctrl+E edit, Ctrl+D delete): the
+        window over the IDE, or the focused widget or one of its parents, that has `on_<key>` (ctrl_g...) - it wins over
+        the IDE's own priority key while the focus is in it. Returns the handler, or None."""
+        name = f"on_{key}"
+        own = getattr(self.screen, name, None)
+        w = self.focused
+        while own is None and w is not None:
+            own = getattr(w, name, None)
+            w = w.parent
+        return own
+
+    def _own(self, key: str) -> bool:
+        own = self.own_key(key)
+        if own is None:
+            return False
+        r = own()
+        if inspect.isawaitable(r):
+            self.run_worker(r, group="own-key")
+        return True
+
     def action_recent(self):
+        if self._own("ctrl_e"):
+            return
         async def src(q):
             # only the files open in a tab, most recent first: a closed tab is gone from here
             opened = {os.path.normcase(os.path.normpath(t.path)) for t in self.tabs.values() if getattr(t, "kind", "file") == "file"}
@@ -1347,9 +1370,38 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         r, rows = await self._code(kind)
         if not rows:
             return self.notify(f"No {kind}")
+        # Ctrl+B on the declaration itself, as in IDEA and the window: its usages to choose from, not a jump to where
+        # the caret already is
+        if kind == "definition" and len(rows) == 1 and self._at_itself(rows[0]):
+            return await self.usages_popup()
         if len(rows) == 1:
             return self._goto(rows[0])
         self._choose(f"{kind} of {r.get('query', '')}", rows)
+
+    def _at_itself(self, row: dict) -> bool:
+        h = self._here()
+        if not h:
+            return False
+        same = os.path.normcase(os.path.normpath(row.get("abs_path") or row.get("path") or "")) == \
+            os.path.normcase(os.path.normpath(h["file"]))
+        n = len(row.get("name") or "") or 1
+        return same and row.get("line") == h["line"] and (row.get("col") or 0) <= h["col"] <= (row.get("col") or 0) + n
+
+    async def usages_popup(self):
+        """The usages of the symbol at the caret in a list (Ctrl+B on a declaration): one usage - straight there."""
+        r, rows = await self._code("usages")
+        rows = [x for x in rows if x.get("category") != "Declaration" and not self._at_itself(x)]
+        if not rows:
+            return self.notify(f"No usages of {(r or {}).get('query', '')}")
+        if len(rows) == 1:
+            return self._goto(rows[0])
+
+        async def src(q):
+            return [x for x in rows if not q or q.lower() in f"{x.get('path', '')} {x.get('container', '')} {x.get('text', '')}".lower()]
+        self._pick(f"Usages of {r.get('query', '')} ({len(rows)})", src,
+                   lambda x, q: Text.assemble(((x.get("text") or "").strip(), "bold"),
+                                              (f"  {x.get('container') or ''} {os.path.basename(x.get('path') or '')}:{x.get('line')}", "dim")),
+                   self._goto, allow_empty=True, preview=lambda x: {"path": x.get("abs_path"), "line": x.get("line"), "col": x.get("col")})
 
     def _choose(self, title, rows):
         async def src(q):
@@ -1401,6 +1453,8 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         await self.core.navigate(d)
 
     def action_goto_line(self):
+        if self._own("ctrl_g"):
+            return
         ta = self.active_editor()
         if not ta:
             return
@@ -1601,9 +1655,33 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         self.action_next_change(-1)
 
     async def action_diff_source(self):
-        t = self._diff_tab()
-        if t and t.source:
-            await self.core.open_tab(t.source)
+        """F4, as in IDEA and the window: the source of whatever is focused. A list with a code preview: the chosen
+        place; a diff: the file at the cursor's line; the editor: the declaration under the caret; a tree or a list:
+        what Enter opens."""
+        if self._own("f4"):
+            return
+        scr = self.screen
+        if isinstance(scr, Picker):
+            return scr.accept()
+        t = self.tabs.get(self.active or "")
+        f = self.focused
+        in_tab = t is not None and t.widget is not None and (f is None or f is t.widget or t.widget in f.ancestors_with_self)
+        if t and t.kind == "diff" and in_tab:
+            if not t.source:
+                return self.notify("Jump to Source: no file for this diff")
+            p = t.widget.place() if hasattr(t.widget, "place") else None
+            line = (p or {}).get("line") if (p or {}).get("side") == "b" else None
+            if line is None and p:                     # a removed line: the nearest line of the new side above it
+                line = next((r[3] for r in reversed(t.widget.rows[:t.widget.cur + 1]) if r[3]), 1)
+            if not os.path.isfile(t.source):
+                return self.notify(f"Jump to Source: {t.source} is not in the working copy", severity="warning")
+            return await self.core.open_tab(t.source, line)
+        if t and t.kind == "file" and in_tab:
+            return await self.action_definition()
+        if isinstance(f, Tree):
+            return f.action_select_cursor()
+        if isinstance(f, OptionList):
+            return f.action_select()
 
     # ------------------------------------------------------------------ editing
     async def action_save(self):
@@ -1652,6 +1730,8 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
             await self.show_tab(vis[(i + d) % len(vis)])
 
     async def action_show_diff(self):
+        if self._own("ctrl_d"):
+            return
         """Ctrl+D, as in IDEA (the window's showDiff): in the text, Duplicate Line; in a tree of a diff - the Commit
         view, a commit's files in the history, the diff with a branch - the diff of the file chosen; in the project
         tree, the file against HEAD."""

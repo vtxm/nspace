@@ -167,6 +167,11 @@ class ChatEntriesTest(unittest.TestCase):
              "\"Wait for next workspace message\" completed (exit code 0)</summary>\n</task-notification>")
         self.assertEqual(chat_of({"type": "attachment", "attachment": {"type": "queued_command", "prompt": n}}), [])
         self.assertEqual([x["text"] for x in chat_of({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "ещё"}})], ["ещё"])
+        # a voice message written into the session's own channel while it worked: queued as the user's - its words
+        # and its number (the IDE's chat puts it in its place, not below the agent's answers as "delivered")
+        v = "[nspace message #51 kind=voice reply_with=speak]\nПользователь сказал: а что дальше?\nОтветь голосом."
+        self.assertEqual([(x["text"], x.get("inbox_id")) for x in chat_of({"type": "attachment", "attachment": {"type": "queued_command", "prompt": v}})],
+                         [("а что дальше?", 51)])
 
     def test_what_the_agent_said_aloud_is_its_message(self):
         m = chat_of({"type": "assistant", "message": {"content": [

@@ -366,6 +366,10 @@ def chat_of(e: dict) -> list[dict]:
             # user's words; a message from nspace in it is
             if txt.startswith("<"):
                 return nspace_messages(txt, _ts(e.get("timestamp")))
+            # a message from nspace written into Claude Code's own channel while the agent worked (direct delivery):
+            # queued as the user's - the user's words, with its number (the chat puts it in its place, not below)
+            if txt.startswith("[nspace message #"):
+                return nspace_messages(txt, _ts(e.get("timestamp")), prompt=True)
             return [{"role": "user", "text": txt, "ts": _ts(e.get("timestamp"))}]
         return []
     if e.get("isCompactSummary"):                 # the summary the agent wrote for itself: not the user's words

@@ -6,6 +6,7 @@
 // its line; a click opens its window: the whole thread, the messages not sent marked, an answer added. The agent adds
 // notes and messages of its own (code_note_add, thread_message). The threads live in the service (threads.py).
 import { renderMarkdown } from './md.js';
+const HINT = 'Ctrl+Enter: add · Ctrl+R: say it · Ctrl+G: the code · Ctrl+E: edit · Ctrl+D: delete · Esc: close';
 
 export function initNotes(d) {
   const { call, S, dock, esc, base, toast, fail, confirmDialog, openFile, contextMenu, samePath, runAction, status } = d;
@@ -186,7 +187,7 @@ export function initNotes(d) {
         <div class="nw-msgs">${msgs || ''}</div>
         <div class="nw-foot"><textarea class="nw-new" placeholder="${th ? 'An answer… it waits with the other notes until you send them' : place.kind === 'review' ? 'Your review comment… it waits in Review pending until you send them' : 'Your note… it waits with the other notes until you send them'} (Ctrl+R: say it)"></textarea>
           <div class="btns">${!th ? '' : th.sent ? th.kind === 'review' ? '' : `<button class="btn" data-a="resolve">${th.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>`
-            : ''}<span class="grow mut nw-hint">Ctrl+Enter: add · Ctrl+R: say it · Esc: close</span>
+            : ''}<span class="grow mut nw-hint">${HINT}</span>
           <button class="btn pri" data-a="add">${th ? 'Add answer' : 'Add note'}</button></div></div>`;
       const nt = el.querySelector('textarea.nw-new');
       nt.value = keep;
@@ -262,13 +263,22 @@ export function initNotes(d) {
         e.preventDefault(); e.stopPropagation();
         w.rec = false; el.classList.remove('rec');
         call('voice_cancel', {}).catch(fail);
-        const h = hint(); if (h) h.textContent = 'Recording cancelled · Ctrl+Enter: add · Ctrl+R: say it · Esc: close';
+        const h = hint(); if (h) h.textContent = `Recording cancelled · ${HINT}`;
         return;
       }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (w.editing) { w.editing = null; w.redraw(); } else closeWin(); }
       else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault(); e.stopPropagation();
         if (e.target.classList.contains('nw-edit')) el.querySelector('[data-a=save]')?.click(); else addText().catch(fail);
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && ['KeyG', 'KeyE', 'KeyD'].includes(e.code)) {
+        // the note's own keys while it has the focus: Ctrl+G its code, Ctrl+E edit / Ctrl+D delete the last message
+        // not sent (the IDE's Ctrl+G / Ctrl+E / Ctrl+D wait)
+        e.preventDefault(); e.stopPropagation();
+        const a = { KeyG: 'go', KeyE: 'edit', KeyD: 'drop' }[e.code];
+        const all = el.querySelectorAll(a === 'go' ? '.nw-head [data-a=go]' : `.nw-msgs [data-a=${a}]`);
+        if (all.length) all[all.length - 1].click();
+        else if (a !== 'go') toast('No message here that was not sent: only those change');
+        return;
       }
       e.stopPropagation();              // the IDE's keys stay out of the text
     });

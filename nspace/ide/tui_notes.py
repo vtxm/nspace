@@ -26,6 +26,7 @@ MARK = Style(color="#ffffff", bgcolor="#3574f0", bold=True)
 DRAFT = Style(color="#ffffff", bgcolor="#b3ae60", bold=True)
 RESOLVED = Style(color="#ffffff", bgcolor="#6f737a")
 BUTTON = {"open": MARK, "draft": DRAFT, "resolved": RESOLVED}
+HINT = "Ctrl+S: add · Ctrl+R: say it · Ctrl+G: the code · Ctrl+E: edit · Ctrl+D: delete · Esc: close"
 
 
 def mark_of(notes: list[dict]) -> str:
@@ -222,7 +223,7 @@ class NoteBox(Vertical):
     NoteBox #nw-code { height: auto; max-height: 6; background: $surface; color: $text-muted; }
     NoteBox #nw-msgs { height: auto; max-height: 14; border: none; padding: 0; }
     NoteBox NoteInput { height: 5; }
-    NoteBox #nw-hint { height: 1; color: $text-muted; }
+    NoteBox #nw-hint { height: auto; color: $text-muted; }
     NoteBox.rec NoteInput { border: tall #e06c75; }
     NoteBox Horizontal { height: auto; }
     NoteBox Button { margin-right: 1; }
@@ -243,13 +244,13 @@ class NoteBox(Vertical):
         yield Static("", id="nw-code")
         yield OptionList(id="nw-msgs")
         yield NoteInput(id="nw-new")
-        yield Static("Ctrl+S: add · Ctrl+R: say it · Esc: close", id="nw-hint")
+        yield Static(HINT, id="nw-hint")
         with Horizontal():
             yield Button("Add (Ctrl+S)", id="nw-add", variant="primary", compact=True)
-            yield Button("Edit", id="nw-edit", compact=True)
-            yield Button("Delete…", id="nw-drop", compact=True)
+            yield Button("Edit (Ctrl+E)", id="nw-edit", compact=True)
+            yield Button("Delete… (Ctrl+D)", id="nw-drop", compact=True)
             yield Button("Resolve", id="nw-resolve", compact=True)
-            yield Button("Go to code", id="nw-go", compact=True)
+            yield Button("Go to code (Ctrl+G)", id="nw-go", compact=True)
             yield Button("Close (Esc)", id="nw-close", compact=True)
 
     def on_mount(self):
@@ -329,6 +330,22 @@ class NoteBox(Vertical):
         res = self.query_one("#nw-resolve", Button)
         res.display = bool(t and t.get("sent") and t.get("kind") != "review")    # a code note: resolved, not deleted
         res.label = "Reopen" if t and t.get("status") == "resolved" else "Resolve"
+        if self.editing is None:
+            self.query_one("#nw-add", Button).label = self.add_label()
+
+    def add_label(self) -> str:
+        """What Add does: a new note, or an answer in the thread."""
+        return "Add answer (Ctrl+S)" if self.thread_id else "Add note (Ctrl+S)"
+
+    # keys of the note while the focus is in it (they win over the IDE's Ctrl+G / Ctrl+E / Ctrl+D: tui.own_key)
+    def on_ctrl_g(self):
+        self.act("nw-go")
+
+    def on_ctrl_e(self):
+        self.act("nw-edit")
+
+    def on_ctrl_d(self):
+        self.act("nw-drop")
 
     def _msg(self) -> dict | None:
         t = self.thread()
@@ -342,13 +359,13 @@ class NoteBox(Vertical):
         if self.rec:                                 # Esc while recording: the recording goes, the note stays
             self.rec = False
             self.remove_class("rec")
-            self.query_one("#nw-hint", Static).update("Recording cancelled · Ctrl+S: add · Ctrl+R: say it · Esc: close")
+            self.query_one("#nw-hint", Static).update("Recording cancelled · " + HINT)
             self.app.run_worker(self.app.core.voice_cancel(), group="note-voice")
             return
         if self.editing is not None:
             self.editing = None
             self.query_one("#nw-new", TextArea).text = ""
-            self.query_one("#nw-add", Button).label = "Add (Ctrl+S)"
+            self.query_one("#nw-add", Button).label = self.add_label()
             return
         self.close()
 
@@ -367,7 +384,7 @@ class NoteBox(Vertical):
                 if self.editing is not None:              # a message not sent, changed: the note stays open
                     await app.core.note_edit(self.thread_id, self.editing, text)
                     self.editing = None
-                    self.query_one("#nw-add", Button).label = "Add (Ctrl+S)"
+                    self.query_one("#nw-add", Button).label = self.add_label()
                     ta.text = ""
                     await app.notes_load()
                     return self.redraw()
@@ -388,8 +405,12 @@ class NoteBox(Vertical):
 
     def on_button_pressed(self, ev: Button.Pressed):
         ev.stop()
-        b = ev.button.id
+        self.act(ev.button.id)
+
+    def act(self, b: str):
         t, m = self.thread(), self._msg()
+        if b in ("nw-edit", "nw-drop") and t and not (m and m.get("draft")):   # the chosen one, or the last not sent
+            m = next((x for x in reversed(t.get("messages") or []) if x.get("draft")), m)
         if b == "nw-add":
             return self.action_add()
         if b == "nw-close":
@@ -948,7 +969,7 @@ class NotesMixin:
                 return self.open_note(d[1])
             if d == "panel":
                 return self.action_code_notes()
-            self.run_action(d)
+            return self.run_action(d)                # a coroutine: _pick runs it (it was dropped, nothing happened)
         self._pick("Code", src, lambda x, q: Text(x["t"]), take)
 
     def action_code_notes(self):

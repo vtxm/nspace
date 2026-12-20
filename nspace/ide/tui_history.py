@@ -125,7 +125,7 @@ class HistoryView(Vertical):
                 q.value = ""                      # Input.Changed loads the whole list again
             self.query_one("#hv-commits").focus()
             return
-        self.app_.run_action("hide_bottom")
+        self.app_.call_later(self.app_.run_action, "hide_bottom")
 
     def focus_target(self):
         return self.query_one("#hv-commits")

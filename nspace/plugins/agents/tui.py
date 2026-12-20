@@ -40,7 +40,7 @@ def _c(color: str) -> str:
 
 def render_chat(msgs: list[dict]) -> Text:
     out = Text()
-    for m in msgs:
+    for k, m in enumerate(msgs):
         role, txt = m.get("role"), (m.get("text") or "").strip()
         if role == "user":
             out.append("▌You  ", style=f"bold {_c('#6c9ef8')}")
@@ -58,9 +58,14 @@ def render_chat(msgs: list[dict]) -> Text:
         elif role == "viz":
             out.append(f"  ▶ visualization {m.get('title') or m.get('id')}  (Ctrl+O plays it)\n", style="#b46cff")
         elif role == "walk":
-            out.append("  ▶ a walk through the code:\n", style="#b46cff")
+            out.append("  ▶ a walk through the code (a click on a step: its place in the code):\n", style="#b46cff")
             for i, st in enumerate(m.get("steps") or []):
-                out.append(f"  │ {i + 1}. {os.path.basename(st.get('file') or '')}:{st.get('line') or ''}  {st.get('say') or ''}\n", style="dim")
+                where = (f"{os.path.basename(st['file'])}:{st.get('line') or ''}" if st.get("file") else st.get("symbol") or "")
+                click = Style(meta={"walk": (k, i)})
+                out.append("  │ ", style="dim")
+                out.append(f" ▶ {i + 1} ", style=Style.parse("bold #b46cff reverse") + click)
+                out.append(f" {where}  ", style=Style.parse(_c("#6c9ef8")) + click)
+                out.append(f"{st.get('say') or ''}\n", style=Style.parse("dim") + click)
         elif role == "static":
             out.append(f"  ├ static analysis: {m.get('tool')}\n", style=_c("#8a8f98"))
         elif role == "note":
@@ -105,6 +110,30 @@ class ChatView(Vertical):
 
     def focus_target(self):
         return self.query_one("#cv-input")
+
+    def on_click(self, ev) -> None:
+        """A step of a walk through the code (a click on it): its place in the code, as the window's ▶ shows it."""
+        w = (ev.style.meta or {}).get("walk") if ev.style else None
+        if not w:
+            return
+        ev.stop()
+        k, i = w
+        try:
+            st = (getattr(self, "msgs", [])[k].get("steps") or [])[i]
+        except (IndexError, AttributeError):
+            return
+        self.app.run_worker(self.show_step(st), group="walk")
+
+    async def show_step(self, st: dict):
+        args = {**st, "message": st.get("say") or "", "highlight": True, "select": bool(st.get("select") or st.get("text"))}
+        args.pop("say", None)
+        try:
+            if st.get("file") or not st.get("symbol"):
+                await self.tui.core.view_command("editor.show", args)
+            else:                                   # named by its symbol: the service finds its place (the code index)
+                await self.tui.tool("editor_show", {"steps": [{**args, "message": st.get("say")}], "speak": False})
+        except Exception as e:  # noqa: BLE001
+            self.app.notify(f"Could not show it: {e}", severity="error")
 
     def ns_context(self) -> dict:
         return {"panel": "Chat", **({"session": self.sel["id"], "session_title": self.sel.get("title")} if self.sel else {})}
@@ -183,6 +212,7 @@ class ChatView(Vertical):
             self.worktree = r.get("worktree")
             self._head()
         msgs = (r.get("messages") or []) + [{"role": "queued", "text": q["text"], "ts": q.get("ts")} for q in r.get("queued") or []]
+        self.msgs = msgs
         if len(msgs) != self.count:
             self.count = len(msgs)
             log.update(render_chat(msgs))

@@ -630,6 +630,16 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             out = [x.plain for x in md_lines(app.console, "**Bold** and `code`\n\n- one\n- two", 40)]
             self.assertEqual(out[0].strip(), "Bold and code")
             self.assertIn("one", out[2])
+            # the note's own keys win over the IDE's while it is open: Ctrl+E edits the message not sent
+            box = app.screen.query_one(NoteBox)
+            self.assertEqual(str(box.query_one("#nw-add").label), "Add answer (Ctrl+S)")
+            await pilot.press("ctrl+e")
+            await pilot.pause(0.1)
+            self.assertEqual(box.editing, 1)
+            self.assertIsInstance(app.screen, NoteScreen)                   # not the Recent files list
+            await pilot.press("escape")                                     # the edit goes, the note stays
+            await pilot.pause(0.1)
+            self.assertIsNone(box.editing)
             await pilot.press("escape")
             await pilot.pause(0.1)
             self.assertNotIsInstance(app.screen, NoteScreen)
@@ -661,6 +671,50 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[-1], ("new", "A.java", 4, 4, "b"))
             self.assertEqual(dv.marks.get(("b", 4)), "draft")
             self.assertTrue(dv.render_rows().plain.split("\n")[i].startswith("●"))
+            # F4 in the diff: the file itself at the cursor's line
+            dv.set_cursor(i)
+            dv.focus()
+            await pilot.press("f4")
+            await pilot.pause(0.3)
+            self.assertEqual(os.path.basename(app.active), "A.java")
+            self.assertEqual(app.active_editor().cursor_location[0], 3)
+
+    async def test_code_menu_usages_ctrl_b_on_a_declaration_and_f4(self):
+        """The code's menu (a right click): Find Usages runs (it was dropped); Ctrl+B on the declaration itself: its
+        usages to choose from, as in the window; F4 in that list opens the chosen place, as Enter."""
+        from nspace.ide.tui import Picker
+        A = str(self.repo / "src/A.java")
+        asked = []
+
+        async def code(params):
+            asked.append(params["kind"])
+            if params["kind"] == "definition":
+                return {"query": "x", "rows": [{"name": "x", "path": "src/A.java", "abs_path": A, "line": 2, "col": 9}]}
+            rows = [{"path": "src/A.java", "abs_path": A, "line": n, "col": 5, "text": t, "category": "Read"}
+                    for n, t in ((3, "int y = x;"), (4, "int z = x;"))]
+            return {"query": "x", "rows": rows, "groups": [{"category": "Read", "count": 2, "files": [
+                {"path": "src/A.java", "containers": [{"container": "", "rows": rows}]}]}]}
+        self.core.code = code
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            ta = await self.open(app, pilot)
+            ta.move_cursor((1, 9))
+            app.note_menu()
+            await pilot.pause(0.2)
+            await pilot.press(*"usages", "enter")
+            await pilot.pause(0.4)
+            self.assertEqual(asked, ["usages"])
+            self.assertIn("Usages of x", app._results_title)
+            ta.focus()
+            ta.move_cursor((1, 9))
+            await pilot.press("ctrl+b")
+            await pilot.pause(0.4)
+            self.assertIsInstance(app.screen, Picker)
+            self.assertEqual(asked[1:], ["definition", "usages"])
+            await pilot.press("down", "f4")
+            await pilot.pause(0.4)
+            self.assertNotIsInstance(app.screen, Picker)
+            self.assertEqual(app.active_editor().cursor_location[0], 3)
 
     def test_branch_rows_main_first_whole_name_worktree_and_session(self):
         from nspace.ide.tui import branch_text, main_first
@@ -746,12 +800,19 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             if method == "sessions":
                 return {"sessions": [{"id": "s1", "title": "fix the race", "active": True, "last_seen": 0}]}
             if method == "chat":
-                return {"messages": [{"role": "user", "text": "why?", "ts": 0}, {"role": "assistant", "text": "because", "ts": 0}],
+                return {"messages": [{"role": "user", "text": "why?", "ts": 0}, {"role": "assistant", "text": "because", "ts": 0},
+                                     {"role": "walk", "steps": [{"file": "src/A.java", "line": 2, "say": "x is here"},
+                                                                {"file": "src/A.java", "line": 3, "say": "then y"}]}],
                         "queued": [], "progress": {"working": False}, "delivery": "listen"}
             if method == "send":
                 return {"id": 1}
             raise KeyError(method)
         self.core.plugin_rpc = rpc
+        shown = []
+
+        async def view_command(command, args, timeout=10):
+            shown.append((command, args.get("file"), args.get("line"), args.get("message")))
+        self.core.view_command = view_command
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
             await pilot.press("ctrl+e", "4")                       # the Chat tab of the right area, beside the editor
@@ -762,6 +823,13 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("because", log)
             self.assertIn("fix the race", str(app.query_one("#cv-head").render()))
             self.assertIs(app.focused, app.query_one("#cv-input"))
+            # a walk through the code: a click on a step shows its place, as the window's ▶ does
+            lw = app.query_one("#cv-log")
+            row = next(y for y in range(lw.size.height) if "then y" in "".join(sg.text for sg in lw.render_line(y)))
+            await pilot.click("#cv-chat", offset=(6, row - int(app.query_one("#cv-chat").scroll_y)))
+            await pilot.pause(0.3)
+            self.assertEqual(shown, [("editor.show", "src/A.java", 3, "then y")])
+            app.query_one("#cv-input").focus()
             await pilot.press(*"go on", "enter")
             await pilot.pause(0.2)
             self.assertIn(("agents", "send", {"id": "s1", "text": "go on"}), calls)
