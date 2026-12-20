@@ -140,6 +140,7 @@ class IdeServer:
                 from nspace.visualizer import VIEWER
                 v = Config.load().get("plugins.visualizer.viewer")
                 p = expand(v) if v else VIEWER
+                p = p if (p / "index.html").exists() else VIEWER     # a folder that is not there: nspace's own player
                 self._viewer = p if (p / "index.html").exists() else None
             except Exception:  # noqa: BLE001
                 pass

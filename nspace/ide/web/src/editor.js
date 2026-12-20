@@ -126,17 +126,43 @@ class ChangeMarker extends GutterMarker {
   toDOM() { const d = document.createElement('div'); d.className = `cm-chg cm-chg-${this.kind}`; return d; }
 }
 const CHG = { add: new ChangeMarker('add'), mod: new ChangeMarker('mod'), del: new ChangeMarker('del') };
+// a code note's button: the strip's whole width and its line's height (a left click opens the note); the line's change
+// bar, if any, stays at its left edge
+class NoteButton extends GutterMarker {
+  constructor(m, kind) { super(); this.m = m; this.kind = kind; }
+  eq(o) { return o.kind === this.kind && o.m.count === this.m.count && o.m.status === this.m.status && o.m.draft === this.m.draft && o.m.title === this.m.title; }
+  toDOM() {
+    const d = document.createElement('div');
+    d.className = `cm-note-btn${this.m.status === 'resolved' ? ' resolved' : ''}${this.m.draft ? ' draft' : ''}`;
+    d.title = `${this.m.title || 'Code note'}\n\nClick: open the note`;
+    if (this.m.count > 1) d.textContent = String(this.m.count);
+    if (this.kind) { const c = document.createElement('div'); c.className = `cm-chg cm-chg-${this.kind}`; d.appendChild(c); }
+    return d;
+  }
+}
+const markClickFacet = Facet.define({ combine: (v) => v[0] || null });
+const markAt = (view, line) => { const n = view.state.doc.lineAt(line.from).number; return view.state.field(marksField).find((m) => m.line === n) && n; };
 const changeGutter = gutter({
   class: 'cm-vcs-gutter',
   domEventHandlers: {
     contextmenu(view, line, e) { const f = view.state.facet(gutterMenuFacet); return f ? f(view, line, e) : false; },
+    mousedown(view, line, e) {
+      const f = view.state.facet(markClickFacet), n = e.button === 0 && f && markAt(view, line);
+      if (!n) return false;
+      e.preventDefault();
+      f(n, e);
+      return true;
+    },
   },
   markers: (view) => {
-    const b = [], doc = view.state.doc;
+    const doc = view.state.doc, kinds = new Map();
     for (const c of view.state.field(changesField)) {
-      for (let l = c.from; l <= c.to && l <= doc.lines; l++) if (l >= 1) b.push(CHG[c.kind].range(doc.line(l).from));
+      for (let l = c.from; l <= c.to && l <= doc.lines; l++) if (l >= 1) kinds.set(l, c.kind);
     }
-    return RangeSet.of(b, true);
+    const notes = new Map();
+    for (const m of view.state.field(marksField)) if (m.line >= 1 && m.line <= doc.lines) notes.set(m.line, m);
+    const lines = [...new Set([...kinds.keys(), ...notes.keys()])].sort((a, b) => a - b);
+    return RangeSet.of(lines.map((l) => (notes.has(l) ? new NoteButton(notes.get(l), kinds.get(l)) : CHG[kinds.get(l)]).range(doc.line(l).from)));
   },
   initialSpacer: () => CHG.mod,
 });
@@ -159,17 +185,6 @@ function lineChanges(build, base, doc) {
 
 // ------------------------------------------------------------------------------------------- gutter marks (threads)
 const setMarks = StateEffect.define();
-class MarkWidget extends GutterMarker {
-  constructor(m) { super(); this.m = m; }
-  eq(o) { return o.m.count === this.m.count && o.m.status === this.m.status && o.m.draft === this.m.draft; }
-  toDOM() {
-    const s = document.createElement('span');
-    s.className = `cm-thread-mark ${this.m.status === 'resolved' ? 'resolved' : ''} ${this.m.draft ? 'draft' : ''}`;
-    s.textContent = this.m.count > 1 ? String(this.m.count) : '●';
-    s.title = this.m.title || 'discussion';
-    return s;
-  }
-}
 const marksField = StateField.define({
   create() { return []; },
   update(v, tr) { for (const e of tr.effects) if (e.is(setMarks)) return e.value; return v; },
@@ -195,30 +210,48 @@ const inlineField = StateField.define({
   },
   provide: (f) => EditorView.decorations.from(f),
 });
+// the note is as wide as the editor's visible text area (not its longest line), and showing it never scrolls the text
+// sideways: its left edge stays in sight in a narrow editor
+function fitInline(view, dom) {
+  const g = view.dom.querySelector('.cm-gutters');
+  const w = view.scrollDOM.clientWidth - (g ? g.offsetWidth : 0) - 20;
+  dom.style.width = `${Math.max(240, Math.min(820, w))}px`;
+  dom.style.left = `${view.scrollDOM.scrollLeft}px`;
+}
 function showInline(view, line, dom) {
+  view._inlineRO?.disconnect();
+  view._inlineRO = null;
+  if (dom) fitInline(view, dom);
   view.dispatch({ effects: setInline.of(dom ? { line, dom } : null) });
-  if (dom) requestAnimationFrame(() => dom.scrollIntoView({ block: 'nearest' }));
+  if (!dom) return;
+  const ro = new ResizeObserver(() => fitInline(view, dom));
+  ro.observe(view.scrollDOM);
+  view._inlineRO = ro;
+  requestAnimationFrame(() => {
+    const x = view.scrollDOM.scrollLeft;
+    dom.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    view.scrollDOM.scrollLeft = x;
+  });
 }
 
-// the gutter of the code notes: a mark on a line with notes; a click on it: onClick(line, event)
+// a diff side's strip of the code notes: the same buttons as the editor's (a left click opens the note)
 function threadsGutter(onClick) {
   return gutter({
     class: 'cm-threads-gutter',
     markers: (view) => {
-      const b = [];
-      const marks = [...view.state.field(marksField)].sort((a, c) => a.line - c.line);
-      for (const m of marks) if (m.line >= 1 && m.line <= view.state.doc.lines) b.push(new MarkWidget(m).range(view.state.doc.line(m.line).from));
-      return RangeSet.of(b);
+      const doc = view.state.doc;
+      const marks = view.state.field(marksField).filter((m) => m.line >= 1 && m.line <= doc.lines).sort((a, c) => a.line - c.line);
+      return RangeSet.of(marks.map((m) => new NoteButton(m).range(doc.line(m.line).from)), true);
     },
     domEventHandlers: {
       mousedown(view, line, e) {
-        const n = view.state.doc.lineAt(line.from).number;
-        if (!onClick || !view.state.field(marksField).some((m) => m.line === n)) return false;
+        const n = e.button === 0 && onClick && markAt(view, line);
+        if (!n) return false;
+        e.preventDefault();
         onClick(n, e);
         return true;
       },
     },
-    initialSpacer: () => new MarkWidget({ count: 1 }),
   });
 }
 
@@ -383,7 +416,6 @@ export class Editor {
         },
       },
     });
-    const marksGutter = threadsGutter((line, e) => opts.onMarkClick && opts.onMarkClick(line, e));
     // completion: the language server (through the core) first, words of the file as well
     // words of the file: only after a typed prefix, never numbers (the list of every token is noise)
     const wordSource = async (cx) => {
@@ -436,7 +468,7 @@ export class Editor {
       state: EditorState.create({
         doc: opts.doc || '',
         extensions: [
-          gutterMenuFacet.of(gutterMenu), bookmarksField, blameField, bookmarkGutter, lineNumbers(), blameGutter, changeGutter, marksGutter, foldGutter(), highlightActiveLineGutter(), highlightSpecialChars(), history(),
+          gutterMenuFacet.of(gutterMenu), bookmarksField, blameField, bookmarkGutter, lineNumbers(), blameGutter, changeGutter, markClickFacet.of((line, e) => opts.onMarkClick && opts.onMarkClick(line, e)), foldGutter(), highlightActiveLineGutter(), highlightSpecialChars(), history(),
           drawSelection(), dropCursor(), EditorState.allowMultipleSelections.of(true), indentOnInput(),
           syntaxHighlighting(classHighlighter), bracketMatching(), closeBrackets(),
           autocompletion({ activateOnTyping: true, override: [lspSource, wordSource], maxRenderedOptions: 80 }),

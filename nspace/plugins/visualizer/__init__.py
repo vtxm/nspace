@@ -63,6 +63,9 @@ def remember(data: Path, sid: str, session: str | None, ts: float) -> None:
 def setup(ctx):
     from nspace.visualizer import VIEWER, data_dir
     viewer = ctx.path(ctx.config["viewer"]) if ctx.config.get("viewer") else VIEWER
+    if viewer != VIEWER and not (viewer / "index.html").exists():   # a folder that is not there: nspace's own player
+        ctx.log.warning("[plugins.visualizer] viewer %s has no player; nspace's own is used (%s)", viewer, VIEWER)
+        viewer = VIEWER
     data = data_dir(ctx.service.config)
     ok = (viewer / "index.html").exists()
 

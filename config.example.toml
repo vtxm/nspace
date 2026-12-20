@@ -30,7 +30,7 @@ pipe_fallback_seconds = 0      # > 0: push messages nobody took for this long wi
 disabled = []
 
 [plugins.visualizer]
-viewer = "E:/projects/exec-visualizer/viewer"
+# viewer = ""                  # empty: nspace's own player (nspace/visualizer); a folder of another copy of it
 
 [ide]
 service = true           # false: an editor only (a VPS) - the IDE does not start the nspace service nor connect to it

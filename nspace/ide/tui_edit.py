@@ -41,7 +41,7 @@ class CodeArea(TextArea):
         use_editor_theme(self)
 
     def set_note_marks(self, marks: dict, on_click=None):
-        """Code notes: ● left of their lines (the number's place); a click on it: on_click(line, 0-based)."""
+        """Code notes: a button right of their lines' numbers; a click in the line's gutter: on_click(line, 0-based)."""
         if marks == self.note_marks and on_click is None:
             return
         self.note_marks, self._on_note = dict(marks), on_click or self._on_note
@@ -116,8 +116,10 @@ class CodeArea(TextArea):
         w = self.gutter_width
         if w < 3 or strip.cell_length < w:
             return strip
-        mark = Strip([Segment("●", Style(color="#e0a85a" if m == "draft" else "#3574f0", bold=True))])
-        return Strip.join([strip.crop(0, w - 2), mark, strip.crop(w - 1, strip.cell_length)])
+        # a button the width of the gutter's margin (right of the number) on the line's row: a click opens the note
+        bg = "#b3ae60" if m == "draft" else "#6f737a" if m == "resolved" else "#3574f0"
+        mark = Strip([Segment("● ", Style(color="#ffffff", bgcolor=bg, bold=True))])
+        return Strip.join([strip.crop(0, w - 2), mark, strip.crop(w, strip.cell_length)])
 
     async def _on_mouse_down(self, event: events.MouseDown) -> None:
         if self.show_line_numbers and event.x < self.gutter_width and self._on_note:

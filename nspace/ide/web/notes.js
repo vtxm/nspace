@@ -186,7 +186,7 @@ export function initNotes(d) {
         <div class="nw-msgs">${msgs || ''}</div>
         <div class="nw-foot"><textarea class="nw-new" placeholder="${th ? 'An answer… it waits with the other notes until you send them' : place.kind === 'review' ? 'Your review comment… it waits in Review pending until you send them' : 'Your note… it waits with the other notes until you send them'} (Ctrl+R: say it)"></textarea>
           <div class="btns">${!th ? '' : th.sent ? th.kind === 'review' ? '' : `<button class="btn" data-a="resolve">${th.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>`
-            : '<button class="btn" data-a="del">Delete note…</button>'}<span class="grow mut nw-hint">Ctrl+Enter: add · Ctrl+R: say it · Esc: close</span>
+            : ''}<span class="grow mut nw-hint">Ctrl+Enter: add · Ctrl+R: say it · Esc: close</span>
           <button class="btn pri" data-a="add">${th ? 'Add answer' : 'Add note'}</button></div></div>`;
       const nt = el.querySelector('textarea.nw-new');
       nt.value = keep;
@@ -218,15 +218,17 @@ export function initNotes(d) {
           await call('note_edit', { thread_id: th.id, mid, text });
           w.editing = null; await load();
         } else if (a.dataset.a === 'drop') {
+          // the only message of a note not sent: the note itself goes
+          if (!th.sent && (th.messages || []).length <= 1) {
+            if (!await confirmDialog(`Delete the note at ${where(th)}? It was not sent.`, 'Delete')) return;
+            await call('note_delete', { thread_id: th.id });
+            closeWin(); await load();
+            return;
+          }
           if (!await confirmDialog('Delete this message? It was not sent.', 'Delete')) return;
           await call('note_drop', { thread_id: th.id, mid });
           await load();
         } else if (a.dataset.a === 'resolve') await resolve(th);
-        else if (a.dataset.a === 'del') {
-          if (!await confirmDialog(`Delete the note at ${where(th)}? It was not sent.`, 'Delete')) return;
-          await call('note_delete', { thread_id: th.id });
-          closeWin(); await load();
-        }
       };
       run().catch(fail);
     });

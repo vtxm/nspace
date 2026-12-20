@@ -116,8 +116,13 @@ class TasksScreen(ModalScreen):
                     f"[dim]Declared by[/] {escape(r.get('owner') or '')}{'' if r.get('active') else '  [dim](its plugin is not loaded)[/]'}\n"
                     f"[dim]Handlers[/]    {hs if r.get('handlers') else hs}\n"
                     f"[dim]Last run[/]    {when(r.get('last_run'))} {escape(r.get('last_status') or '')}\n"
-                    f"[dim]Next run[/]    {when(r.get('next_run')) if r.get('enabled', 1) else 'off'}   [dim]runs[/] {r.get('runs') or 0}")
-        self.runs = await self.core.schedule_runs(r["name"], 100)
+                    f"[dim]Next run[/]    {when(r.get('next_run')) if r.get('enabled', 1) else 'off'}   [dim]runs[/] {r.get('runs') or 0}"
+                    + (f"\n[dim]Last error[/]  [red]{escape(r['last_error'].strip())}[/]" if r.get("last_error") else ""))
+        runs_err = ""
+        try:
+            self.runs = await self.core.schedule_runs(r["name"], 100)
+        except Exception as e:  # noqa: BLE001 - an older service: what failed is still shown above
+            self.runs, runs_err = [], str(e)
         if self.run_id is None and self.runs and self.runs[0]["status"] in BAD:
             self.run_id = self.runs[0]["id"]
         ol = self.query_one("#tk-runs", OptionList)
@@ -128,7 +133,8 @@ class TasksScreen(ModalScreen):
                                                ("by hand  " if x.get("manual") else "missed  " if x.get("missed") else "", "dim"),
                                                ((last[0] if last else "")[:120], "dim")), id=str(x["id"])))
         if not self.runs:
-            ol.add_option(Option(Text("No runs yet", style="dim"), disabled=True))
+            ol.add_option(Option(Text(f"The runs could not be read: {runs_err} (an older service: restart it)", style="red")
+                                 if runs_err else Text("No runs yet", style="dim"), disabled=True))
         ids = [x["id"] for x in self.runs]
         if self.run_id in ids:
             ol.highlighted = ids.index(self.run_id)
@@ -139,7 +145,11 @@ class TasksScreen(ModalScreen):
         if not self.run_id:
             out.update(Text("Choose a run: what each handler said, the error", style="dim"))
             return
-        x = await self.core.schedule_run_get(self.run_id)
+        try:
+            x = await self.core.schedule_run_get(self.run_id)
+        except Exception as e:  # noqa: BLE001
+            out.update(Text(f"Run #{self.run_id} could not be read: {e}", style="red"))
+            return
         t = Text()
         t.append_text(badge(x["status"]))
         t.append(f" run #{x['id']} · {when(x['started_at'])} → {when(x.get('finished_at'))} · {took(x)}")
@@ -163,6 +173,9 @@ class TasksScreen(ModalScreen):
                     t.append(o["traceback"], style="#ffb4b4")
         if not outs and x.get("error"):
             t.append(x["error"], style="#ffb4b4")
+        elif not outs and x["status"] != "no-handlers":
+            t.append("Interrupted: the service stopped while it ran; no handler finished." if x["status"] == "interrupted"
+                     else "Still running…" if x["status"] == "running" else "Nothing was recorded for this run.", style="dim")
         out.update(t)
 
     async def on_option_list_option_highlighted(self, ev: OptionList.OptionHighlighted):
@@ -259,8 +272,8 @@ class TasksMixin:
                     await self.refresh_problems()
             self._pick(p["title"], asrc, lambda a, q: Text(a["title"]), act, allow_empty=True)
         self._pick("Problems (Enter: open it: the run, or Open / Dismiss…)", src,
-                   lambda p, q: Text.assemble(("● ", "bold red"), (p["title"], "bold"),
-                                              (f"  {when(p.get('at'))}  {p.get('detail') or ''}", "dim")),
+                   lambda p, q: Text.assemble(("● ", "bold red"), (p["title"], "bold"), (f"  {when(p.get('at'))}", "dim"),
+                                              (f"\n  {p['detail'].strip()}" if p.get("detail") else "", "dim")),
                    take, allow_empty=True)
 
     def on_tasks_event(self, ev: dict):

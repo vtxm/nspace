@@ -300,7 +300,7 @@ python scripts/setup_speech.py --check
 
 ## Визуализация
 
-Плагин `visualizer` объявляет MCP-тулы для exec-visualizer (`[plugins.visualizer] viewer = "E:/projects/exec-visualizer/viewer"`):
+Плагин `visualizer` объявляет MCP-тулы для плеера сценариев — он входит в nspace (`nspace/visualizer`), настраивать ничего не нужно (`[plugins.visualizer] viewer` — только чтобы взять другую его копию):
 `viz_dsl`, `viz_validate`, `viz_add` (сохранение и озвучка — задача), `viz_list`, `viz_open` (событие `viz.open`:
 VS Code открывает плеер во вкладке рядом с редактором, шаги подсвечивают код), `viz_export_svg`. Файлы плеера
 доступны по `/api/p/visualizer/viewer/…`. Порядок работы для агента — скилл `nspace-visualize`.

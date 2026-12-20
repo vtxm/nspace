@@ -62,6 +62,28 @@ class VisualizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertLess(foot.index("ev-mode"), foot.index("ev-voice"))
         self.assertGreater(foot.index("ev-svg"), foot.index("ev-speed"))
 
+    async def test_a_viewer_folder_that_is_not_there_falls_back_to_nspaces_own(self):
+        """The example config once named a folder of the author's machine: copied, it turned the visualizer off."""
+        s, _ = make_service({"plugins": {"visualizer": {"viewer": str(self.tmp / "no-such-player")}}})
+        await s.start()
+        try:
+            c = TestClient(TestServer(make_app(s)))
+            await c.start_server()
+            r = await (await c.post("/api/plugins/visualizer/rpc/scenarios", json={})).json()
+            self.assertTrue(r["result"]["configured"])
+            self.assertEqual(r["result"]["viewer"], str(VIEWER))
+            self.assertIn("viz_add", [t["name"] for t in await s.tool_list()])
+            await c.close()
+        finally:
+            await s.stop()
+
+    def test_the_example_config_names_no_folder_of_a_machine(self):
+        import re
+        from pathlib import Path
+        text = (Path(__file__).parent.parent / "config.example.toml").read_text(encoding="utf-8")
+        live = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+        self.assertFalse([ln for ln in live if re.search(r"=\s*\"[A-Za-z]:[\\/]", ln)])
+
     async def test_scenarios_are_in_the_data_folder(self):
         data = self.s.config.data_dir / "visualizer" / "scenarios"
         data.mkdir(parents=True)

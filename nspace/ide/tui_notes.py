@@ -21,8 +21,18 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-MARK = Style(color="#3574f0", bold=True)
-DRAFT = Style(color="#e0a85a", bold=True)
+# a code note's button left of its line (the window's: the strip right of the numbers): the note open, not sent, resolved
+MARK = Style(color="#ffffff", bgcolor="#3574f0", bold=True)
+DRAFT = Style(color="#ffffff", bgcolor="#b3ae60", bold=True)
+RESOLVED = Style(color="#ffffff", bgcolor="#6f737a")
+BUTTON = {"open": MARK, "draft": DRAFT, "resolved": RESOLVED}
+
+
+def mark_of(notes: list[dict]) -> str:
+    """The button of a line's notes: one not sent wins, then one open, then resolved."""
+    if any(n.get("pending") for n in notes):
+        return "draft"
+    return "resolved" if all(n.get("status") == "resolved" for n in notes) else "open"
 
 
 # ---------------------------------------------------------------------------------------------- the diff with a cursor
@@ -66,7 +76,7 @@ class DiffView(VerticalScroll, can_focus=True):
         super().__init__(**kw)
         self.rows, self.hunks = rows, hunks
         self.cur = self.anchor = 2 if len(rows) > 2 else 0
-        self.marks: dict[tuple, str] = {}       # (side, line) -> "open" | "draft"
+        self.marks: dict[tuple, str] = {}       # (side, line) -> "open" | "draft" | "resolved"
         self.on_mark = None                      # (side, line) -> the note's window
         self.gap: tuple[int, int] | None = None  # blank rows under a row: a code note sits there
 
@@ -98,7 +108,7 @@ class DiffView(VerticalScroll, can_focus=True):
         for i, (text, style, old, new) in enumerate(self.rows):
             m = self.marks.get(("b", new)) if new else None
             m = m or (self.marks.get(("a", old)) if old and not new else None)
-            out.append("●" if m else " ", DRAFT if m == "draft" else MARK)
+            out.append("● " if m else "  ", BUTTON.get(m) or "")
             st = style
             if lo <= i <= hi:
                 st = f"{style} reverse".strip() if i == self.cur else f"{style} on #214283".strip()
@@ -238,7 +248,6 @@ class NoteBox(Vertical):
             yield Button("Add (Ctrl+S)", id="nw-add", variant="primary", compact=True)
             yield Button("Edit", id="nw-edit", compact=True)
             yield Button("Delete…", id="nw-drop", compact=True)
-            yield Button("Delete note…", id="nw-del", compact=True)
             yield Button("Resolve", id="nw-resolve", compact=True)
             yield Button("Go to code", id="nw-go", compact=True)
             yield Button("Close (Esc)", id="nw-close", compact=True)
@@ -317,7 +326,6 @@ class NoteBox(Vertical):
         ol.display = bool(t and t.get("messages"))
         for b in ("#nw-edit", "#nw-drop", "#nw-go"):
             self.query_one(b).display = bool(t)
-        self.query_one("#nw-del").display = bool(t) and not t.get("sent")        # only a note not sent is deleted
         res = self.query_one("#nw-resolve", Button)
         res.display = bool(t and t.get("sent") and t.get("kind") != "review")    # a code note: resolved, not deleted
         res.label = "Reopen" if t and t.get("status") == "resolved" else "Resolve"
@@ -401,13 +409,13 @@ class NoteBox(Vertical):
         if b == "nw-drop":
             if not m or not m.get("draft"):
                 return self.app.notify("Only a message not sent is deleted: choose it in the list")
+            if not t.get("sent") and len(t.get("messages") or []) <= 1:     # its only message: the note itself goes
+                return self.app.notes_ask(f"Delete the note at {where(t)}? It was not sent.",
+                                          lambda: self.app.core.note_delete(t["id"]), after=self.close)
             return self.app.notes_ask("Delete this message? It was not sent.",
                                       lambda: self.app.core.note_drop(t["id"], m["id"]), after=self.redraw)
         if b == "nw-resolve" and t:
             return self.app.note_resolve(t)
-        if b == "nw-del" and t:
-            return self.app.notes_ask(f"Delete the note at {where(t)}? It was not sent.",
-                                      lambda: self.app.core.note_delete(t["id"]), after=self.close)
 
     def ns_context(self) -> dict:
         t = self.thread()
@@ -716,21 +724,21 @@ class NotesMixin:
         from nspace.ide.tui_edit import CodeArea
         for t in self.tabs.values():
             if isinstance(t.widget, CodeArea):
-                marks = {}
+                by: dict = {}
                 for n in self._notes_of(t.path):
                     s = ((n.get("anchor") or {}).get("start") or {}).get("line")
                     if s is not None and (n.get("anchor") or {}).get("side") != "a":
-                        marks[s] = "draft" if n.get("pending") or marks.get(s) == "draft" else "open"
+                        by.setdefault(s, []).append(n)
+                marks = {k: mark_of(v) for k, v in by.items()}
                 t.widget.set_note_marks(marks, lambda line, path=t.path: self.note_at(path, line, None))
             elif isinstance(t.widget, DiffView):
-                marks = {}
+                by = {}
                 for n in self._notes_of(self._diff_path(t)):
                     a = n.get("anchor") or {}
                     s = (a.get("start") or {}).get("line")
                     if s is not None:
-                        k = ("a" if a.get("side") == "a" else "b", s + 1)
-                        marks[k] = "draft" if n.get("pending") or marks.get(k) == "draft" else "open"
-                t.widget.marks = marks
+                        by.setdefault(("a" if a.get("side") == "a" else "b", s + 1), []).append(n)
+                t.widget.marks = {k: mark_of(v) for k, v in by.items()}
                 t.widget.on_mark = lambda side, line, tab=t: self.note_at(self._diff_path(tab), line - 1, side)
                 t.widget.draw()
 
