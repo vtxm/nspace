@@ -1243,7 +1243,10 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
 
     def action_recent(self):
         async def src(q):
-            return [r for r in self.core.recent(self.project) if not q or q.lower() in r["rel"].lower()]
+            # only the files open in a tab, most recent first: a closed tab is gone from here
+            opened = {os.path.normcase(os.path.normpath(t.path)) for t in self.tabs.values() if getattr(t, "kind", "file") == "file"}
+            return [r for r in self.core.recent(self.project) if os.path.normcase(os.path.normpath(r["path"])) in opened
+                    and (not q or q.lower() in r["rel"].lower())]
         panels = self.panels()
         legend = " · ".join(f"{k} {t}" for k, t, _ in panels)
 

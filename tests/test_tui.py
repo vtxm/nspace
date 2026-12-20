@@ -193,6 +193,26 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.2)
             self.assertEqual(app.left_mode, "commit")
 
+    async def test_recent_files_are_the_open_tabs_only(self):
+        """Ctrl+E: a file whose tab was closed is not among the recent files any more."""
+        (self.repo / "B.txt").write_text("b\n")
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.open(app, pilot, "B.txt")
+            await self.open(app, pilot)
+            await pilot.pause(0.1)
+            from nspace.ide.tui import Switcher
+            await pilot.press("ctrl+e")
+            await pilot.pause(0.2)
+            self.assertEqual(sorted(r["name"] for r in app.screen.rows), ["A.java", "B.txt"])
+            await pilot.press("escape")
+            await app.action_close_tab()                                        # A.java closes
+            await pilot.pause(0.2)
+            await pilot.press("ctrl+e")
+            await pilot.pause(0.2)
+            self.assertIsInstance(app.screen, Switcher)
+            self.assertEqual([r["name"] for r in app.screen.rows], ["B.txt"])
+
     async def test_markdown_preview_beside_the_editor_scrolled_together(self):
         """Ctrl+P on a .md file: the rendered text beside the editor; the editor wraps Markdown; scrolling one scrolls
         the other to the same place of the source; an edit is drawn again; Ctrl+P closes it."""

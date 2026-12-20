@@ -2129,7 +2129,9 @@ function openPanel(d) {
 }
 // Ctrl+2: the agent sessions (Claude Code with the nspace hooks): which one voice and ide_* commands go to
 async function recentFiles(switcher = false) {
-  const rows = await call('recent', { pid: S.project || null });     // this project's files (and loose ones)
+  // this project's files (and loose ones), most recent first - only those open in a tab: a closed tab is gone from here
+  const open = [...S.tabs.values()].filter((t) => t.kind === 'file').map((t) => t.path);
+  const rows = (await call('recent', { pid: S.project || null })).filter((r) => open.some((p) => samePath(p, r.path)));
   const cur = S.active;
   const list = rows.filter((r) => r.path !== cur);
   if (cur && S.tabs.get(cur)?.kind === 'file' && visibleTab(S.tabs.get(cur))) list.unshift(rows.find((r) => r.path === cur) || { path: cur, name: base(cur), rel: cur });
