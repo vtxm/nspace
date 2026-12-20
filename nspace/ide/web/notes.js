@@ -5,6 +5,8 @@
 // not sent yet), Review (review notes a plugin collected: a pull request's comments). A note shows as a mark left of
 // its line; a click opens its window: the whole thread, the messages not sent marked, an answer added. The agent adds
 // notes and messages of its own (code_note_add, thread_message). The threads live in the service (threads.py).
+import { renderMarkdown } from './md.js';
+
 export function initNotes(d) {
   const { call, S, dock, esc, base, toast, fail, confirmDialog, openFile, contextMenu, samePath, runAction, status } = d;
   const N = { data: { code: [], review: [], root: '' }, tab: null, picked: false, sel: 0, el: null, win: null, gen: 0 };
@@ -97,11 +99,11 @@ export function initNotes(d) {
     if (s) { line = s.line; end = s.end_col === 1 && s.end_line > s.line ? s.end_line - 1 : s.end_line; }
     return { path, line, end_line: end, selection: s?.text || null, side, rev, tab: t };
   }
-  function addNote() {
+  function addNote(kind = 'code') {
     const p = placeHere();
     if (!p) return toast('A code note goes on a line of a file or of a diff: put the caret there (or select the lines)');
     if (S.svc?.state !== 'connected') return toast('Code notes need the nspace service');
-    openWin(null, p);
+    openWin(null, { ...p, kind });
   }
   // the right click on the code: the caret goes there (unless it is inside the selection), then the menu
   function textMenu(t, e) {
@@ -113,7 +115,9 @@ export function initNotes(d) {
     if (pos != null && (sel.empty || pos < sel.from || pos > sel.to)) view.dispatch({ selection: { anchor: pos } });
     view.focus();
     e.preventDefault();
-    const items = [{ title: sel.empty || pos < sel.from || pos > sel.to ? 'Add Code Note…' : 'Add Code Note on the Selection…', keys: 'Ctrl+Q, W', run: () => addNote() }];
+    const onSel = !(sel.empty || pos < sel.from || pos > sel.to);
+    const items = [{ title: onSel ? 'Add Code Note on the Selection…' : 'Add Code Note…', keys: 'Ctrl+Q, W', run: () => addNote() },
+      { title: onSel ? 'Add Review Note on the Selection…' : 'Add Review Note…', run: () => addNote('review') }];
     const here = (t.editor ? ofPath(t.path) : ofPath(diffPath(t), t.diff.side())).filter((x) => lineOf(x) === view.state.doc.lineAt(pos ?? sel.head).number);
     for (const x of here) items.push({ title: `Open Note: ${(first(x).text || '').slice(0, 50)}`, run: () => openWin(x) });
     items.push('-', { title: 'Go to Declaration', keys: 'Ctrl+B', run: () => runAction('definition') },
@@ -124,13 +128,38 @@ export function initNotes(d) {
   }
 
   // ------------------------------------------------------------------ the note's window: the whole thread
-  function openWin(t, place = null) {
+  // where the note goes in the code: the shown tab with its file (or its diff's side) - {tab, side, line} | null
+  function hostOf(t, place) {
+    const tab = S.tabs.get(S.active);
+    if (!tab) return null;
+    const path = t ? t.anchor?.path : place?.path;
+    const side = t ? (t.anchor?.side === 'a' ? 'a' : 'b') : (place?.side === 'a' ? 'a' : 'b');
+    const line = t ? endOf(t) : (place?.end_line || place?.line);
+    if (!path || !line) return null;
+    if (tab.editor && samePath(tab.path, path)) return { tab, line };
+    if (tab.diff?.showInline && samePath(diffPath(tab) || '', path)) return { tab, side, line };
+    return null;
+  }
+  // the note: under its line in the code (the lines move apart: it covers none), or in a window of its own (modal:
+  // from the panel, or when its file is not the one shown)
+  function openWin(t, place = null, how = {}) {
     closeWin();
     const el = document.createElement('div');
     el.className = 'note-win';
     el.tabIndex = -1;
-    document.body.appendChild(el);
-    const w = { el, id: t?.id || null, place, editing: null };
+    const host = how.modal ? null : hostOf(t, place);
+    let back = null;
+    if (host) {
+      el.classList.add('inline');
+      if (host.tab.editor) host.tab.editor.showInline(host.line, el); else host.tab.diff.showInline(host.side, host.line, el);
+    } else {
+      back = document.createElement('div');
+      back.className = 'note-modal';
+      back.appendChild(el);
+      back.addEventListener('mousedown', (e) => { if (e.target === back) closeWin(); });
+      document.body.appendChild(back);
+    }
+    const w = { el, id: t?.id || null, place, editing: null, host, back };
     N.win = w;
     const cur = () => (w.id ? find(w.id) : null);
     w.redraw = () => {
@@ -142,7 +171,7 @@ export function initNotes(d) {
           <a href="#" data-a="go" title="${esc(th.anchor?.path || '')}">${esc(where(th))}</a>
           <span class="mut">${th.status === 'resolved' ? '✓ resolved' : 'open'}${th.pending ? ` · ${th.pending} not sent` : ''}</span>
           ${th.url ? `<a href="#" data-a="url" title="${esc(th.url)}">↗</a>` : ''}`
-        : `<span class="nw-kind">New code note</span><span>${esc(place.path ? `${base(place.path)}:${place.line}${place.end_line > place.line ? `-${place.end_line}` : ''}` : '')}</span>
+        : `<span class="nw-kind">${place.kind === 'review' ? 'New review note' : 'New code note'}</span><span>${esc(place.path ? `${base(place.path)}:${place.line}${place.end_line > place.line ? `-${place.end_line}` : ''}` : '')}</span>
           ${place.side === 'a' ? '<span class="mut">(the old side of the diff)</span>' : ''}`;
       const snippet = th ? th.anchor?.snippet || th.anchor?.selection : place.selection;
       const msgs = th ? (th.messages || []).map((m) => `<div class="nw-msg ${m.role} ${m.draft ? 'draft' : ''}" data-m="${m.id}">
@@ -151,13 +180,13 @@ export function initNotes(d) {
               <a href="#" data-a="edit" data-m="${m.id}">edit</a> <a href="#" data-a="drop" data-m="${m.id}">delete</a>` : ''}
             ${m.meta?.url ? `<a href="#" data-a="murl" data-m="${m.id}">↗</a>` : ''}</div>
           ${w.editing === m.id ? `<textarea class="nw-edit">${esc(m.text)}</textarea><div class="btns"><button class="btn" data-a="cancel">Cancel</button><button class="btn pri" data-a="save" data-m="${m.id}">Save</button></div>`
-            : `<div class="nw-text">${esc(m.text)}</div>`}</div>`).join('') : '';
+            : m.draft ? `<div class="nw-text">${esc(m.text)}</div>` : `<div class="nw-text md-body nw-md">${renderMarkdown(m.text || '')}</div>`}</div>`).join('') : '';
       el.innerHTML = `<div class="nw-head">${head}<span class="grow"></span><button class="tb" data-a="close" title="Close (Esc)">✕</button></div>
         ${snippet ? `<pre class="nw-code">${esc(String(snippet).replace(/\s+$/, ''))}</pre>` : ''}
         <div class="nw-msgs">${msgs || ''}</div>
-        <div class="nw-foot"><textarea class="nw-new" placeholder="${th ? 'An answer… it waits with the other notes until you send them' : 'Your note… it waits with the other notes until you send them'}"></textarea>
-          <div class="btns">${!th ? '' : th.sent ? `<button class="btn" data-a="resolve">${th.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>`
-            : '<button class="btn" data-a="del">Delete note…</button>'}<span class="grow mut">Ctrl+Enter: add · Esc: close</span>
+        <div class="nw-foot"><textarea class="nw-new" placeholder="${th ? 'An answer… it waits with the other notes until you send them' : place.kind === 'review' ? 'Your review comment… it waits in Review pending until you send them' : 'Your note… it waits with the other notes until you send them'} (Ctrl+R: say it)"></textarea>
+          <div class="btns">${!th ? '' : th.sent ? th.kind === 'review' ? '' : `<button class="btn" data-a="resolve">${th.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>`
+            : '<button class="btn" data-a="del">Delete note…</button>'}<span class="grow mut nw-hint">Ctrl+Enter: add · Ctrl+R: say it · Esc: close</span>
           <button class="btn pri" data-a="add">${th ? 'Add answer' : 'Add note'}</button></div></div>`;
       const nt = el.querySelector('textarea.nw-new');
       nt.value = keep;
@@ -201,7 +230,39 @@ export function initNotes(d) {
       };
       run().catch(fail);
     });
+    // Ctrl+R in the field: the note said aloud. Again: the recording ends, it is recognized and goes into the note by
+    // itself (not sent: it waits with the others) - nothing more to do. Esc while recording: the recording is dropped.
+    const hint = () => el.querySelector('.nw-hint');
+    const voice = async () => {
+      if (!w.rec) {
+        await call('note_voice_start', {});
+        w.rec = true;
+        el.classList.add('rec');
+        const h = hint(); if (h) { h.innerHTML = '<span class="nw-rec">● Recording…</span> Ctrl+R: done · Esc: cancel'; }
+        return;
+      }
+      w.rec = false;
+      const p = w.place ? { path: w.place.path, line: w.place.line, end_line: w.place.end_line, selection: w.place.selection,
+        rev: w.place.rev, side: w.place.side, kind: w.place.kind } : null;
+      await call('note_voice_stop', { thread_id: w.id, place: p, pid: S.project });
+      status('The note is being recognized: it goes into Code Notes by itself');
+      closeWin();
+    };
+    w.onClose = () => { if (w.rec) { w.rec = false; call('voice_cancel', {}).catch(() => {}); } };
     el.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'r' || e.key === 'R' || e.code === 'KeyR')
+        && e.target.classList.contains('nw-new')) {
+        e.preventDefault(); e.stopPropagation();
+        voice().catch((x) => { w.rec = false; el.classList.remove('rec'); fail(x); });
+        return;
+      }
+      if (e.key === 'Escape' && w.rec) {
+        e.preventDefault(); e.stopPropagation();
+        w.rec = false; el.classList.remove('rec');
+        call('voice_cancel', {}).catch(fail);
+        const h = hint(); if (h) h.textContent = 'Recording cancelled · Ctrl+Enter: add · Ctrl+R: say it · Esc: close';
+        return;
+      }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (w.editing) { w.editing = null; w.redraw(); } else closeWin(); }
       else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault(); e.stopPropagation();
@@ -216,19 +277,28 @@ export function initNotes(d) {
       if (w.id) await call('note_message', { thread_id: w.id, text });
       else {
         const p = w.place;
-        const r = await call('note_new', { pid: S.project, path: p.path, line: p.line, end_line: p.end_line, text, selection: p.selection, rev: p.rev, side: p.side });
+        const r = await call('note_new', { pid: S.project, path: p.path, line: p.line, end_line: p.end_line, text, selection: p.selection, rev: p.rev, side: p.side, kind: p.kind || 'code' });
         w.id = r.id; w.place = null;
       }
       ta.value = '';
       await load();
       status('Note added: it waits in Code Notes → Pending until you send them (Ctrl+E, 5)');
+      closeWin();                       // added: the note gets out of the way
     }
     w.redraw();
   }
   function closeWin() {
-    if (!N.win) return;
-    N.win.el.remove(); N.win = null;
-    S.tabs.get(S.active)?.editor?.focus();
+    const w = N.win;
+    if (!w) return;
+    N.win = null;
+    w.onClose?.();
+    try {
+      if (w.host?.tab.editor) w.host.tab.editor.showInline(0, null);
+      else if (w.host?.tab.diff) w.host.tab.diff.showInline(w.host.side, 0, null);
+    } catch (e) { console.error('note', e); }
+    w.el.remove(); w.back?.remove();
+    const tab = S.tabs.get(S.active);
+    (tab?.editor || tab?.diff)?.focus();
   }
   async function goTo(t) {
     if (!t?.anchor?.path) return toast('This note has no place in the code');
@@ -249,24 +319,48 @@ export function initNotes(d) {
         || `<div class="empty mut">${!svc ? 'Code notes need the nspace service' : pend ? 'Nothing waits to be sent. A note: right click on the code or Ctrl+Q, W' : tab.kind === 'review' ? 'No review notes for this branch (a plugin collects them: a pull request\'s comments)' : 'No notes on this branch yet: right click on the code or Ctrl+Q, W'}</div>`}</div>
       ${pend && rows.length ? `<div class="cn-bar"><span class="mut grow">${tab.kind === 'review' ? 'your answers to the review wait' : 'the notes wait until you send them'}</span>
         <button class="btn pri" data-a="send">Send all (${rows.length})</button></div>` : ''}
-      <div class="cn-keys mut">${pend ? 'Enter: open · Del: delete · E: edit · G: go to the code · ←→ tabs'
-        : 'Enter: open · R: resolve / reopen · G: go to the code · ←→ tabs'}</div>`;
-    const cur = el.querySelector('.cn-row.sel');
-    cur?.scrollIntoView({ block: 'nearest' });
+      <div class="cn-keys mut">${pend ? 'Enter / double click: open · Del or ✕: delete · G: go to the code · ←→ tabs'
+        : tab.kind === 'review' ? 'Enter / double click: open · G: go to the code · ←→ tabs'
+        : 'Enter / double click: open · R or ✓: resolve / reopen · G: go to the code · ←→ tabs'}</div>`;
+    const list = el.querySelector('.cn-list');
+    if (list) list.scrollTop = N.scroll || 0;                // a redraw keeps the list where it was
+    list?.addEventListener('scroll', () => { N.scroll = list.scrollTop; });
+    reveal();
+  }
+  // the chosen row: only the marks move (no redraw: the list stays put), and it is brought into sight only if it is
+  // not in sight - by as little as it takes
+  function reveal() {
+    const list = N.el?.querySelector('.cn-list');
+    const r = list?.querySelector('.cn-row.sel');
+    if (!list || !r) return;
+    const top = r.offsetTop, bottom = top + r.offsetHeight;          // the list is the rows' offset parent
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = Math.min(top, bottom - list.clientHeight);
+    N.scroll = list.scrollTop;
+  }
+  function select(i) {
+    const rows = tabOf(N.tab).rows();
+    N.sel = Math.max(0, Math.min(rows.length - 1, i));
+    N.el?.querySelectorAll('.cn-row').forEach((r) => r.classList.toggle('sel', +r.dataset.i === N.sel));
+    reveal();
   }
   function row(t, i, pend) {
     const f = first(t);
     const last = (t.messages || []).filter((m) => !m.draft).slice(-1)[0];
     const mark = t.pending ? '✎' : t.status === 'resolved' ? '✓' : '●';
     const text = pend ? (t.messages || []).filter((m) => m.draft).map((m) => m.text).join(' · ') : (f.text || '');
+    const x = pend ? '<button class="cn-x" data-a="x" title="Delete (asked first) · Del">✕</button>'
+      : t.sent && t.kind !== 'review' ? `<button class="cn-x ok" data-a="x" title="${t.status === 'resolved' ? 'Reopen' : 'Resolve'} · R">✓</button>` : '';
     return `<div class="cn-row ${i === N.sel ? 'sel' : ''} ${t.status === 'resolved' ? 'resolved' : ''}" data-i="${i}">
       <div class="cn-l1"><span class="cn-mark ${t.pending ? 'draft' : ''}">${mark}</span><a href="#" class="cn-where" data-a="go" title="${esc(t.anchor?.path || '')}">${esc(where(t))}</a>
-        <span class="mut">${(t.messages || []).length} msg${(t.messages || []).length === 1 ? '' : 's'}${t.pending ? ` · ${t.pending} not sent` : ''}${last?.role === 'agent' ? ' · agent answered' : ''}</span></div>
-      <div class="cn-l2">${t.kind === 'review' && f.author ? `<b>${esc(f.author)}:</b> ` : ''}${esc(text.slice(0, 200))}</div></div>`;
+        <span class="mut">${(t.messages || []).length} msg${(t.messages || []).length === 1 ? '' : 's'}${t.pending ? ` · ${t.pending} not sent` : ''}${last?.role === 'agent' ? ' · agent answered' : ''}</span><span class="grow"></span>${x}</div>
+      <div class="cn-l2 ${pend ? '' : 'md-body nw-md'}">${t.kind === 'review' && f.author ? `<b>${esc(f.author)}:</b> ` : ''}${pend ? esc(text.slice(0, 2000)) : renderMarkdown(text.slice(0, 2000))}</div></div>`;
   }
   function current() { return tabOf(N.tab).rows()[N.sel]; }
+  // resolving is the user's own code notes' (a mark here, nothing leaves the IDE); a review thread is resolved on the
+  // pull request's side - not from here
   async function resolve(t) {
-    if (!t || !t.sent) return;
+    if (!t || !t.sent || t.kind === 'review') return;
     const on = t.status !== 'resolved';
     await call('note_resolve', { thread_id: t.id, resolved: on });
     status(`${where(t)}: ${on ? 'resolved' : 'open again'}`);
@@ -275,7 +369,7 @@ export function initNotes(d) {
   async function del(t) {
     if (!t) return;
     const pend = N.tab === 'pending' || N.tab === 'rpending';
-    if (!pend) return status('A thread that was sent is not deleted: R resolves it (or opens it again)');
+    if (!pend) return status(t.kind === 'review' ? 'A review thread is not deleted here' : 'A thread that was sent is not deleted: R resolves it (or opens it again)');
     if (t.sent) {                  // a thread that was sent: only its answers not sent go
       const drafts = (t.messages || []).filter((m) => m.draft);
       if (!await confirmDialog(`Delete ${drafts.length} answer${drafts.length === 1 ? '' : 's'} not sent at ${where(t)}? The thread stays.`, 'Delete')) return;
@@ -295,7 +389,7 @@ export function initNotes(d) {
     N.picked = false;
     await load();
   }
-  function setTab(id) { N.tab = id; N.picked = true; N.sel = 0; draw(); }
+  function setTab(id) { N.tab = id; N.picked = true; N.sel = 0; N.scroll = 0; draw(); }
   function show() { if (N.el && !N.picked) N.tab = defaultTab(); dock.show('code.notes'); setTimeout(() => N.el?.querySelector('.cn-list')?.focus(), 0); }
 
   dock.register('code.notes', {
@@ -313,22 +407,23 @@ export function initNotes(d) {
         const r = e.target.closest('.cn-row');
         const a = e.target.closest('[data-a]');
         if (a?.dataset.a === 'send') { e.preventDefault(); send().catch(fail); return; }
-        if (r) { N.sel = +r.dataset.i; draw(); el.querySelector('.cn-list')?.focus(); }
+        if (r) { select(+r.dataset.i); el.querySelector('.cn-list')?.focus({ preventScroll: true }); }
+        if (a?.dataset.a === 'x') { e.preventDefault(); const t = current(); (N.tab === 'pending' || N.tab === 'rpending' ? del(t) : resolve(t)).catch(fail); return; }
         if (a?.dataset.a === 'go') { e.preventDefault(); goTo(current()).catch(fail); return; }
-        if (r && e.detail >= 2) openWin(current());
+        if (r && e.detail >= 2) openWin(current(), null, { modal: true });
       });
       el.addEventListener('keydown', (e) => {
         const rows = tabOf(N.tab).rows();
         const i = TABS.findIndex((x) => x.id === tabOf(N.tab).id);
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { N.sel = Math.max(0, Math.min(rows.length - 1, N.sel + (e.key === 'ArrowDown' ? 1 : -1))); draw(); }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') select(N.sel + (e.key === 'ArrowDown' ? 1 : -1));
         else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') setTab(TABS[(i + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length].id);
-        else if (e.key === 'Enter' || e.key === 'e' || e.key === 'E') { const t = current(); if (t) openWin(t); }
+        else if (e.key === 'Enter' || e.key === 'e' || e.key === 'E') { const t = current(); if (t) openWin(t, null, { modal: true }); }
         else if (e.key === 'Delete') del(current()).catch(fail);
         else if (e.key === 'r' || e.key === 'R') resolve(current()).catch(fail);
         else if (e.key === 'g' || e.key === 'G') goTo(current()).catch(fail);
         else return;
         e.preventDefault(); e.stopPropagation();
-        el.querySelector('.cn-list')?.focus();
+        el.querySelector('.cn-list')?.focus({ preventScroll: true });
       });
       draw();
       load().catch(fail);
@@ -336,5 +431,12 @@ export function initNotes(d) {
     },
   }, null);
 
-  return { load, reload, apply, applyAll, addNote, textMenu, onMarkClick, show, closeWin, diffPath };
+  // a note said aloud has been recognized: it is in the list now
+  function dictated(d) {
+    if (d.error) return toast(`The note: ${d.error}`);
+    if (!d.text) return status(d.skipped === 'too short' ? 'The recording was too short: no note' : 'No speech recognized: no note');
+    status(`Note: “${d.text.slice(0, 80)}” - it waits in Code Notes until you send them`);
+    load().catch(fail);
+  }
+  return { load, reload, apply, applyAll, addNote, textMenu, onMarkClick, show, closeWin, diffPath, dictated };
 }

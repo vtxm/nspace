@@ -10,6 +10,7 @@ import datetime as dt
 import difflib
 import os
 
+from rich.console import Group
 from rich.style import Style
 from rich.text import Text
 from textual import events
@@ -67,6 +68,26 @@ class DiffView(VerticalScroll, can_focus=True):
         self.cur = self.anchor = 2 if len(rows) > 2 else 0
         self.marks: dict[tuple, str] = {}       # (side, line) -> "open" | "draft"
         self.on_mark = None                      # (side, line) -> the note's window
+        self.gap: tuple[int, int] | None = None  # blank rows under a row: a code note sits there
+
+    def set_gap(self, gap):
+        if gap != self.gap:
+            self.gap = gap
+            self.draw()
+
+    def text_row(self, row: int) -> int:
+        if self.gap:
+            after, h = self.gap
+            if after < row <= after + h:
+                return after
+            if row > after + h:
+                return row - h
+        return row
+
+    def watch_scroll_y(self, old, new) -> None:
+        super().watch_scroll_y(old, new)
+        if self.gap:
+            self.call_later(self.app.note_layout)
 
     def compose(self) -> ComposeResult:
         yield Static(self.render_rows(), classes="diff")
@@ -82,6 +103,8 @@ class DiffView(VerticalScroll, can_focus=True):
             if lo <= i <= hi:
                 st = f"{style} reverse".strip() if i == self.cur else f"{style} on #214283".strip()
             out.append(f" {text}\n", st)
+            if self.gap and i == self.gap[0]:
+                out.append("\n" * self.gap[1])
         return out
 
     def draw(self):
@@ -118,7 +141,7 @@ class DiffView(VerticalScroll, can_focus=True):
         return None
 
     def _on_mouse_down(self, ev: events.MouseDown):
-        i = ev.y + self.scroll_offset.y
+        i = self.text_row(ev.y + self.scroll_offset.y)
         if not 0 <= i < len(self.rows):
             return
         r = self.rows[i]
@@ -152,57 +175,116 @@ def where(t: dict) -> str:
     return a["file"] + (f":{s + 1}" + (f"-{e + 1}" if e is not None and e > s else "") if s is not None else "")
 
 
+def md(text: str):
+    from rich.markdown import Markdown
+    return Markdown(text, code_theme="monokai", hyperlinks=False)
+
+
+def md_lines(console, text: str, width: int) -> list[Text]:
+    """Markdown rendered into lines of a width (for a list's rows)."""
+    from rich.segment import Segment
+    opts = console.options.update_width(max(10, width))
+    out = []
+    for line in Segment.split_and_crop_lines(console.render(md(text), opts), max(10, width), pad=False):
+        t = Text()
+        for seg in line:
+            if not seg.control:
+                t.append(seg.text, seg.style)
+        out.append(t)
+    while out and not out[-1].plain.strip():
+        out.pop()
+    return out
+
+
 class NoteInput(TextArea):
-    pass
+    def __init__(self, **kw):
+        super().__init__(soft_wrap=True, **kw)          # a long line wraps: it does not run off the field's edge
 
 
-class NoteScreen(ModalScreen):
-    """The note's window: the place, the code, every message (the ones not sent marked: e - edit, Del - delete the
-    one chosen), the answer field. Ctrl+S adds (it waits with the other notes until sent); Esc closes."""
-    BINDINGS = [Binding("escape", "close", show=False)]          # Ctrl+S: the IDE's save asks on_ctrl_s
+class NoteBox(Vertical):
+    """The note: the place, the code, every message (the ones not sent marked: Edit / Delete the one chosen), the
+    answer field. Ctrl+S adds (it waits with the other notes until sent) and closes; Esc closes. It sits under the
+    note's line in the code (the code above it, the rest below in the editor), or in a window from the panel."""
+    BINDINGS = [Binding("escape", "close", show=False)]
     DEFAULT_CSS = """
-    NoteScreen { align: right top; background: $background 20%; }
-    NoteScreen > Vertical { width: 84; max-width: 95%; height: auto; max-height: 90%; margin: 1 2; border: round $accent;
-        background: $panel; padding: 0 1; }
-    NoteScreen #nw-head { height: auto; }
-    NoteScreen #nw-code { height: auto; max-height: 6; background: $surface; color: $text-muted; }
-    NoteScreen #nw-msgs { height: auto; max-height: 18; border: none; padding: 0; }
-    NoteScreen NoteInput { height: 5; }
-    NoteScreen Horizontal { height: auto; }
-    NoteScreen Button { margin-right: 1; }
+    NoteBox { height: auto; max-height: 24; border: round $accent; background: $panel; padding: 0 1; }
+    NoteBox #nw-head { height: auto; }
+    NoteBox #nw-code { height: auto; max-height: 6; background: $surface; color: $text-muted; }
+    NoteBox #nw-msgs { height: auto; max-height: 14; border: none; padding: 0; }
+    NoteBox NoteInput { height: 5; }
+    NoteBox #nw-hint { height: 1; color: $text-muted; }
+    NoteBox.rec NoteInput { border: tall #e06c75; }
+    NoteBox Horizontal { height: auto; }
+    NoteBox Button { margin-right: 1; }
     """
 
-    def __init__(self, thread_id: str | None = None, place: dict | None = None):
-        super().__init__()
-        self.thread_id, self.place = thread_id, place
+    def __init__(self, thread_id: str | None = None, place: dict | None = None, on_close=None, **kw):
+        super().__init__(**kw)
+        self.thread_id, self.place, self.on_close = thread_id, place, on_close
         self.editing: int | None = None
+        self.rec = False                             # Ctrl+R: the note is being said aloud
+        self.tab_key: str | None = None             # inline: the tab it belongs to (it goes when another is shown)
 
     def thread(self) -> dict | None:
         return self.app.note_by_id(self.thread_id) if self.thread_id else None
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static("", id="nw-head")
-            yield Static("", id="nw-code")
-            yield OptionList(id="nw-msgs")
-            yield NoteInput(id="nw-new")
-            with Horizontal():
-                yield Button("Add (Ctrl+S)", id="nw-add", variant="primary", compact=True)
-                yield Button("Edit", id="nw-edit", compact=True)
-                yield Button("Delete…", id="nw-drop", compact=True)
-                yield Button("Delete note…", id="nw-del", compact=True)
-                yield Button("Resolve", id="nw-resolve", compact=True)
-                yield Button("Go to code", id="nw-go", compact=True)
-                yield Button("Close (Esc)", id="nw-close", compact=True)
+        yield Static("", id="nw-head")
+        yield Static("", id="nw-code")
+        yield OptionList(id="nw-msgs")
+        yield NoteInput(id="nw-new")
+        yield Static("Ctrl+S: add · Ctrl+R: say it · Esc: close", id="nw-hint")
+        with Horizontal():
+            yield Button("Add (Ctrl+S)", id="nw-add", variant="primary", compact=True)
+            yield Button("Edit", id="nw-edit", compact=True)
+            yield Button("Delete…", id="nw-drop", compact=True)
+            yield Button("Delete note…", id="nw-del", compact=True)
+            yield Button("Resolve", id="nw-resolve", compact=True)
+            yield Button("Go to code", id="nw-go", compact=True)
+            yield Button("Close (Esc)", id="nw-close", compact=True)
 
     def on_mount(self):
         self.redraw()
         self.query_one("#nw-new").focus()
 
+    def close(self):
+        if self.rec:                                 # closed while recording: the recording is dropped
+            self.rec = False
+            self.app.run_worker(self.app.core.voice_cancel(), group="note-voice")
+        if self.on_close:
+            self.on_close()
+
+    async def on_ctrl_r(self):
+        """Ctrl+R: the note said aloud. Again: the recording ends; it is recognized and goes into the note by itself
+        (not sent: it waits with the others) - nothing more to do. Esc while recording drops it."""
+        app = self.app
+        hint = self.query_one("#nw-hint", Static)
+        try:
+            if not self.rec:
+                await app.core.note_voice_start()
+                self.rec = True
+                self.add_class("rec")
+                hint.update(Text.assemble(("● Recording…", "bold #e06c75"), "  Ctrl+R: done · Esc: cancel"))
+                return
+            self.rec = False
+            p = self.place
+            place = {k: p.get(k) for k in ("path", "line", "end_line", "selection", "rev", "side", "kind")} if p else None
+            await app.core.note_voice_stop(self.thread_id, place, app.project)
+            app.notify("The note is being recognized: it goes into CodeNotes by itself")
+            self.close()
+        except Exception as e:  # noqa: BLE001
+            self.rec = False
+            self.remove_class("rec")
+            app.notify(f"Voice: {e}", severity="error")
+
+    def on_resize(self):
+        if self.id == "note-inline":
+            self.app.note_layout()
+
     def redraw(self):
         t = self.thread()
         if self.thread_id and t is None:
-            return self.dismiss(None)
+            return self.close()
         head = self.query_one("#nw-head", Static)
         code = self.query_one("#nw-code", Static)
         ol = self.query_one("#nw-msgs", OptionList)
@@ -216,14 +298,16 @@ class NoteScreen(ModalScreen):
             snip = (t.get("anchor") or {}).get("snippet") or (t.get("anchor") or {}).get("selection") or ""
             msgs = t.get("messages") or []
             for m in msgs:
-                ol.add_option(Option(Text.assemble((who(m), "bold"), " ", (_when(m.get("created_at")), "dim"),
-                                                   ("  not sent", "bold #e0a85a") if m.get("draft") else "", "\n",
-                                                   m.get("text") or "")))
+                top = Text.assemble((who(m), "bold"), " ", (_when(m.get("created_at")), "dim"),
+                                    ("  not sent", "bold #e0a85a") if m.get("draft") else "")
+                # a sent message's text as markdown; one not sent as typed (it is still being edited)
+                body = Text(m.get("text") or "") if m.get("draft") else md(m.get("text") or "")
+                ol.add_option(Option(Group(top, body)))
             if msgs:
                 ol.highlighted = min(keep, len(msgs) - 1) if keep is not None else len(msgs) - 1
         else:
             p = self.place or {}
-            head.update(Text.assemble(("New code note", "bold"), "  ",
+            head.update(Text.assemble(("New review note" if p.get("kind") == "review" else "New code note", "bold"), "  ",
                                       f"{os.path.basename(p.get('path') or '')}:{p.get('line')}"
                                       + (f"-{p['end_line']}" if (p.get("end_line") or 0) > (p.get("line") or 0) else ""),
                                       ("  (the old side of the diff)", "dim") if p.get("side") == "a" else ""))
@@ -235,7 +319,7 @@ class NoteScreen(ModalScreen):
             self.query_one(b).display = bool(t)
         self.query_one("#nw-del").display = bool(t) and not t.get("sent")        # only a note not sent is deleted
         res = self.query_one("#nw-resolve", Button)
-        res.display = bool(t and t.get("sent"))                                  # a thread is resolved, not deleted
+        res.display = bool(t and t.get("sent") and t.get("kind") != "review")    # a code note: resolved, not deleted
         res.label = "Reopen" if t and t.get("status") == "resolved" else "Resolve"
 
     def _msg(self) -> dict | None:
@@ -247,12 +331,18 @@ class NoteScreen(ModalScreen):
         return msgs[ol.highlighted] if ol.highlighted < len(msgs) else None
 
     def action_close(self):
+        if self.rec:                                 # Esc while recording: the recording goes, the note stays
+            self.rec = False
+            self.remove_class("rec")
+            self.query_one("#nw-hint", Static).update("Recording cancelled · Ctrl+S: add · Ctrl+R: say it · Esc: close")
+            self.app.run_worker(self.app.core.voice_cancel(), group="note-voice")
+            return
         if self.editing is not None:
             self.editing = None
             self.query_one("#nw-new", TextArea).text = ""
             self.query_one("#nw-add", Button).label = "Add (Ctrl+S)"
             return
-        self.dismiss(None)
+        self.close()
 
     async def on_ctrl_s(self):
         self.action_add()
@@ -266,34 +356,38 @@ class NoteScreen(ModalScreen):
 
         async def go():
             try:
-                if self.editing is not None:
+                if self.editing is not None:              # a message not sent, changed: the note stays open
                     await app.core.note_edit(self.thread_id, self.editing, text)
                     self.editing = None
                     self.query_one("#nw-add", Button).label = "Add (Ctrl+S)"
-                elif self.thread_id:
+                    ta.text = ""
+                    await app.notes_load()
+                    return self.redraw()
+                if self.thread_id:
                     await app.core.note_message(self.thread_id, text)
                 else:
                     p = self.place
                     r = await app.core.note_new(app.project, p["path"], p["line"], p.get("end_line"), text,
-                                                p.get("selection"), p.get("rev"), p.get("side"))
+                                                p.get("selection"), p.get("rev"), p.get("side"), p.get("kind") or "code")
                     self.thread_id, self.place = r["id"], None
                 ta.text = ""
                 await app.notes_load()
-                self.redraw()
                 app.notify("Note added: it waits in CodeNotes → Pending until you send them (Ctrl+E, 5)")
+                self.close()                              # added: the note gets out of the way
             except Exception as e:  # noqa: BLE001
                 app.notify(f"Note: {e}", severity="error")
         self.app.run_worker(go(), group="note-add")
 
     def on_button_pressed(self, ev: Button.Pressed):
+        ev.stop()
         b = ev.button.id
         t, m = self.thread(), self._msg()
         if b == "nw-add":
             return self.action_add()
         if b == "nw-close":
-            return self.dismiss(None)
+            return self.close()
         if b == "nw-go" and t:
-            self.dismiss(None)
+            self.close()
             return self.app.note_go(t)
         if b == "nw-edit":
             if not m or not m.get("draft"):
@@ -313,12 +407,41 @@ class NoteScreen(ModalScreen):
             return self.app.note_resolve(t)
         if b == "nw-del" and t:
             return self.app.notes_ask(f"Delete the note at {where(t)}? It was not sent.",
-                                      lambda: self.app.core.note_delete(t["id"]), after=lambda: self.dismiss(None))
+                                      lambda: self.app.core.note_delete(t["id"]), after=self.close)
 
     def ns_context(self) -> dict:
         t = self.thread()
         return ({"window": "Code note", "note": t["id"], "kind": t.get("kind"), "at": where(t), "not_sent": t.get("pending", 0)}
                 if t else {"window": "New code note", "at": f"{(self.place or {}).get('path')}:{(self.place or {}).get('line')}"})
+
+
+class NoteScreen(ModalScreen):
+    """The note in a window of its own (from the CodeNotes panel: Enter or a double click)."""
+    BINDINGS = [Binding("escape", "close", show=False)]
+    DEFAULT_CSS = """
+    NoteScreen { align: center middle; background: $background 40%; }
+    NoteScreen NoteBox { width: 96; max-width: 95%; max-height: 90%; }
+    NoteScreen NoteBox #nw-msgs { max-height: 22; }
+    """
+
+    def __init__(self, thread_id: str | None = None, place: dict | None = None):
+        super().__init__()
+        self.box = NoteBox(thread_id, place, on_close=lambda: self.dismiss(None))
+
+    def compose(self) -> ComposeResult:
+        yield self.box
+
+    def redraw(self):
+        self.box.redraw()
+
+    def action_close(self):
+        self.box.action_close()
+
+    async def on_ctrl_s(self):
+        self.box.action_add()
+
+    def ns_context(self) -> dict:
+        return self.box.ns_context()
 
 
 # ---------------------------------------------------------------------------------------------- the panel
@@ -340,6 +463,27 @@ class TabBar(Static):
             if x <= ev.x < x + w:
                 return self.parent.set_tab(tid)
             x += w
+
+
+class NotesList(OptionList):
+    """The notes: a click picks one, a double click opens it; the ✕ at the right of its first line deletes a pending
+    one (asked first), the ✓ resolves / reopens a thread that was sent."""
+
+    async def _on_click(self, ev: events.Click) -> None:
+        ev.prevent_default()                            # OptionList's own click would open the note at once
+        i = ev.style.meta.get("option")
+        if i is None or self._options[i].disabled:
+            return
+        self.highlighted = i
+        y = ev.y + int(self.scroll_offset.y)
+        first_line = 0 <= y < len(self._lines) and self._lines[y][1] == 0
+        view = self.parent
+        if first_line and ev.x >= self.scrollable_content_region.width - 3:
+            if view.tab == "review":                    # a review thread: no ✓ (resolved on the pull request's side)
+                return
+            return view.action_resolve() if view.tab == "notes" else view.action_delete()
+        if ev.chain >= 2:
+            view.action_open()
 
 
 class NotesView(Vertical):
@@ -365,7 +509,7 @@ class NotesView(Vertical):
 
     def compose(self) -> ComposeResult:
         yield TabBar("", id="cn-tabs")
-        yield OptionList(id="cn-list")
+        yield NotesList(id="cn-list")
         with Horizontal(id="cn-bottom"):                 # under the notes, on the right: towards the middle of the screen
             yield Static("the notes wait until you send them", id="cn-wait")
             yield Button("Send all", id="cn-send", variant="primary", compact=True)
@@ -414,8 +558,9 @@ class NotesView(Vertical):
         self.query_one("#cn-bottom").display = pend and bool(self.rows)
         self.query_one("#cn-send", Button).label = f"Send all ({len(self.rows)})"
         self.query_one("#cn-keys", Static).update(
-            "Enter: open · Del: delete · E: edit · G: go to the code · S: send · ←→ tabs" if pend
-            else "Enter: open · R: resolve / reopen · G: go to the code · ←→ tabs")
+            "Enter / double click: open · Del or ✕: delete · G: go to the code · S: send · ←→ tabs" if pend
+            else "Enter / double click: open · G: go to the code · ←→ tabs" if self.tab == "review"
+            else "Enter / double click: open · R or ✓: resolve / reopen · G: go to the code · ←→ tabs")
         ol = self.query_one("#cn-list", OptionList)
         keep = ol.highlighted
         ol.clear_options()
@@ -433,27 +578,39 @@ class NotesView(Vertical):
             text = " · ".join(m["text"] for m in msgs if m.get("draft")) if pend else first.get("text") or ""
             mark = ("✎", "#e0a85a") if t.get("pending") else ("✓", "dim") if t.get("status") == "resolved" else ("●", "#3574f0")
             last = [m for m in msgs if not m.get("draft")][-1:]
-            ol.add_option(Option(Text.assemble(mark, " ", (where(t), "underline #6c9ef8"), "  ",
-                                               (f"{len(msgs)} msg{'' if len(msgs) == 1 else 's'}"
-                                                + (f" · {t['pending']} not sent" if t.get("pending") else "")
-                                                + (" · agent answered" if last and last[0].get("role") == "agent" else ""), "dim"),
-                                               "\n  ", (f"{first.get('author')}: " if t.get("kind") == "review" and first.get("author") else "", "bold"),
-                                               text[:160].replace("\n", " "))))
+            w = max(20, ol.scrollable_content_region.width or 40)
+            l1 = Text.assemble(mark, " ", (where(t), "underline #6c9ef8"), "  ",
+                               (f"{len(msgs)} msg{'' if len(msgs) == 1 else 's'}"
+                                + (f" · {t['pending']} not sent" if t.get("pending") else "")
+                                + (" · agent answered" if last and last[0].get("role") == "agent" else ""), "dim"))
+            l1.truncate(w - 3, overflow="ellipsis")
+            l1.pad_right(w - 3 - l1.cell_len)
+            x = (" ✕", "bold #e06c75") if pend else ("  ", "") if self.tab == "review" else (" ✓", "bold #59a869")
+            who_ = f"{first.get('author')}: " if t.get("kind") == "review" and first.get("author") else ""
+            if pend:                            # not sent: as typed
+                body = Text.assemble((who_, "bold"), text.strip())
+                lines = body.wrap(self.app.console, w - 2)[:7]
+            else:                               # sent: as markdown, up to 7 lines of it
+                lines = md_lines(self.app.console, (f"**{who_.strip()}** " if who_ else "") + text.strip()[:3000], w - 2)[:7]
+            ol.add_option(Option(Text.assemble(l1, x, "\n", Text("\n").join(Text("  ") + ln for ln in lines))))
         ol.highlighted = min(keep or 0, len(self.rows) - 1)
 
     def current(self) -> dict | None:
         ol = self.query_one("#cn-list", OptionList)
         return self.rows[ol.highlighted] if self.rows and ol.highlighted is not None and ol.highlighted < len(self.rows) else None
 
-    def on_option_list_option_selected(self, ev):
+    def on_resize(self):
+        self.draw()
+
+    def on_option_list_option_selected(self, ev):         # Enter: the note in a window
         t = self.current()
         if t:
-            self.app_.open_note(t["id"])
+            self.app_.open_note(t["id"], window=True)
 
     def action_open(self):
         t = self.current()
         if t:
-            self.app_.open_note(t["id"])
+            self.app_.open_note(t["id"], window=True)
 
     def action_go(self):
         t = self.current()
@@ -462,7 +619,7 @@ class NotesView(Vertical):
 
     def action_resolve(self):
         t = self.current()
-        if t and t.get("sent"):
+        if t and t.get("sent") and t.get("kind") != "review":       # a review thread is resolved on the PR's side
             self.app_.note_resolve(t)
 
     def action_delete(self):
@@ -592,10 +749,82 @@ class NotesMixin:
                 return Text.assemble(("Review · " if n.get("kind") == "review" else "", "dim"), (m.get("text") or where(n))[:80])
             self._pick("Notes on this line", src, render, lambda n: self.open_note(n["id"]))
 
-    def open_note(self, thread_id: str | None = None, place: dict | None = None):
+    def open_note(self, thread_id: str | None = None, place: dict | None = None, window: bool = False):
+        """In the code: the note goes under its line - the code above it, the rest in the editor (it breaks the lines,
+        it covers none); from the panel (window): in a window of its own."""
         if isinstance(self.screen, NoteScreen):
             self.screen.dismiss(None)
+        self.note_close_inline()
+        t = self.tabs.get(self.active or "")
+        th = self.note_by_id(thread_id) if thread_id else None
+        if not window and t and (th or place):
+            a = (th or {}).get("anchor") or {}
+            line0 = ((a.get("end") or a.get("start") or {}).get("line") if th else (place.get("end_line") or place["line"]) - 1)
+            side = a.get("side") if th else place.get("side")
+            path = a.get("path") if th else place.get("path")
+            here = (t.path if isinstance(t.widget, TextArea) else self._diff_path(t) if isinstance(t.widget, DiffView) else None)
+            if line0 is not None and path and here and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(here)):
+                return self._note_inline(t, thread_id, place, line0, side)
         self.push_screen(NoteScreen(thread_id, place))
+
+    def _note_inline(self, t, thread_id, place, line0: int, side):
+        """The note under its line: the editor leaves blank rows there (a gap) and the note sits in them."""
+        w = t.widget
+        if isinstance(w, TextArea):
+            try:
+                doc = w.document.get_line(line0)
+                row = w.wrapped_document.location_to_offset((line0, len(doc))).y      # its last wrapped row
+            except Exception:  # noqa: BLE001
+                row = line0
+        else:
+            row = next((k for k, r in enumerate(w.rows) if (r[3] if side != "a" else r[2]) == line0 + 1), None)
+            if row is None:
+                return self.push_screen(NoteScreen(thread_id, place))
+        box = NoteBox(thread_id, place, on_close=self.note_close_inline, id="note-inline")
+        box.tab_key, box.row = self.active, row
+        box.styles.position = "absolute"
+        box.styles.overlay = "screen"
+        y = w.scroll_offset.y
+        if not y <= row < y + max(3, w.scrollable_content_region.height - 12):    # the line in sight, room under it
+            w.scroll_to(y=max(0, row - 3), animate=False)
+        self.query_one("#center").mount(box)
+        self.call_after_refresh(self.note_layout)
+
+    def note_layout(self):
+        """The inline note: the gap in the editor as tall as the note, the note in the gap (it follows the scroll)."""
+        box = next(iter(self.query("#note-inline")), None)
+        t = self.tabs.get(getattr(box, "tab_key", None) or "") if box else None
+        if not box or not t or not box.is_mounted:
+            return
+        w = t.widget
+        h = box.outer_size.height
+        if not h:
+            return self.call_after_refresh(self.note_layout)
+        w.set_gap((box.row, h))
+        r, c = w.region, self.query_one("#center").region        # the offset counts from the note's parent
+        g = w.gutter_width if isinstance(w, TextArea) else 0
+        y = r.y + box.row + 1 - int(w.scroll_offset.y)
+        y = max(r.y, min(y, r.bottom - h))                 # it stays in the editor when its line scrolls away
+        box.styles.width = max(30, r.width - g - 1)
+        box.styles.offset = (r.x + g - c.x, y - c.y)
+
+    def note_close_inline(self):
+        for b in self.query("#note-inline"):
+            back = b.has_focus_within
+            t = self.tabs.get(getattr(b, "tab_key", None) or "")
+            if t and hasattr(t.widget, "set_gap"):
+                t.widget.set_gap(None)
+            b.remove()
+            if back:
+                ed = self.active_editor()
+                if ed:
+                    self.call_after_refresh(ed.focus)
+
+    def note_tab_changed(self):
+        """Another tab shown: the inline note of the one before goes."""
+        for b in self.query("#note-inline"):
+            if getattr(b, "tab_key", None) != self.active:
+                self.note_close_inline()
 
     def note_resolve(self, t: dict):
         """A thread that was sent: resolved (closed as settled), or opened again."""
@@ -615,7 +844,13 @@ class NotesMixin:
         if not a.get("path"):
             return self.notify("This note has no place in the code")
         line = ((a.get("start") or {}).get("line") or 0) + 1
-        self.call_later(self.core.open_tab, a["path"], {"line": line})
+
+        async def go():
+            try:
+                await self.core.open_tab(a["path"], line, 1)
+            except Exception as e:  # noqa: BLE001
+                self.notify(f"Go to the code: {e}", severity="error")
+        self.run_worker(go(), group="note-go")
 
     def notes_ask(self, text: str, do, after=None):
         """A question first (every removal is asked), then `do()` (async), the notes again, then `after()`."""
@@ -660,19 +895,29 @@ class NotesMixin:
             return {**p, "path": path}
         return None
 
-    def action_note_add(self):
+    def note_dictated(self, d: dict):
+        """A note said aloud has been recognized: it is in the list now."""
+        if d.get("error"):
+            return self.notify(f"The note: {d['error']}", severity="error")
+        if not d.get("text"):
+            return self.notify("The recording was too short: no note" if d.get("skipped") == "too short"
+                               else "No speech recognized: no note", severity="warning")
+        self.notify(f"Note: “{d['text'][:80]}” - it waits in CodeNotes until you send them")
+        self.notes_reload()
+
+    def action_note_add(self, kind: str = "code"):
         """Ctrl+Q, W: a code note on the caret's line or the selection (it waits in CodeNotes until sent)."""
         p = self.note_place()
         if not p:
             return self.notify("A code note goes on a line of a file or of a diff: put the caret there (or select the lines)")
         if not (self.core.service and self.core.service.connected):
             return self.notify("Code notes need the nspace service", severity="warning")
-        self.open_note(None, p)
+        self.open_note(None, {**p, "kind": kind})
 
     def note_menu(self):
         """The right click on the code: a note here, the notes on this line, the code's actions."""
         p = self.note_place()
-        items = [{"t": "Add Code Note… (Ctrl+Q, W)", "do": "add"}]
+        items = [{"t": "Add Code Note… (Ctrl+Q, W)", "do": "add"}, {"t": "Add Review Note…", "do": "review"}]
         if p:
             for n in self._notes_of(p["path"]):
                 s = ((n.get("anchor") or {}).get("start") or {}).get("line")
@@ -689,6 +934,8 @@ class NotesMixin:
             d = x["do"]
             if d == "add":
                 return self.action_note_add()
+            if d == "review":
+                return self.action_note_add("review")
             if isinstance(d, tuple):
                 return self.open_note(d[1])
             if d == "panel":

@@ -760,9 +760,13 @@ def make_app(service) -> web.Application:
 
     async def thread_create(req):
         b = await _body(req)
+        review = b.get("kind") == "review"     # a review note the user starts: a new comment for the pull request
         return _json(await s.threads.create(anchor=b.get("anchor"), session=b.get("session"), frontend_id=b.get("frontend"),
                                             title=b.get("title"), meta=b.get("meta"), thread_id=b.get("id"),
-                                            workspace=b.get("workspace"), branch=b.get("branch")))
+                                            workspace=b.get("workspace"), branch=b.get("branch"),
+                                            kind="review" if review else "code",
+                                            extra={"source": b.get("source") or "user", "external_id": None,
+                                                   "repo": b.get("repo")} if review else None))
 
     async def thread_get(req):
         t = await s.threads.get(req.match_info["id"])

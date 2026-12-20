@@ -1335,6 +1335,57 @@ class IdeCore(NotesMixin):
         self.emit("voice", self.voice_status())
         return self.voice_status()
 
+    # ------------------------------------------------------------------ a code note said aloud (Ctrl+R in its field)
+    async def note_voice_start(self) -> dict:
+        """The microphone records a note (dictation: no agent session hears it)."""
+        svc = self._svc()
+        if self.voice.get("state") in ("recording", "sending"):
+            raise RuntimeError("the microphone is busy: a recording is on")
+        st = await svc.get("/api/p/speech/status")
+        if not st.get("available", True):
+            raise RuntimeError("voice is not installed on this machine (Ctrl+Shift+V offers to install it)")
+        if st.get("speaking"):
+            await svc.post("/api/p/speech/stop", {})
+        await svc.post("/api/p/speech/listen/start", {"session": None, "frontend": svc.frontend_id})
+        self.voice = {"state": "recording", "since": time.time(), "dictation": True}
+        self.emit("voice", self.voice_status())
+        return self.voice_status()
+
+    async def note_voice_stop(self, thread_id: str | None = None, place: dict | None = None, pid: str | None = None) -> dict:
+        """The recording ends: it is transcribed and the text goes into the note by itself (a new note at `place`, or
+        an answer in `thread_id`), not sent - it waits with the other notes. Nothing more is asked of the user."""
+        svc = self._svc()
+        tag = uuid.uuid4().hex[:12]
+        self._dictations = getattr(self, "_dictations", {})
+        self._dictations[tag] = {"thread_id": thread_id, "place": place, "pid": pid or self.active_project}
+        self.voice.update(state="sending")
+        self.emit("voice", self.voice_status())
+        r = await svc.post("/api/p/speech/listen/stop", {"for": tag, "frontend": svc.frontend_id})
+        self.voice = {"state": "transcribing", "dictation": True, "job": r.get("job"), "seconds": r.get("seconds")}
+        self.emit("voice", self.voice_status())
+        return self.voice_status()
+
+    async def _note_dictated(self, tag: str, d: dict) -> None:
+        target = getattr(self, "_dictations", {}).pop(tag, None)
+        text = (d.get("text") or "").strip()
+        if not target:
+            return
+        if not text:
+            self.emit("note_dictated", {"text": "", "skipped": d.get("skipped") or "no speech"})
+            return
+        try:
+            if target["thread_id"]:
+                await self.note_message(target["thread_id"], text)
+                tid = target["thread_id"]
+            else:
+                p = target["place"] or {}
+                r = await self.note_new(target["pid"], p["path"], p["line"], p.get("end_line"), text, p.get("selection"),
+                                        p.get("rev"), p.get("side"), p.get("kind") or "code")
+                tid = r.get("id")
+            self.emit("note_dictated", {"text": text, "id": tid})
+        except Exception as e:  # noqa: BLE001
+            self.emit("note_dictated", {"text": text, "error": str(e)})
+
     async def speech_stop(self) -> dict:
         """Stop the agent's speech (only that: no recording starts)."""
         if self.service and self.service.connected:
@@ -1360,6 +1411,13 @@ class IdeCore(NotesMixin):
         t, d = ev["topic"], ev.get("data") or {}
         if t == "speech.install":
             self.emit("speech_install", d)
+            return
+        if t == "speech.transcribed" and d.get("for"):          # a note said aloud: the text goes into it
+            if self.voice.get("dictation"):
+                self.voice = {"state": "idle", "dictation": True, "heard": d.get("text", ""),
+                              **({"skipped": d["skipped"]} if d.get("skipped") else {})}
+                self.emit("voice", self.voice_status())
+            asyncio.ensure_future(self._note_dictated(d["for"], d))
             return
         if t == "speech.transcribed" and self.voice.get("state") in ("transcribing", "sending"):
             self.voice = {"state": "idle", "heard": d.get("text", ""), **({"skipped": d["skipped"]} if d.get("skipped") else {})}

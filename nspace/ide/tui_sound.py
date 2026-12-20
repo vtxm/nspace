@@ -61,8 +61,9 @@ class Cues:
             self.timer.stop()
             self.timer = None
 
-    def voice(self, was: str | None, now: str, heard: bool) -> None:
-        """The window's voiceCues: what the change of the recording's state sounds like."""
+    def voice(self, was: str | None, now: str, heard: bool, dictation: bool = False) -> None:
+        """The window's voiceCues: what the change of the recording's state sounds like (a note said aloud: no
+        waiting for an answer)."""
         if was is None:                                  # the first state, at the start: no sound
             return
         if now == "recording" and was != "recording":
@@ -70,7 +71,8 @@ class Cues:
             self.play("mic-on")
         elif now in ("sending", "transcribing") and was == "recording":
             self.play("sent")
-            self.wait()
+            if not dictation:
+                self.wait()
         elif now == "idle" and was == "recording":       # cancelled
             self.stop()
         elif now == "idle" and was in ("sending", "transcribing") and not heard:

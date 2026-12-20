@@ -628,7 +628,8 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
                     self.cues.stop()                     # the answer came: no more waiting sound
             if ev == "voice":
                 now = (data or {}).get("state") or "idle"
-                self.cues.voice(getattr(self, "_vstate", None), now, bool((data or {}).get("heard")))
+                self.cues.voice(getattr(self, "_vstate", None), now, bool((data or {}).get("heard")),
+                                bool((data or {}).get("dictation")))
                 self._vstate = now
             self.render_status()
             if ev == "service":
@@ -645,6 +646,8 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
             self.call_later(self.render_left)
         elif ev == "notes.changed":
             self.call_later(self.notes_reload)
+        elif ev == "note_dictated":
+            self.call_later(self.note_dictated, data or {})
         elif ev == "plugin.event":
             self.call_later(self.on_plugin_event, data)
         elif ev == "service.event":
@@ -757,6 +760,7 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         self.call_after_refresh(go)
 
     def render_tabs(self):
+        self.note_tab_changed()
         out = Text()
         self._tab_paths = []
         for p in self.order:
@@ -1499,6 +1503,12 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         self._marks = (getattr(self, "_marks", []) + [{"at": time.time(), "context": ctx}])[-30:]
 
     async def action_voice(self):
+        w = self.focused
+        while w is not None:                       # Ctrl+R in a code note's field: the note said aloud
+            own = getattr(w, "on_ctrl_r", None)
+            if own is not None:
+                return await own()
+            w = w.parent
         recording = self.core.voice.get("state") == "recording"
         marks = getattr(self, "_marks", []) if recording else None
         self._marks, self._mark_last = [], ""
@@ -1595,6 +1605,10 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
     # ------------------------------------------------------------------ editing
     async def action_save(self):
         own = getattr(self.screen, "on_ctrl_s", None)     # a window over the IDE with Ctrl+S of its own (send a message)
+        w = self.focused
+        while own is None and w is not None:              # or a part of the screen with one (a note under a code line)
+            own = getattr(w, "on_ctrl_s", None)
+            w = w.parent
         if own is not None:
             return await own()
         t = self.tabs.get(self.active or "")

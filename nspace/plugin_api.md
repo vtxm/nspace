@@ -73,7 +73,10 @@ def setup(ctx):
 
 A plugin that collects review comments (a pull request's) writes them as review notes; the IDE shows them in Code
 Notes → Review of the worktree whose repository and branch they are of, at their lines in the editor, and the user's
-answers gather as drafts sent to the agent session (`review.reply` on the bus names each answered thread).
+answers gather as drafts sent to the agent session (`review.reply` on the bus names each answered thread:
+`{thread_id, source, external_id, repo, anchor, new}` - `new`: a review note the user started in the IDE (the context
+menu's Add Review Note…, `source` "user", no `external_id`): a new comment for the pull request; the text: the thread's
+messages).
 
 ```python
 await ctx.review_notes.put("pr-12-comment-345", repo="owner/name", branch="feature", file="src/A.java",

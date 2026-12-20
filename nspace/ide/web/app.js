@@ -412,6 +412,7 @@ async function updateBranch() {
   if (b !== S.noteBranch) { S.noteBranch = b; notes?.reload(); }     // another branch: its notes
 }
 on['notes.changed'] = () => notes?.reload();
+on.note_dictated = (d) => notes?.dictated(d);
 // ------------------------------------------------------------------------------------------- branches
 // One switcher for branches and worktrees (Ctrl+Shift+`, or a click on the branch in the top bar): git does not check
 // out a branch that another worktree has, so such a branch shows that worktree in the same project.
@@ -2526,7 +2527,7 @@ function voiceCues(prev, v) {
   if (!prev) return;                                  // the first state, at the start: no sound
   const was = prev.state, now = v.state;
   if (now === 'recording' && was !== 'recording') { cue.stop(); cue.play('mic-on'); }
-  else if ((now === 'sending' || now === 'transcribing') && was === 'recording') { cue.play('sent'); cue.wait(); }
+  else if ((now === 'sending' || now === 'transcribing') && was === 'recording') { cue.play('sent'); if (!v.dictation) cue.wait(); }
   else if (now === 'idle' && was === 'recording') cue.stop();                          // cancelled
   else if (now === 'idle' && (was === 'sending' || was === 'transcribing') && !v.heard) {     // nothing heard
     cue.stop();

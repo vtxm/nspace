@@ -364,7 +364,10 @@ class Threads:
             h = self.index[tid]
             if h.get("kind") == "review":           # a plugin may pass the answer on (to the pull request)
                 await self.s.bus.emit("review.reply", {"thread_id": tid, "source": h.get("source"),
-                                                       "external_id": h.get("external_id")}, source="threads")
+                                                       "external_id": h.get("external_id"), "repo": h.get("repo"),
+                                                       # the user's own new review comment (no pull request's yet)
+                                                       "new": not h.get("external_id"),
+                                                       "anchor": h.get("anchor")}, source="threads")
         await self.s.bus.emit("thread.changed", {"ids": entries}, source="threads")
         return {**out, "sent": len(entries)}
 

@@ -12,7 +12,8 @@ the IDE offers this on the first Ctrl+R. enabled = false: off. On a backend with
 the text with the event `speech.say` to the agent's machine.
 
 HTTP (under /api/p/speech/): POST listen/start {session, context, frontend}, POST listen/stop {context?},
-POST listen/cancel (drop the recording, send nothing),
+POST listen/cancel (drop the recording, send nothing); listen/stop with `for` (a tag): dictation - only transcribed,
+sent to no session; `speech.transcribed` carries the tag back (a code note said aloud),
 POST transcribe (WAV body, ?session=...), POST say {text, lang?}, POST stop, GET status.
 """
 from __future__ import annotations
@@ -270,7 +271,8 @@ def setup(ctx):
     async def transcribe(job):
         audio = audio_in.pop(job.params["audio"], None)
         if audio is None or len(audio) < 1600:
-            await ctx.emit("speech.transcribed", {"text": "", "skipped": "too short", "session": job.params.get("session")})
+            await ctx.emit("speech.transcribed", {"text": "", "skipped": "too short", "session": job.params.get("session"),
+                                                  "for": job.params.get("for")})
             return {"text": "", "skipped": "too short"}
         t0 = time.perf_counter()
         marks = job.params.get("marks") or []
@@ -290,6 +292,7 @@ def setup(ctx):
         await job.stage("transcribed", {"text": text, "lang": lang, "refs": len(refs),
                                         "seconds": round(time.perf_counter() - t0, 2)})
         await ctx.emit("speech.transcribed", {"text": text, "lang": lang, "session": job.params.get("session"),
+                                              "for": job.params.get("for"),
                                               **({"skipped": "no speech"} if not text.strip() else {})})
         if not text.strip():
             return {"text": ""}
@@ -317,11 +320,11 @@ def setup(ctx):
             await ctx.emit("speech.done", {"text": text})
         return {"lang": lang, "spoken": prepared if translit else None}
 
-    async def start_transcribe(audio, session, context, marks=None) -> dict:
+    async def start_transcribe(audio, session, context, marks=None, for_=None) -> dict:
         key = uuid.uuid4().hex
         audio_in[key] = audio
         job = await s.jobs.submit("speech.transcribe", {"audio": key, "session": session, "context": context,
-                                                        "marks": marks or [],
+                                                        "marks": marks or [], "for": for_,
                                                         "frontend": state.get("frontend")}, owner="speech")
         return {"job": job["id"], "seconds": round(len(audio) / rec.rate, 1)}
 
@@ -366,6 +369,8 @@ def setup(ctx):
         marks = [{"t": round(min(max(float(m["at"]) - started, 0), dur), 2), "context": m.get("context")}
                  for m in (b.get("marks") or []) if m.get("at")]
         await ctx.emit("speech.recorded", {"seconds": round(dur, 1)})
+        if b.get("for"):                  # dictation: the text goes back to the IDE (a code note), to no session
+            return web.json_response(await start_transcribe(audio, None, ctxt, marks, for_=str(b["for"])), status=202)
         return web.json_response(await start_transcribe(audio, b.get("session") or state["session"], ctxt, marks), status=202)
 
     @ctx.route("POST", "listen/cancel")

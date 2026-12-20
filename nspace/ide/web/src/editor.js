@@ -174,6 +174,32 @@ const marksField = StateField.define({
   create() { return []; },
   update(v, tr) { for (const e of tr.effects) if (e.is(setMarks)) return e.value; return v; },
 });
+// a code note under its line: a block between the lines (it moves them apart, it covers none) - {line, dom} | null
+const setInline = StateEffect.define();
+class InlineWidget extends WidgetType {
+  constructor(dom) { super(); this.dom = dom; }
+  eq(o) { return o.dom === this.dom; }
+  toDOM() { return this.dom; }
+  ignoreEvent() { return true; }              // the note's own keys and clicks stay its own
+}
+const inlineField = StateField.define({
+  create() { return Decoration.none; },
+  update(v, tr) {
+    for (const e of tr.effects) {
+      if (!e.is(setInline)) continue;
+      const x = e.value;
+      if (!x || x.line < 1 || x.line > tr.state.doc.lines) return Decoration.none;
+      return Decoration.set([Decoration.widget({ widget: new InlineWidget(x.dom), block: true, side: 1 }).range(tr.state.doc.line(x.line).to)]);
+    }
+    return v.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+function showInline(view, line, dom) {
+  view.dispatch({ effects: setInline.of(dom ? { line, dom } : null) });
+  if (dom) requestAnimationFrame(() => dom.scrollIntoView({ block: 'nearest' }));
+}
+
 // the gutter of the code notes: a mark on a line with notes; a click on it: onClick(line, event)
 function threadsGutter(onClick) {
   return gutter({
@@ -421,7 +447,7 @@ export class Editor {
             ...foldKeymap, ...completionKeymap, indentWithTab]),
           this.lang.of([]), this.ro.of(EditorState.readOnly.of(!!opts.readOnly)),
           this.wrap.of(opts.wrap ? EditorView.lineWrapping : []),
-          highlightField, marksField, linkField, updates, clicks, changesField,
+          highlightField, marksField, inlineField, linkField, updates, clicks, changesField,
           EditorView.updateListener.of((u) => { if (u.docChanged && this._base) this._recalc(); }),
         ],
       }),
@@ -684,6 +710,8 @@ export class Editor {
 
   /** Marks in the gutter (discussion threads): [{line, count, status, draft, title}] */
   setMarks(marks) { this.view.dispatch({ effects: setMarks.of(marks) }); }
+  /** A DOM block under a line (a code note), moving the lines apart; null removes it */
+  showInline(line, dom) { showInline(this.view, line, dom); }
 
   scroll() { return this.view.scrollDOM.scrollTop; }
   setScroll(top) { requestAnimationFrame(() => { this.view.scrollDOM.scrollTop = top; }); }
@@ -780,7 +808,7 @@ export async function createMerge(parent, { left, right, language, editable = fa
   // as in the editor: Alt-Up/Down are the app's (previous / next method), not CodeMirror's move line
   const keys = defaultKeymap.filter((k) => !['Alt-ArrowUp', 'Alt-ArrowDown', 'Mod-Alt-ArrowUp', 'Mod-Alt-ArrowDown'].includes(k.key));
   const common = [lineNumbers(), highlightSpecialChars(), drawSelection(), syntaxHighlighting(classHighlighter), ext, highlightActiveLine(), selClass,
-    highlightSelectionMatches(), search({ top: true }), highlightField, marksField];
+    highlightSelectionMatches(), search({ top: true }), highlightField, marksField, inlineField];
   const mv = new MergeView({
     parent,
     a: { doc: left, extensions: [...common, threadsGutter((l, e) => onMarkClick && onMarkClick('a', l, e)), focusOf('a'), chunkKinds(getChunks, 'a'), EditorState.readOnly.of(true), keymap.of([...searchKeymap, ...keys])] },
@@ -851,6 +879,8 @@ export async function createMerge(parent, { left, right, language, editable = fa
     rightText: () => mv.b.state.doc.toString(),
     /** Code notes in the gutter of a side ('a' / 'b'): [{line, count, status, draft, title}] */
     setMarks: (s, marks) => viewOf(s).dispatch({ effects: setMarks.of(marks || []) }),
+    /** A DOM block under a line of a side (a code note); null removes it */
+    showInline: (s, line, dom) => { for (const x of ['a', 'b']) if (x !== s || !dom) showInline(viewOf(x), 0, null); if (dom) showInline(viewOf(s), line, dom); },
     /** The side a DOM node is in (a right click) and that side's position at a point */
     sideOf: (node) => (mv.a.dom.contains(node) ? 'a' : mv.b.dom.contains(node) ? 'b' : null),
     setSide: (s) => { last = s; },

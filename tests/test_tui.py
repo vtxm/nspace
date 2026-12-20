@@ -497,7 +497,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         async def notes(pid):
             return {"code": [dict(t) for t in store["code"]], "review": [], "branch": "main", "root": str(self.repo)}
 
-        async def note_new(pid, path, line, end_line, text, selection=None, rev=None, side=None):
+        async def note_new(pid, path, line, end_line, text, selection=None, rev=None, side=None, kind="code"):
             calls.append(("new", os.path.basename(path), line, end_line, side))
             t = {"id": f"t{len(store['code'])}", "kind": "code", "status": "open", "pending": 1, "sent": 0,
                  "anchor": {"file": os.path.relpath(path, self.repo).replace("\\", "/"), "path": path,
@@ -505,7 +505,18 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
                  "messages": [{"id": 1, "role": "user", "text": text, "draft": True}]}
             store["code"].append(t)
             return t
+        voice = []
+
+        async def note_voice_start():
+            voice.append("start")
+
+        async def note_voice_stop(tid, place, pid):
+            voice.append(("stop", tid, place and (place["line"], place["kind"])))
+
+        async def voice_cancel():
+            voice.append("cancel")
         self.core.notes, self.core.note_new = notes, note_new
+        self.core.note_voice_start, self.core.note_voice_stop, self.core.voice_cancel = note_voice_start, note_voice_stop, voice_cancel
         self.core.service = types.SimpleNamespace(connected=True, status=lambda: {"state": "connected"},
                                                   open_workspace=lambda root: None)
         app = await self.app()
@@ -514,21 +525,44 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             ta.move_cursor((2, 0))
             await pilot.press("ctrl+q", "w")
             await pilot.pause(0.3)
-            from nspace.ide.tui_notes import DiffView, NoteScreen, NotesView
-            self.assertIsInstance(app.screen, NoteScreen)
-            app.screen.query_one("#nw-new").text = "Why y?"
+            from nspace.ide.tui_notes import DiffView, NoteBox, NoteScreen, NotesView
+            box = app.query_one("#note-inline", NoteBox)                   # under the line, not over the code
+            self.assertNotIsInstance(app.screen, NoteScreen)
+            box.query_one("#nw-new").text = "Why y? A long line of text that should wrap in the field and not run off its right edge at all, it goes on"
+            await pilot.pause(0.3)
+            # the lines break: 1-3 above the note, 4 right under it - none covered
+            sy = int(ta.scroll_offset.y)
+            self.assertEqual(box.region.y, ta.region.y + 3 - sy)
+            self.assertEqual(ta.gap, (2, box.outer_size.height))
+            self.assertIn("int y", "".join(seg.text for seg in ta.render_line(2 - sy)))
+            self.assertIn("int z", "".join(seg.text for seg in ta.render_line(3 - sy + box.outer_size.height)))
             await pilot.press("ctrl+s")
             for _ in range(40):
                 if store["code"] and app.notes_data["code"]:
                     break
                 await pilot.pause(0.05)
             self.assertEqual(calls, [("new", "A.java", 3, 3, None)])
+            await pilot.pause(0.2)
+            self.assertFalse(app.query("#note-inline"))                     # added: the note goes away
+            self.assertIsNone(ta.gap)
+            # Ctrl+R in the note's field: said aloud; Esc drops the recording; Ctrl+R twice: it goes, the note closes
+            await pilot.press("ctrl+q", "w")
+            await pilot.pause(0.3)
+            await pilot.press("ctrl+r")
+            await pilot.pause(0.1)
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            self.assertTrue(app.query("#note-inline"))                      # the recording went, the note stayed
+            await pilot.press("ctrl+r")
+            await pilot.pause(0.1)
+            await pilot.press("ctrl+r")
+            await pilot.pause(0.2)
+            self.assertEqual(voice, ["start", "cancel", "start", ("stop", None, (3, "code"))])
+            self.assertFalse(app.query("#note-inline"))
             self.assertEqual(ta.note_marks, {2: "draft"})                         # the mark on line 3
             await pilot.pause(0.1)
             self.assertIn("●", "".join(seg.text for seg in ta.render_line(2 - ta.scroll_offset.y)))
             self.assertNotIn("●", "".join(seg.text for seg in ta.render_line(1 - ta.scroll_offset.y)))
-            await pilot.press("escape")
-            await pilot.pause(0.1)
             await pilot.press("ctrl+e")
             await pilot.pause(0.3)
             await pilot.press("5")
@@ -541,9 +575,23 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await pilot.pause(0.3)
             self.assertIsInstance(app.screen, NoteScreen)
-            self.assertIn("Why y?", str(app.screen.query_one("#nw-msgs").get_option_at_index(0).prompt))
+            self.assertIn("Why y?", app.screen.query_one("#nw-msgs").get_option_at_index(0).prompt.renderables[1].plain)
+            from nspace.ide.tui_notes import md_lines                       # a sent note's text: markdown
+            out = [x.plain for x in md_lines(app.console, "**Bold** and `code`\n\n- one\n- two", 40)]
+            self.assertEqual(out[0].strip(), "Bold and code")
+            self.assertIn("one", out[2])
             await pilot.press("escape")
             await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, NoteScreen)
+            lst = v.query_one("#cn-list")                                   # the ✕ at the right of the row asks first
+            await pilot.click(lst, offset=(lst.scrollable_content_region.width - 1, 0))
+            await pilot.pause(0.2)
+            from nspace.ide.tui import Confirm
+            self.assertIsInstance(app.screen, Confirm)
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            app.note_go(store["code"][0])                                    # Go to the code: no error
+            await pilot.pause(0.3)
             # a diff: its cursor row is where the note goes (the new side's line)
             await app.action_compare_head()
             await pilot.pause(0.3)
@@ -554,8 +602,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             dv.focus()
             await pilot.press("ctrl+q", "w")
             await pilot.pause(0.3)
-            self.assertIsInstance(app.screen, NoteScreen)
-            app.screen.query_one("#nw-new").text = "and z?"
+            app.query_one("#note-inline", NoteBox).query_one("#nw-new").text = "and z?"
             await pilot.press("ctrl+s")
             for _ in range(40):
                 if len(app.notes_data["code"]) == 2:
@@ -564,7 +611,6 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(calls[-1], ("new", "A.java", 4, 4, "b"))
             self.assertEqual(dv.marks.get(("b", 4)), "draft")
             self.assertTrue(dv.render_rows().plain.split("\n")[i].startswith("●"))
-            await pilot.press("escape")
 
     def test_branch_rows_main_first_whole_name_worktree_and_session(self):
         from nspace.ide.tui import branch_text, main_first

@@ -385,6 +385,24 @@ class _Voice:  # voice and typing through the service: run as part of CoreTest (
                     break
                 await asyncio.sleep(0.02)
             self.assertEqual(c.voice, {"state": "idle", "heard": "explain this"})
+            # a code note said aloud (Ctrl+R in its field): no session hears it; the text goes into the note by itself
+            made = []
+
+            async def note_new(*a):
+                made.append(a)
+                return {"id": "t5"}
+            c.note_new = note_new
+            await c.note_voice_start()
+            self.assertIsNone(dict(fake.calls)["/api/p/speech/listen/start"]["session"])
+            await c.note_voice_stop(None, {"path": f, "line": 2, "end_line": 2, "kind": "review"}, "p1")
+            tag = dict(fake.calls)["/api/p/speech/listen/stop"]["for"]
+            fake.push("speech.transcribed", {"text": "why x", "for": tag})
+            for _ in range(100):
+                if made:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertEqual(made[0][1:5] + made[0][-1:], (f, 2, 2, "why x", "review"))
+            self.assertEqual(c.voice["state"], "idle")
             self.assertEqual((await c.complete(f, 1, 1))["items"][0]["label"], "helper")    # typing help passes through
             fake.push("code.diagnostics", {"path": f, "items": [{"line": 1, "message": "m"}]})
             for _ in range(50):

@@ -48,7 +48,58 @@ class CodeArea(TextArea):
         self._line_cache.clear()
         self.refresh()
 
+    # a gap in the text: blank rows under a line, where a code note sits (it breaks the lines, it covers none)
+    gap: tuple[int, int] | None = None       # (the row the gap goes under, its height) - rows of the wrapped text
+
+    def set_gap(self, gap: tuple[int, int] | None):
+        if gap == self.gap:
+            return
+        self.gap = gap
+        self._line_cache.clear()
+        self._refresh_size()
+        self.refresh()
+
+    def text_row(self, row: int) -> int:
+        """A row of the view (scrolled, with the gap) -> the text's row."""
+        if self.gap:
+            after, h = self.gap
+            if after < row <= after + h:
+                return after
+            if row > after + h:
+                return row - h
+        return row
+
+    def _refresh_size(self) -> None:
+        super()._refresh_size()
+        if self.gap:
+            from textual.geometry import Size
+            vs = self.virtual_size
+            self.virtual_size = Size(vs.width, vs.height + self.gap[1])
+
+    def watch_scroll_y(self, old, new) -> None:
+        super().watch_scroll_y(old, new)
+        if self.gap:
+            lay = getattr(self.app, "note_layout", None)
+            if lay:
+                self.call_later(lay)
+
+    def get_target_document_location(self, event) -> tuple[int, int]:
+        if not self.gap:
+            return super().get_target_document_location(event)
+        from textual.geometry import Offset
+        sx, sy = self.scroll_offset
+        row = self.text_row(event.y + sy - self.gutter.top)
+        return self.wrapped_document.offset_to_location(Offset(event.x - self.gutter_width + sx - self.gutter.left, row))
+
     def render_line(self, y: int):
+        if self.gap:
+            after, h = self.gap
+            a = self.scroll_offset.y + y
+            if after < a <= after + h:
+                from textual.strip import Strip
+                return Strip.blank(self.size.width, self.rich_style)
+            if a > after + h:
+                y -= h
         strip = super().render_line(y)
         if not self.note_marks or not self.show_line_numbers:
             return strip
@@ -70,7 +121,7 @@ class CodeArea(TextArea):
 
     async def _on_mouse_down(self, event: events.MouseDown) -> None:
         if self.show_line_numbers and event.x < self.gutter_width and self._on_note:
-            row = self.scroll_offset.y + event.y
+            row = self.text_row(self.scroll_offset.y + event.y)
             try:
                 line, section = self.wrapped_document._offset_to_line_info[row]
             except (IndexError, AttributeError):

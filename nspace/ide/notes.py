@@ -50,10 +50,20 @@ class NotesMixin:
                 a["path"] = os.path.normpath(os.path.join(root, a["file"]))
         return {"code": code or [], "review": review or [], "branch": branch, "root": root}
 
+    async def _origin(self, root: str) -> str | None:
+        from nspace.ide.core import run
+        code, out, _ = await run(["git", "remote", "get-url", "origin"], root, 5)
+        if code == 0 and out.strip():
+            return out.decode(errors="replace").strip()
+        urls = await self._repo_remotes(root)
+        return urls[0] if urls else None
+
     async def note_new(self, pid: str, path: str, line: int, end_line: int | None, text: str,
-                       selection: str | None = None, rev: str | None = None, side: str | None = None) -> dict:
+                       selection: str | None = None, rev: str | None = None, side: str | None = None,
+                       kind: str = "code") -> dict:
         """A new note (a draft) at lines of a file (1-based, as the editor counts): the caret's line or the
-        selection's. `rev`/`side`: a diff's (the commit, a / b)."""
+        selection's. `rev`/`side`: a diff's (the commit, a / b). kind "review": a review note of the user's own - a
+        new comment for the pull request (a plugin passes it on when sent: review.reply)."""
         p, root, branch = await self._note_place(pid)
         rel = os.path.relpath(path, root).replace("\\", "/") if os.path.isabs(path) else path
         end_line = end_line or line
@@ -67,8 +77,14 @@ class NotesMixin:
                   "branch": branch, **({"selection": selection[:4000]} if selection else {}),
                   **({"rev": rev} if rev else {}), **({"side": side} if side else {})}
         svc = self._svc()
+        extra = {}
+        if kind == "review":
+            repo = await self._origin(root)
+            if not repo:
+                raise RuntimeError("a review note needs the repository's remote (git remote): there is none")
+            extra = {"kind": "review", "repo": repo}
         t = await svc.post("/api/threads", {"anchor": anchor, "frontend": "nspace-ide", "workspace": p.root,
-                                            "branch": branch})
+                                            "branch": branch, **extra})
         await svc.post(f"/api/threads/{t['id']}/messages", {"role": "user", "text": text, "draft": True})
         self.emit("notes.changed", {"id": t["id"]})
         return t
