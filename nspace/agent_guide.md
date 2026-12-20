@@ -28,6 +28,9 @@ They look like `[nspace message #12 kind=batch batch=b-... reply_with=reply_thre
 Handle each message as its header says:
 - `kind=batch reply_with=reply_threads`: a code discussion batch. Every thread shows the file, lines, code and the
   user's question. Answer **every** thread: `reply_threads(batch_id, replies=[{thread_id, text, status?}])`.
+  The batch holds the user's code notes (and their answers to review notes), gathered in the IDE and sent together.
+  To point the user at code yourself: `code_note_add(file, line, end_line?, text)` puts a note at those lines in
+  their IDE; `thread_message(thread_id, text)` adds to an existing one.
   Text may be markdown (it is shown in the editor). `status: "resolved"` closes a thread when the question is done.
 - `kind=voice reply_with=speak`: the user talks to you and listens through TTS. Answer briefly in plain text, no
   markdown/lists/code/links, in the user's language, via `speak(text)`. The message says where the user is looking

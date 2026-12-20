@@ -661,3 +661,47 @@ body.dragging iframe { pointer-events: none; }
 .popup .row .br-ses { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; margin-right: 6px; color: var(--mut);
   font-size: calc(var(--ui-size) - 1px); }
 .popup .row .nm.br-name ~ .ex { flex: 1 1 0; min-width: 0; }
+
+/* code notes: the panel (left, Ctrl+E 5) - four tabs, the rows; the note's window (the whole thread) */
+.view.cn { display: flex; flex-direction: column; height: 100%; }
+.cn-tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.cn-tab { padding: 2px 8px; border-radius: 4px; cursor: pointer; color: var(--mut); white-space: nowrap; }
+.cn-tab b { font-weight: 600; color: var(--fg); }
+.cn-tab.on { background: var(--bg3); color: var(--fg2); }
+.cn-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-top: 1px solid var(--border); }
+.cn-bar .grow { flex: 1; font-size: calc(var(--ui-size) - 1px); }
+.cn-list { flex: 1; overflow: auto; outline: none; }
+.cn-list .empty { padding: 10px; }
+.cn-row { padding: 4px 8px; border-bottom: 1px solid var(--line); cursor: default; }
+.cn-row.sel { background: var(--sel); }
+.cn-list:focus .cn-row.sel { outline: 1px solid var(--acc); outline-offset: -1px; }
+.cn-row.resolved .cn-l2 { opacity: .6; }
+.cn-l1 { display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; }
+.cn-l1 .mut { overflow: hidden; text-overflow: ellipsis; font-size: calc(var(--ui-size) - 1px); }
+.cn-where { color: var(--acc); overflow: hidden; text-overflow: ellipsis; }
+.cn-mark { color: var(--acc); flex: none; } .cn-mark.draft { color: var(--st-conflict); }
+.cn-l2 { color: var(--fg); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: pre-wrap; }
+.cn-keys { padding: 3px 8px; border-top: 1px solid var(--border); font-size: calc(var(--ui-size) - 1px); }
+.note-win { position: fixed; right: 24px; top: 70px; width: min(560px, 60vw); max-height: 75vh; z-index: 60; display: flex; flex-direction: column;
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 8px 30px rgba(0,0,0,.45); outline: none; }
+.nw-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; }
+.nw-head a { color: var(--acc); overflow: hidden; text-overflow: ellipsis; }
+.nw-kind { font-weight: 600; }
+.nw-code { margin: 0; padding: 6px 10px; max-height: 120px; overflow: auto; font: var(--ed-size) var(--mono); background: var(--edit); border-bottom: 1px solid var(--border); }
+.nw-msgs { flex: 1; overflow: auto; padding: 4px 0; min-height: 0; }
+.nw-msg { padding: 5px 10px; }
+.nw-msg.agent { background: color-mix(in srgb, var(--acc) 8%, transparent); }
+.nw-msg.draft { border-left: 3px solid var(--st-conflict); }
+.nw-who { display: flex; gap: 8px; align-items: baseline; font-size: calc(var(--ui-size) - 1px); }
+.nw-who a { color: var(--acc); }
+.nw-unsent { color: var(--st-conflict); font-weight: 600; }
+.nw-text { white-space: pre-wrap; word-break: break-word; margin-top: 2px; }
+.nw-foot { border-top: 1px solid var(--border); padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
+.note-win textarea { width: 100%; min-height: 64px; resize: vertical; box-sizing: border-box; background: var(--edit); color: var(--fg);
+  border: 1px solid var(--border); border-radius: 4px; padding: 5px; font: inherit; }
+.note-win .btns { display: flex; align-items: center; gap: 8px; }
+.note-win .grow { flex: 1; }
+/* the left panel's head with many views (Project, Commit, Agents, CodeNotes, Diff…): the tabs go on to a second line, whole */
+#left .panel-head { height: auto; min-height: var(--head-h); flex-wrap: wrap; row-gap: 0; padding-top: 2px; padding-bottom: 2px; }
+#left .panel-head > .tb { flex: none; white-space: nowrap; }
+#left-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

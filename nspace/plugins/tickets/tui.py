@@ -1,4 +1,4 @@
-"""Tickets in the terminal IDE: the board as a screen of its own (Ctrl+E, 5), drawn with box characters like the
+"""Tickets in the terminal IDE: the board as a screen of its own (Ctrl+E, 6), drawn with box characters like the
 window's: on the left Tickets and the quick filters, Needs attention (the queue, a card per item), Ticket candidates;
 on the right the people on top (a click or P filters by person), the columns (statuses), a lane per person, a card
 per ticket. The arrows move between the cards, Enter or a click opens the ticket's window: its fields, PRs, agent
@@ -1154,8 +1154,8 @@ def dt_str(t) -> str:
 
 
 def activate(tui):
-    tui.screens.register("tickets", title="Tickets", key="5", create=lambda api, **a: Board(api, a.get("key")))
-    tui.commands.register("tickets.toggle", title="Tickets: Board", panel=None, keys="Ctrl+E, 5",
+    tui.screens.register("tickets", title="Tickets", key="6", create=lambda api, **a: Board(api, a.get("key")))
+    tui.commands.register("tickets.toggle", title="Tickets: Board", panel=None, keys="Ctrl+E, 6",
                           run=lambda **a: tui.host.toggle_screen("tickets"))
     tui.commands.register("tickets.open", title="Tickets: Open a Ticket", description="args {key}",
                           run=lambda key=None, **a: tui.screens.show("tickets", key=key))

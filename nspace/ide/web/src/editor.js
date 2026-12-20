@@ -174,6 +174,27 @@ const marksField = StateField.define({
   create() { return []; },
   update(v, tr) { for (const e of tr.effects) if (e.is(setMarks)) return e.value; return v; },
 });
+// the gutter of the code notes: a mark on a line with notes; a click on it: onClick(line, event)
+function threadsGutter(onClick) {
+  return gutter({
+    class: 'cm-threads-gutter',
+    markers: (view) => {
+      const b = [];
+      const marks = [...view.state.field(marksField)].sort((a, c) => a.line - c.line);
+      for (const m of marks) if (m.line >= 1 && m.line <= view.state.doc.lines) b.push(new MarkWidget(m).range(view.state.doc.line(m.line).from));
+      return RangeSet.of(b);
+    },
+    domEventHandlers: {
+      mousedown(view, line, e) {
+        const n = view.state.doc.lineAt(line.from).number;
+        if (!onClick || !view.state.field(marksField).some((m) => m.line === n)) return false;
+        onClick(n, e);
+        return true;
+      },
+    },
+    initialSpacer: () => new MarkWidget({ count: 1 }),
+  });
+}
 
 // ------------------------------------------------------------------------------------------- the selection shows
 // The current line's background is drawn over CodeMirror's selection layer: while text is selected the editor drops
@@ -336,19 +357,7 @@ export class Editor {
         },
       },
     });
-    const marksGutter = gutter({
-      class: 'cm-threads-gutter',
-      markers: (view) => {
-        const b = [];
-        const marks = [...view.state.field(marksField)].sort((a, c) => a.line - c.line);
-        for (const m of marks) if (m.line >= 1 && m.line <= view.state.doc.lines) b.push(new MarkWidget(m).range(view.state.doc.line(m.line).from));
-        return RangeSet.of(b);
-      },
-      domEventHandlers: {
-        mousedown(view, line) { if (opts.onMarkClick) opts.onMarkClick(view.state.doc.lineAt(line.from).number); return !!opts.onMarkClick; },
-      },
-      initialSpacer: () => new MarkWidget({ count: 1 }),
-    });
+    const marksGutter = threadsGutter((line, e) => opts.onMarkClick && opts.onMarkClick(line, e));
     // completion: the language server (through the core) first, words of the file as well
     // words of the file: only after a typed prefix, never numbers (the list of every token is noise)
     const wordSource = async (cx) => {
@@ -762,7 +771,7 @@ function slide(v, pos, ms = 350) {
   sc._slide = requestAnimationFrame(step);
 }
 
-export async function createMerge(parent, { left, right, language, editable = false, onChange }) {
+export async function createMerge(parent, { left, right, language, editable = false, onChange, onMarkClick }) {
   const { MergeView, goToNextChunk, goToPreviousChunk, getChunks } = await import('@codemirror/merge');
   const ext = await loadLanguage(language);
   // the side the caret was in last: Find, Go to Line, the structure and Alt+Up/Down act on it (focus may be in its search bar)
@@ -771,11 +780,11 @@ export async function createMerge(parent, { left, right, language, editable = fa
   // as in the editor: Alt-Up/Down are the app's (previous / next method), not CodeMirror's move line
   const keys = defaultKeymap.filter((k) => !['Alt-ArrowUp', 'Alt-ArrowDown', 'Mod-Alt-ArrowUp', 'Mod-Alt-ArrowDown'].includes(k.key));
   const common = [lineNumbers(), highlightSpecialChars(), drawSelection(), syntaxHighlighting(classHighlighter), ext, highlightActiveLine(), selClass,
-    highlightSelectionMatches(), search({ top: true }), highlightField];
+    highlightSelectionMatches(), search({ top: true }), highlightField, marksField];
   const mv = new MergeView({
     parent,
-    a: { doc: left, extensions: [...common, focusOf('a'), chunkKinds(getChunks, 'a'), EditorState.readOnly.of(true), keymap.of([...searchKeymap, ...keys])] },
-    b: { doc: right, extensions: [...common, focusOf('b'), chunkKinds(getChunks, 'b'), EditorState.readOnly.of(!editable), history(),
+    a: { doc: left, extensions: [...common, threadsGutter((l, e) => onMarkClick && onMarkClick('a', l, e)), focusOf('a'), chunkKinds(getChunks, 'a'), EditorState.readOnly.of(true), keymap.of([...searchKeymap, ...keys])] },
+    b: { doc: right, extensions: [...common, threadsGutter((l, e) => onMarkClick && onMarkClick('b', l, e)), focusOf('b'), chunkKinds(getChunks, 'b'), EditorState.readOnly.of(!editable), history(),
       keymap.of([...searchKeymap, ...keys, ...historyKeymap]),
       EditorView.updateListener.of((u) => { if (u.docChanged && onChange) onChange(u.state.doc.toString()); })] },
     highlightChanges: true, gutter: true,          // unchanged lines stay expanded, as in IDEA
@@ -784,7 +793,13 @@ export async function createMerge(parent, { left, right, language, editable = fa
   const cursor = () => {
     const v = side(), head = v.state.selection.main.head, l = v.state.doc.lineAt(head);
     const w = v.state.wordAt(head);
-    return { side: last, line: l.number, col: head - l.from + 1, word: w ? v.state.sliceDoc(w.from, w.to) : '' };
+    const out = { side: last, line: l.number, col: head - l.from + 1, word: w ? v.state.sliceDoc(w.from, w.to) : '' };
+    const s = v.state.selection.main;
+    if (!s.empty) {
+      const a = v.state.doc.lineAt(s.from), b = v.state.doc.lineAt(s.to);
+      out.selection = { line: a.number, col: s.from - a.from + 1, end_line: b.number, end_col: s.to - b.from + 1, text: v.state.sliceDoc(s.from, s.to).slice(0, 4000) };
+    }
+    return out;
   };
   const reveal = ({ line, col = 1 }) => {
     const v = side(), doc = v.state.doc, l = doc.line(Math.max(1, Math.min(line, doc.lines)));
@@ -834,6 +849,11 @@ export async function createMerge(parent, { left, right, language, editable = fa
     last: () => edge(true),
     count: () => getChunks(mv.b.state)?.chunks.length || 0,
     rightText: () => mv.b.state.doc.toString(),
+    /** Code notes in the gutter of a side ('a' / 'b'): [{line, count, status, draft, title}] */
+    setMarks: (s, marks) => viewOf(s).dispatch({ effects: setMarks.of(marks || []) }),
+    /** The side a DOM node is in (a right click) and that side's position at a point */
+    sideOf: (node) => (mv.a.dom.contains(node) ? 'a' : mv.b.dom.contains(node) ? 'b' : null),
+    setSide: (s) => { last = s; },
     side: () => last,
     sideText: () => side().state.doc.toString(),
     lines: () => side().state.doc.lines,

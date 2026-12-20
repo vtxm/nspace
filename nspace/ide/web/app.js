@@ -4,6 +4,7 @@ import { Editor, createMerge, createPreview } from './dist/editor.js';
 import { Dock, PluginHost, Screens } from './host.js';
 import { BigView } from './bigview.js';
 import { renderMarkdown, syncScroll } from './md.js';
+import { initNotes } from './notes.js';
 
 const T0 = performance.timeOrigin ? 0 : performance.now();
 const $ = (s, el = document) => el.querySelector(s);
@@ -158,6 +159,7 @@ function contextMenu(items, anchor) {
   el.onclick = (e) => { const row = e.target.closest('.mi'); if (!row) return; close(); try { const x = items[+row.dataset.i].run(); if (x?.catch) x.catch(fail); } catch (err) { fail(err); } };
   setTimeout(() => { addEventListener('mousedown', out, true); addEventListener('keydown', key, true); }, 0);
 }
+let notes = null;                 // code notes (notes.js): made once the helpers it uses are defined
 const dock = new Dock({
   app, $, contextMenu,
   saveLayout: (layout) => call('settings', { layout }).catch(() => {}),
@@ -390,6 +392,7 @@ function setProject(id, fire = true) {
 async function switchProject(id) {
   S.snap = await call('set_active_project', { pid: id });
   setProject(id, false);
+  notes?.reload();
   host.fire('project', host.d.project());
   renderProjects();
   renderLeft();
@@ -406,7 +409,9 @@ async function updateBranch() {
   const b = await call('git_branch', { pid: S.project }).catch(() => null);
   const wt = S.snap.projects.find((p) => p.id === S.project)?.worktree;
   $('#branch').innerHTML = b ? `⎇ ${esc(b)}${wt ? ` <span class="br-wt" title="${esc(wt)}">⧉ ${esc(base(wt))}</span>` : ''}` : '';
+  if (b !== S.noteBranch) { S.noteBranch = b; notes?.reload(); }     // another branch: its notes
 }
+on['notes.changed'] = () => notes?.reload();
 // ------------------------------------------------------------------------------------------- branches
 // One switcher for branches and worktrees (Ctrl+Shift+`, or a click on the branch in the top bar): git does not check
 // out a branch that another worktree has, so such a branch shows that worktree in the same project.
@@ -712,13 +717,16 @@ async function loadTab(t) {
         { title: `Toggle Bookmark on line ${line}`, run: () => toggleBookmark(t, line) },
       ], { x: e.clientX, y: e.clientY }),
       onBlameClick: (row, e) => blameCommit(t, row, e),
+      onMarkClick: (line, e) => notes?.onMarkClick(t.path, line, e),
     });
+    t.pane.addEventListener('contextmenu', (e) => { if (e.target.closest('.cm-content')) notes?.textMenu(t, e); });
     // unsaved text goes to the language server, so errors follow the typing
     // autosave, as in IDEA: a file of an open project that exists on disk is saved a moment after the typing stops
     t.autosave = debounce(() => autosave(t), 1000);
     t.sendBuffer = debounce(() => { if (t.dirty && t.editor && S.svc?.state === 'connected') call('buffer', { path: t.path, text: t.editor.text() }).catch(() => {}); }, 400);
     refreshBase(t);
     applyBookmarks(t);
+    notes?.apply(t);
     if (S.diags.has(t.path)) t.editor.setDiagnostics(S.diags.get(t.path));
     else if (S.svc?.state === 'connected') call('diagnostics', { file: t.path }).then((d) => { if (d?.length) t.editor.setDiagnostics(d); }).catch(() => {});
     t.loaded = true;
@@ -1357,9 +1365,12 @@ async function openDiff(node, commit, { list = null, at = 'first', replace = nul
   t.title = `${node.rel}: ${d.left_title} ↔ ${d.right_title}`;
   t.diffPath = !commit && d.editable ? d.path : null;
   t.diff = await createMerge(t.pane, { left: d.left, right: d.right, language: d.language, editable: !!t.diffPath,
-    onChange: () => { if (!t.dirty) { t.dirty = true; renderTabs(); } } });
+    onChange: () => { if (!t.dirty) { t.dirty = true; renderTabs(); } },
+    onMarkClick: (side, line, e) => notes?.onMarkClick(notes.diffPath(t), line, e, side) });
   t.source = { path: d.path || null, rel: node.rel };
   t.diffList = list; t.diffCommit = commit || null; t.diffPid = pid; t.diffBase = baseRev || null;
+  t.pane.addEventListener('contextmenu', (e) => { if (e.target.closest('.cm-content')) notes?.textMenu(t, e); });
+  notes?.apply(t);
   if (replace) {                       // the same place in the tab bar as the diff it replaces
     const i = S.order.indexOf(replace);
     if (i >= 0) { S.order.splice(S.order.indexOf(key), 1); S.order.splice(i + 1, 0, key); }
@@ -2420,6 +2431,7 @@ on.projects = (snap) => {
 };
 on.service = (s) => {
   showService(s);
+  notes?.reload();
   if (s.state === 'connected') {
     host.loadAll().catch(fail);
     checkSecrets();
@@ -3028,6 +3040,8 @@ const ACTIONS = [
   { id: 'commit', title: 'Commit', keys: ['Ctrl+K', 'Alt+0'], run: () => toggleLeft('commit') },
   { id: 'git-branches', title: 'Branches and Worktrees…', keys: ['Ctrl+Shift+`'], run: () => branchSwitcher() },
   { id: 'git-diff-branch', title: 'Diff with Branch… (as a pull request)', keys: [], run: () => diffWithBranch() },
+  { id: 'note-add', title: 'Add Code Note… (the caret\'s line or the selection; Ctrl+Q, W)', keys: [], run: () => notes?.addNote() },
+  { id: 'code-notes', title: 'Code Notes (pending, notes, review; Ctrl+E, 5)', keys: [], run: () => notes?.show() },
   { id: 'git-log', title: 'Git History (of the selected file or folder in the tree; the root: the whole project)', keys: ['Ctrl+Alt+H'], run: () => historyHere() },
   { id: 'file-history', title: 'Git History of the Current File', keys: [], run: () => gitHistory(S.tabs.get(S.active)?.path) },
   { id: 'diff-file', title: 'Compare with HEAD', keys: [], run: () => diffCurrent() },
@@ -3134,6 +3148,7 @@ const LEADER = [
   ['C', 'Branches and worktrees', () => runAction('git-branches')],
   ['L', 'Git blame of the file: on / off', () => runAction('blame')],
   ['D', 'Diff of this branch with another, as a pull request (choose the branch)', () => runAction('git-diff-branch')],
+  ['W', 'Add a code note: the caret\'s line or the selection (it waits in Code Notes until sent)', () => runAction('note-add')],
   ['Q', 'Quick documentation', () => runAction('hover')],
   ['A', 'Find action', () => runAction('find-action')],
   [']', 'Next project (again: the one after)', () => pickProject(1)],
@@ -3803,6 +3818,7 @@ async function start() {
   S.bookmarks = snap.settings?.bookmarks || {};
   if (snap.settings?.theme && snap.settings.theme !== document.documentElement.dataset.theme && THEMES.includes(snap.settings.theme)) setTheme(snap.settings.theme);
   if (snap.settings?.appearance) appearance.apply(snap.settings.appearance);
+  notes = notes || initNotes({ call, S, dock, esc, base, toast, fail, confirmDialog, openFile, contextMenu, samePath, runAction, status });
   dock.restore(snap.settings?.layout);
   showService(snap.service || { state: 'off' });
   if (snap.service?.state === 'connected') checkSecrets();

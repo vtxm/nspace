@@ -69,6 +69,22 @@ def setup(ctx):
 `call` (a ToolCall) has `session_id` (the agent session, for tools), `frontend_id` (the window, for rpc).
 `ctx.service.code` is the code index service (symbols, files, references), `ctx.service.languages` the languages.
 
+## Review notes
+
+A plugin that collects review comments (a pull request's) writes them as review notes; the IDE shows them in Code
+Notes → Review of the worktree whose repository and branch they are of, at their lines in the editor, and the user's
+answers gather as drafts sent to the agent session (`review.reply` on the bus names each answered thread).
+
+```python
+await ctx.review_notes.put("pr-12-comment-345", repo="owner/name", branch="feature", file="src/A.java",
+                           line=10, end_line=12, title="PR #12", url="https://...", status="open",  # or resolved
+                           messages=[{"id": 345, "author": "alice", "text": "Why here?", "created_at": 1700000000}])
+await ctx.review_notes.remove("pr-12-comment-345")
+rows = await ctx.review_notes.list(repo="owner/name", branch="feature")   # this plugin's, with their messages
+```
+
+`put` is idempotent: messages it already has (by `id`) are skipped, so a schedule can put a whole review again.
+
 ## Secrets: API tokens and passwords
 
 A plugin that needs a token declares it; it never keeps it itself. The IDE asks the user for the missing ones on the

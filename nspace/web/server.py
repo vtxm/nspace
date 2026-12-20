@@ -753,8 +753,10 @@ def make_app(service) -> web.Application:
 
     async def threads_list(req):
         q = req.query
+        repos = q.get("repos")
         return _json(await s.threads.list(q.get("session"), q.get("file"), q.get("status"), int(q.get("limit", 200)),
-                                          q.get("workspace"), q.get("branch"), q.get("messages") in ("1", "true")))
+                                          q.get("workspace"), q.get("branch"), q.get("messages") in ("1", "true"),
+                                          q.get("kind"), repos.split(",") if repos is not None else None))
 
     async def thread_create(req):
         b = await _body(req)
@@ -770,7 +772,26 @@ def make_app(service) -> web.Application:
 
     async def thread_message(req):
         b = await _body(req)
-        return _json(await s.threads.add_message(req.match_info["id"], b.get("role", "user"), b["text"], b.get("meta")))
+        return _json(await s.threads.add_message(req.match_info["id"], b.get("role", "user"), b["text"], b.get("meta"),
+                                                 draft=bool(b.get("draft"))))
+
+    async def thread_draft_edit(req):
+        b = await _body(req)
+        await s.threads.edit_draft(req.match_info["id"], int(req.match_info["mid"]), b["text"])
+        return _json({"ok": True})
+
+    async def thread_draft_drop(req):
+        await s.threads.drop_draft(req.match_info["id"], int(req.match_info["mid"]))
+        return _json({"ok": True})
+
+    async def thread_delete(req):
+        await s.threads.delete(req.match_info["id"])
+        return _json({"ok": True})
+
+    async def drafts_send(req):
+        b = await _body(req)
+        return _json(await s.threads.send_drafts(b["session"], b.get("threads"), b.get("frontend"), b.get("meta"),
+                                                 b.get("kind"), b.get("workspace"), b.get("branch"), b.get("repos")))
 
     async def thread_status(req):
         b = await _body(req)
@@ -800,6 +821,10 @@ def make_app(service) -> web.Application:
     r.add_get("/api/threads", threads_list)
     r.add_post("/api/threads", thread_create)
     r.add_post("/api/threads/reply", threads_reply)
+    r.add_post("/api/threads/send_drafts", drafts_send)
+    r.add_post("/api/threads/{id}/messages/{mid}", thread_draft_edit)
+    r.add_delete("/api/threads/{id}/messages/{mid}", thread_draft_drop)
+    r.add_delete("/api/threads/{id}", thread_delete)
     r.add_get("/api/threads/{id}", thread_get)
     r.add_post("/api/threads/{id}/messages", thread_message)
     r.add_post("/api/threads/{id}/status", thread_status)

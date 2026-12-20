@@ -11,6 +11,18 @@ repository sees the threads of its branch and none of other branches. Lines are 
     {"type": "status", "status": "open|resolved", "at"}
     {"type": "anchor", "anchor", "at"}           (the code moved: the frontend re-anchored the thread)
     {"type": "session", "session_id", "at"}
+    {"type": "edit", "msg", "text", "at"}        (a draft changed)
+    {"type": "drop", "msg", "at"}                (a draft removed)
+    {"type": "sent", "ids", "batch_id", "at"}    (drafts sent to the agent in a batch: no longer drafts)
+
+Code notes (the IDE): the user's messages are drafts ("draft": true) until sent - they gather, the IDE shows them as
+pending, and "send" puts all of them in one batch to the project's agent session. A thread with no sent message
+yet is a pending note; status "deleted" hides a thread. The agent adds notes and messages of its own
+(code_note_add, thread_message): those are not drafts.
+
+Review notes ("kind": "review"): threads a plugin collects (a pull request's review comments), stored under
+_review/<plugin>/, matched to a worktree by the repository ("owner/name" or a remote URL) and the branch; the
+plugin writes them with ctx.review_notes.put(...) and the user's answers to them gather as drafts the same way.
 
 For the frontend a thread is a conversation at a place in the code. For the agent everything happens in one session:
 the frontend sends a *batch* (new messages of several threads), the agent gets one structured message and answers
@@ -46,6 +58,13 @@ def _lang(path: str) -> str:
     return {"py": "python", "js": "javascript", "ts": "typescript", "java": "java", "kt": "kotlin", "go": "go",
             "rs": "rust", "cs": "csharp", "cpp": "cpp", "cc": "cpp", "h": "cpp", "c": "c", "md": "markdown",
             "json": "json", "yml": "yaml", "yaml": "yaml", "sql": "sql", "sh": "bash"}.get(ext, "")
+
+
+def _repo_name(r: str) -> str:
+    """'owner/name' of a repository from a remote URL (https, ssh, git@host:) or 'owner/name' itself."""
+    r = (r or "").strip().rstrip("/").removesuffix(".git")
+    parts = [p for p in re.split(r"[/:]", r) if p]
+    return "/".join(parts[-2:]).lower() if len(parts) >= 2 else r.lower()
 
 
 def describe_anchor(a: dict | None) -> str:
@@ -108,12 +127,24 @@ class Threads:
             if t == "thread":
                 head = {k: v for k, v in r.items() if k != "type"}
                 head.setdefault("status", "open")
+                head.setdefault("kind", "code")
                 head["updated_at"] = head.get("created_at")
             elif head is None:
                 continue
             elif t == "message":
                 msgs.append({k: v for k, v in r.items() if k != "type"} | {"thread_id": head["id"]})
                 head["updated_at"] = r.get("created_at")
+            elif t == "edit":
+                for m in msgs:
+                    if m["id"] == r["msg"]:
+                        m.update(text=r["text"], edited_at=r.get("at"))
+            elif t == "drop":
+                msgs = [m for m in msgs if m["id"] != r["msg"]]
+            elif t == "sent":
+                ids = set(r["ids"])
+                for m in msgs:
+                    if m["id"] in ids:
+                        m.update(draft=False, batch_id=r.get("batch_id"), sent_at=r.get("at"))
             elif t == "status":
                 head["status"] = r["status"]
                 head["updated_at"] = r.get("at")
@@ -124,6 +155,9 @@ class Threads:
         if head:
             head["file_path"] = str(path)
             head["messages_count"] = len(msgs)
+            head["last_msg"] = max([m["id"] for m in msgs if isinstance(m.get("id"), int)] + [head.get("last_msg") or 0])
+            head["pending"] = sum(1 for m in msgs if m.get("draft"))
+            head["sent"] = len(msgs) - head["pending"]
         return head, msgs
 
     async def load(self) -> None:
@@ -167,7 +201,8 @@ class Threads:
     # ------------------------------------------------------------------ threads
     async def create(self, *, anchor: dict | None, session: str | None = None, frontend_id: str | None = None,
                      title: str | None = None, meta: dict | None = None, thread_id: str | None = None,
-                     workspace: str | None = None, branch: str | None = None) -> dict:
+                     workspace: str | None = None, branch: str | None = None, kind: str = "code",
+                     extra: dict | None = None, path: Path | None = None) -> dict:
         if thread_id and thread_id in self.index:
             return await self.get(thread_id)
         sid = None
@@ -176,12 +211,13 @@ class Threads:
             sid = sess["id"] if sess else None
         tid = thread_id or _id("t")
         branch = branch or (anchor or {}).get("branch") or "_nobranch"
-        path = self.root / await self.repo_key(workspace) / _safe(branch) / f"{tid}.jsonl"
+        path = path or self.root / await self.repo_key(workspace) / _safe(branch) / f"{tid}.jsonl"
         head = {"id": tid, "created_at": time.time(), "anchor": anchor or {}, "title": title, "session_id": sid,
-                "frontend_id": frontend_id, "workspace": workspace, "branch": branch, "meta": meta or {}}
+                "frontend_id": frontend_id, "workspace": workspace, "branch": branch, "meta": meta or {}, "kind": kind,
+                **(extra or {})}
         await self._append(path, {"type": "thread", **head})
         self.index[tid] = {**head, "status": "open", "updated_at": head["created_at"], "file_path": str(path),
-                           "messages_count": 0}
+                           "messages_count": 0, "last_msg": 0, "pending": 0, "sent": 0}
         await self.s.bus.emit("thread.created", {"id": tid, "session_id": sid, "anchor": anchor, "branch": branch},
                               source=frontend_id or "threads")
         return await self.get(tid)
@@ -197,13 +233,19 @@ class Threads:
 
     async def list(self, session: str | None = None, file: str | None = None, status: str | None = None,
                    limit: int = 200, workspace: str | None = None, branch: str | None = None,
-                   messages: bool = False) -> list[dict]:
-        rows = list(self.index.values())
+                   messages: bool = False, kind: str | None = None, repos: list[str] | None = None,
+                   deleted: bool = False) -> list[dict]:
+        rows = [r for r in self.index.values() if deleted or r.get("status") != "deleted"]
+        if kind:
+            rows = [r for r in rows if r.get("kind", "code") == kind]
+        if repos is not None:                       # review notes: of this repository (its remotes)
+            want = {_repo_name(x) for x in repos} - {""}
+            rows = [r for r in rows if _repo_name(r.get("repo") or "") in want]
         if session:
             sess = await self.s.sessions.resolve(session)
             sid = sess["id"] if sess else session
             rows = [r for r in rows if r.get("session_id") == sid]
-        if workspace:
+        if workspace and kind != "review":
             key = await self.repo_key(workspace)
             rows = [r for r in rows if Path(r["file_path"]).parent.parent.name == key]
         if branch:
@@ -230,19 +272,135 @@ class Threads:
         head["anchor"] = anchor
 
     async def add_message(self, thread_id: str, role: str, text: str, meta: dict | None = None,
-                          batch_id: str | None = None) -> dict:
+                          batch_id: str | None = None, draft: bool = False, author: str | None = None,
+                          created_at: float | None = None) -> dict:
         head = self.index.get(thread_id)
         if not head:
             raise KeyError(f"no thread {thread_id}")
-        now = time.time()
+        now = created_at or time.time()
         head["messages_count"] = head.get("messages_count", 0) + 1
-        msg = {"id": head["messages_count"], "role": role, "text": text, "meta": meta or {}, "batch_id": batch_id,
-               "created_at": now}
+        head["last_msg"] = (head.get("last_msg") or 0) + 1
+        msg = {"id": head["last_msg"], "role": role, "text": text, "meta": meta or {}, "batch_id": batch_id,
+               "created_at": now, **({"draft": True} if draft else {}), **({"author": author} if author else {})}
         await self._append(self._path(head), {"type": "message", **msg})
-        head["updated_at"] = now
+        head["pending" if draft else "sent"] = head.get("pending" if draft else "sent", 0) + 1
+        if head.get("status") == "deleted" and not draft:
+            head["status"] = "open"
+        head["updated_at"] = max(now, head.get("updated_at") or 0)
         msg["thread_id"] = thread_id
         await self.s.bus.emit("thread.message", msg, source="threads")
         return msg
+
+    # ------------------------------------------------------------------ drafts (code notes the user gathers)
+    def _draft(self, msgs: list[dict], mid: int) -> dict:
+        m = next((m for m in msgs if m["id"] == mid), None)
+        if not m:
+            raise KeyError(f"no message {mid}")
+        if not m.get("draft"):
+            raise ValueError("this message was sent: it cannot change")
+        return m
+
+    async def edit_draft(self, thread_id: str, mid: int, text: str) -> None:
+        head = self.index[thread_id]
+        _, msgs = self._fold(self._path(head), await asyncio.to_thread(self._read, self._path(head)))
+        self._draft(msgs, mid)
+        await self._append(self._path(head), {"type": "edit", "msg": mid, "text": text, "at": time.time()})
+        await self.s.bus.emit("thread.changed", {"id": thread_id}, source="threads")
+
+    async def drop_draft(self, thread_id: str, mid: int) -> None:
+        """A draft removed; a note with nothing sent and no draft left goes away (deleted)."""
+        head = self.index[thread_id]
+        _, msgs = self._fold(self._path(head), await asyncio.to_thread(self._read, self._path(head)))
+        self._draft(msgs, mid)
+        await self._append(self._path(head), {"type": "drop", "msg": mid, "at": time.time()})
+        head["pending"] = max(0, head.get("pending", 1) - 1)
+        head["messages_count"] = max(0, head.get("messages_count", 1) - 1)
+        if not head["messages_count"]:
+            await self.set_status(thread_id, "deleted")
+        await self.s.bus.emit("thread.changed", {"id": thread_id}, source="threads")
+
+    async def delete(self, thread_id: str) -> None:
+        """A note removed from the lists (its file stays: the lines are only appended)."""
+        if thread_id not in self.index:
+            raise KeyError(f"no thread {thread_id}")
+        await self.set_status(thread_id, "deleted")
+
+    async def send_drafts(self, session: str, thread_ids: list[str] | None = None, frontend_id: str | None = None,
+                          meta: dict | None = None, kind: str | None = None, workspace: str | None = None,
+                          branch: str | None = None, repos: list[str] | None = None, history: int = 6) -> dict:
+        """Every draft of these threads (or of the worktree: workspace + branch, of the kind) to the agent session in
+        one batch; it answers each thread with reply_threads."""
+        sess = await self.s.sessions.resolve(session)
+        if not sess:
+            raise KeyError(f"no session {session!r}")
+        if thread_ids is None:
+            rows = await self.list(None, None, None, 10000, workspace, branch, False, kind,
+                                   repos if kind == "review" else None)
+            thread_ids = [r["id"] for r in rows if r.get("pending")]
+        bid = _id("b")
+        entries = []
+        for tid in thread_ids:
+            head = self.index.get(tid)
+            if not head:
+                continue
+            _, msgs = self._fold(self._path(head), await asyncio.to_thread(self._read, self._path(head)))
+            ids = [m["id"] for m in msgs if m.get("draft")]
+            if not ids:
+                continue
+            recs = [{"type": "sent", "ids": ids, "batch_id": bid, "at": time.time()}]
+            if not head.get("session_id"):
+                recs.append({"type": "session", "session_id": sess["id"], "at": time.time()})
+                head["session_id"] = sess["id"]
+            await self._append(self._path(head), *recs)
+            head["pending"] = 0
+            head["sent"] = head.get("messages_count", 0)
+            if head.get("status") == "resolved":
+                await self.set_status(tid, "open")
+            entries.append(tid)
+        if not entries:
+            return {"id": None, "threads": [], "sent": 0}
+        out = await self._dispatch(bid, sess, entries, frontend_id, meta or {}, history)
+        for tid in entries:
+            h = self.index[tid]
+            if h.get("kind") == "review":           # a plugin may pass the answer on (to the pull request)
+                await self.s.bus.emit("review.reply", {"thread_id": tid, "source": h.get("source"),
+                                                       "external_id": h.get("external_id")}, source="threads")
+        await self.s.bus.emit("thread.changed", {"ids": entries}, source="threads")
+        return {**out, "sent": len(entries)}
+
+    # ------------------------------------------------------------------ review notes (plugins)
+    async def put_review(self, source: str, external_id: str, *, repo: str, branch: str | None, anchor: dict | None,
+                         title: str | None = None, url: str | None = None, status: str | None = None,
+                         messages: list[dict] | None = None) -> dict:
+        """A review thread a plugin collected: made once, then its new messages (by their own id) and its status.
+        messages: [{id, author, text, created_at?, url?}]."""
+        tid = "r-" + hashlib.sha1(f"{source}\0{external_id}".encode()).hexdigest()[:14]
+        if tid not in self.index:
+            await self.create(anchor=anchor, title=title, thread_id=tid, branch=branch or "_nobranch", kind="review",
+                              frontend_id=source, extra={"source": source, "external_id": str(external_id),
+                                                         "repo": repo, "url": url},
+                              path=self.root / "_review" / _safe(source) / f"{tid}.jsonl")
+        head = self.index[tid]
+        if anchor and anchor != head.get("anchor"):
+            await self.set_anchor(tid, anchor)
+        _, msgs = self._fold(self._path(head), await asyncio.to_thread(self._read, self._path(head)))
+        have = {str((m.get("meta") or {}).get("external_id")) for m in msgs}
+        for m in messages or []:
+            if str(m.get("id")) in have:
+                continue
+            await self.add_message(tid, "reviewer", m.get("text") or "", {"external_id": str(m.get("id")),
+                                                                          "url": m.get("url")},
+                                   author=m.get("author"), created_at=m.get("created_at"))
+        if status and status != head.get("status"):
+            await self.set_status(tid, status)
+        return await self.get(tid, with_messages=False)
+
+    async def remove_review(self, source: str, external_id: str) -> bool:
+        tid = "r-" + hashlib.sha1(f"{source}\0{external_id}".encode()).hexdigest()[:14]
+        if tid not in self.index:
+            return False
+        await self.delete(tid)
+        return True
 
     async def gc(self, days: float) -> int:
         """Remove threads nobody touched for `days` (threads_days = 0: keep forever)."""
@@ -283,6 +441,10 @@ class Threads:
                 self.index[tid]["session_id"] = sess["id"]
             await self.add_message(tid, "user", it["text"], it.get("meta"), bid)
             entries.append(tid)
+        return await self._dispatch(bid, sess, entries, frontend_id, meta, history)
+
+    async def _dispatch(self, bid: str, sess: dict, entries: list[str], frontend_id: str | None, meta: dict,
+                        history: int) -> dict:
         text = await self.render_batch(bid, entries, meta, history)
         msg = await self.s.sessions.send(sess["id"], text, kind="batch",
                                          meta={"batch_id": bid, "threads": entries, "reply_with": "reply_threads",
@@ -305,7 +467,9 @@ class Threads:
             t = await self.get(tid)
             a = t.get("anchor") or {}
             lines.append("")
-            lines.append(f"### Thread {tid} — {describe_anchor(a)}" + (f" — {t['title']}" if t.get("title") else ""))
+            kind = " (a review comment" + (f" from {t['source']}" if t.get("source") else "") + \
+                   (f", {t['url']}" if t.get("url") else "") + ")" if t.get("kind") == "review" else ""
+            lines.append(f"### Thread {tid}{kind} — {describe_anchor(a)}" + (f" — {t['title']}" if t.get("title") else ""))
             if a.get("snippet"):
                 lines.append(f"```{_lang(a.get('file') or '')}\n{a['snippet'].rstrip()}\n```")
             if a.get("selection") and a.get("selection") != a.get("snippet"):
@@ -315,7 +479,8 @@ class Threads:
             if earlier:
                 lines.append("Earlier in this thread:")
                 for m in earlier:
-                    lines.append(f"- {m['role']}: {m['text'].strip()[:600]}")
+                    who = m.get("author") or m["role"]
+                    lines.append(f"- {who}: {m['text'].strip()[:600]}")
             for m in [m for m in msgs if m.get("batch_id") == bid]:
                 lines.append(f"User: {m['text'].strip()}")
                 if m.get("meta"):

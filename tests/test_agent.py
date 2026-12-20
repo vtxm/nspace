@@ -79,6 +79,66 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Earlier in this thread", text)
         self.assertIn("because", text)
 
+    async def test_code_notes_gather_as_drafts_and_go_in_one_batch(self):
+        """The IDE's code notes: the user's messages wait (drafts: changed, removed) until sent all together; a note
+        with nothing left goes away; the agent's own notes and messages are not drafts; review notes of a plugin."""
+        import subprocess
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        await self.s.sessions.register("s5", cwd=str(repo))
+        th = self.s.threads
+        a = await th.create(anchor={"file": "a.py", "start": {"line": 3}, "end": {"line": 3}}, workspace=str(repo),
+                            branch="main", frontend_id="nspace-ide")
+        m1 = await th.add_message(a["id"], "user", "why?", draft=True)
+        await th.edit_draft(a["id"], m1["id"], "why so?")
+        b = await th.create(anchor={"file": "b.py", "start": {"line": 0}}, workspace=str(repo), branch="main")
+        mb = await th.add_message(b["id"], "user", "oops", draft=True)
+        await th.drop_draft(b["id"], mb["id"])                                   # nothing left: the note goes
+        rows = await th.list(workspace=str(repo), branch="main")
+        self.assertEqual([(r["id"], r["pending"], r["sent"]) for r in rows], [(a["id"], 1, 0)])
+        self.assertIsNone(await self.s.sessions.take("s5", "mcp") or None)      # nothing sent yet
+        r = await th.send_drafts("s5", workspace=str(repo), branch="main", kind="code", frontend_id="nspace-ide")
+        self.assertEqual(r["threads"], [a["id"]])
+        text = (await self.s.sessions.take("s5", "mcp"))[0]["text"]
+        self.assertIn("why so?", text)
+        t = await th.get(a["id"])
+        self.assertEqual([(m["text"], bool(m.get("draft"))) for m in t["messages"]], [("why so?", False)])
+        with self.assertRaises(ValueError):                                     # sent: it cannot change
+            await th.edit_draft(a["id"], m1["id"], "x")
+        self.assertEqual((await th.send_drafts("s5", workspace=str(repo), branch="main", kind="code"))["sent"], 0)
+        # a fresh service reads the drafts' state back from the files
+        from nspace.threads import Threads
+        again = Threads(self.s)
+        await again.load()
+        self.assertEqual((again.index[a["id"]]["pending"], again.index[a["id"]]["sent"]), (0, 1))
+        self.assertEqual(again.index[b["id"]]["status"], "deleted")
+        # review notes: a plugin's, matched by the repository (any remote form) and the branch; answers are drafts
+        from nspace.plugin import PluginContext
+        ctx = PluginContext(self.s, "gh", {}, "test")
+        await ctx.review_notes.put("c1", repo="Owner/Name", branch="main", file="a.py", line=4, url="https://x/1",
+                                   messages=[{"id": 1, "author": "alice", "text": "Why here?"}])
+        await ctx.review_notes.put("c1", repo="Owner/Name", branch="main", file="a.py", line=4,
+                                   messages=[{"id": 1, "author": "alice", "text": "Why here?"},
+                                             {"id": 2, "author": "bob", "text": "+1"}])
+        rv = await th.list(kind="review", branch="main", repos=["git@github.com:owner/name.git"], messages=True)
+        self.assertEqual([[m.get("author") for m in x["messages"]] for x in rv], [["alice", "bob"]])
+        self.assertEqual(await th.list(kind="review", branch="main", repos=["https://github.com/other/name"]), [])
+        await th.add_message(rv[0]["id"], "user", "will fix", draft=True)
+        r = await th.send_drafts("s5", kind="review", branch="main", repos=["owner/name"])
+        self.assertEqual(r["threads"], [rv[0]["id"]])
+        text = (await self.s.sessions.take("s5", "mcp"))[0]["text"]
+        for part in ("review comment from gh", "alice: Why here?", "will fix"):
+            self.assertIn(part, text)
+        # the agent's own note at lines of a file (relative or absolute), and its message: not drafts
+        (repo / "a.py").write_text("x = 1\ny = 2\n")
+        from nspace.plugin import ToolCall
+        r = await self.s.tools.call("code_note_add", {"file": str(repo / "a.py"), "line": 2, "text": "look here"},
+                                    ToolCall(service=self.s, session_id="s5"))
+        self.assertEqual((r["file"], r["line"], r["branch"]), ("a.py", 2, "main"))
+        t = await th.get(r["thread_id"])
+        self.assertEqual((t["anchor"]["snippet"].strip(), t["messages"][0]["role"], t["pending"]), ("y = 2", "agent", 0))
+
     async def test_threads_are_files_per_repo_and_branch(self):
         import subprocess
         repo = self.tmp / "repo"

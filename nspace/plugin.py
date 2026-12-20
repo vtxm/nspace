@@ -304,6 +304,34 @@ class SecretsBridge:
         return fn
 
 
+class ReviewNotesBridge:
+    """Review notes a plugin collects (a pull request's review comments): the IDE shows them in Code Notes → Review
+    by the repository and the branch of the worktree; the user's answers are sent to the agent session."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+
+    async def put(self, external_id: str, *, repo: str, branch: str | None, file: str | None = None,
+                  line: int | None = None, end_line: int | None = None, title: str | None = None,
+                  url: str | None = None, status: str | None = None, messages: list[dict] | None = None,
+                  snippet: str | None = None) -> dict:
+        """One review thread, made or updated: repo 'owner/name' (or a remote URL); line / end_line 1-based; status
+        open | resolved; messages [{id, author, text, created_at?, url?}] - the ones it has are skipped."""
+        anchor = {"file": file, **({"start": {"line": line - 1}, "end": {"line": (end_line or line) - 1}} if line else {}),
+                  **({"snippet": snippet} if snippet else {}), **({"branch": branch} if branch else {})} if file else None
+        return await self.ctx.service.threads.put_review(self.ctx.name, str(external_id), repo=repo, branch=branch,
+                                                         anchor=anchor, title=title, url=url, status=status,
+                                                         messages=messages)
+
+    async def remove(self, external_id: str) -> bool:
+        return await self.ctx.service.threads.remove_review(self.ctx.name, str(external_id))
+
+    async def list(self, repo: str | None = None, branch: str | None = None) -> list[dict]:
+        rows = await self.ctx.service.threads.list(None, None, None, 10000, None, branch, True, "review",
+                                                   [repo] if repo else None)
+        return [r for r in rows if r.get("source") == self.ctx.name]
+
+
 class PluginContext:
     def __init__(self, service, name: str, config: dict, origin: str):
         self.service = service
@@ -324,6 +352,7 @@ class PluginContext:
         self.ui = UiBridge(self)
         self.agent = AgentBridge(self)
         self.secrets = SecretsBridge(self)
+        self.review_notes = ReviewNotesBridge(self)
 
     def on_unload(self, fn: Callable) -> Callable:
         """Run `fn()` (sync or async) when the plugin is unloaded or reloaded (e.g. unregister a language)."""

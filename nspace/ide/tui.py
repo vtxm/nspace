@@ -26,7 +26,7 @@ from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, ContentSwitcher, Input, OptionList, Static, TextArea, Tree
 from textual.widgets.option_list import Option
@@ -41,6 +41,7 @@ from nspace.ide.tui_md import MdPreview, is_markdown
 from nspace.ide.tui_commit import COMMIT_CSS, CommitMixin, commit_box
 from nspace.ide.tui_extra import EXTRA_ACTIONS, EXTRA_BINDINGS, Extra, FindBar
 from nspace.ide.tui_branchdiff import BranchDiffMixin
+from nspace.ide.tui_notes import NotesMixin
 from nspace.ide.tui_tasks import TasksMixin
 
 
@@ -425,7 +426,7 @@ class Confirm(Answer, ModalScreen):
 
 
 # ------------------------------------------------------------------------------------------- the app
-class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, Extra, App):
+class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
     TITLE = "nspace"
     CSS = """
     Screen { layout: vertical; }
@@ -632,6 +633,7 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, Extra, App):
             self.render_status()
             if ev == "service":
                 self.call_later(self.refresh_problems)
+                self.call_later(self.notes_reload)
             if ev == "service" and (data or {}).get("state") == "connected" and not self._listed:
                 self._listed = True
                 self.call_later(self.plugins.load_listed)
@@ -641,6 +643,8 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, Extra, App):
                 self.render_status()
         elif ev == "tree.changed":
             self.call_later(self.render_left)
+        elif ev == "notes.changed":
+            self.call_later(self.notes_reload)
         elif ev == "plugin.event":
             self.call_later(self.on_plugin_event, data)
         elif ev == "service.event":
@@ -828,6 +832,9 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, Extra, App):
 
     # ------------------------------------------------------------------ top, status
     def render_top(self):
+        if self.project != getattr(self, "_notes_for", None):      # another project: its notes
+            self._notes_for = self.project
+            self.notes_reload()
         from nspace.ide.tui_menu import render_titles
         snap = self.core.snapshot()
         out = Text()
@@ -1548,12 +1555,15 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, Extra, App):
         t = self.ensure_tab(key, d["language"], "diff", os.path.basename(rel))
         t.project = pid or self.project                         # shown with that project's tabs only
         t.source = d.get("path")
+        t.diff_commit, t.diff_base = commit, base
         if t.widget is None:
-            text, hunks = render_diff(d["left"], d["right"], d["left_title"], d["right_title"])
+            from nspace.ide.tui_notes import DiffView, diff_rows
+            rows, hunks = diff_rows(d["left"], d["right"], d["left_title"], d["right_title"])
             t.hunks = hunks
             sw = self.query_one("#editors", ContentSwitcher)
-            t.widget = VerticalScroll(Static(text, classes="diff"), id=self.tab_wid())
+            t.widget = DiffView(rows, hunks, id=self.tab_wid())        # a cursor row: where a code note goes
             await sw.mount(t.widget)
+            self.notes_apply()
         await self.show_tab(key)
         self.action_next_change()
 
@@ -1568,7 +1578,11 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, Extra, App):
         y = t.widget.scroll_offset.y
         nxt = [h for h in t.hunks if (h > y + 1 if d > 0 else h < y - 1)]
         if nxt:
-            t.widget.scroll_to(y=max(0, (nxt[0] if d > 0 else nxt[-1]) - 3), animate=False)
+            h = nxt[0] if d > 0 else nxt[-1]
+            t.widget.scroll_to(y=max(0, h - 3), animate=False)
+            if hasattr(t.widget, "set_cursor"):
+                t.widget.cur = t.widget.anchor = h
+                t.widget.draw()
 
     def action_prev_change(self):
         self.action_next_change(-1)

@@ -28,6 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from nspace.ide.notes import NotesMixin
+
 log = logging.getLogger("nspace.ide")
 
 MAX_TABS = 20
@@ -179,7 +181,7 @@ class Project:
                 "worktree": None if same(self.root, home) else self.root}
 
 
-class IdeCore:
+class IdeCore(NotesMixin):
     def __init__(self, data_dir: str | os.PathLike | None = None, service_url: str | None = None,
                  service_token: str | None = None, max_tabs: int = MAX_TABS):
         if data_dir is None:
@@ -1703,6 +1705,9 @@ class ServiceLink:
             self.core.emit("diagnostics", d)
         elif ev["topic"].startswith("speech."):
             self.core._speech_event(ev)
+        elif ev["topic"].startswith("thread."):          # a note changed (the agent's answer, its own note)
+            self.core.emit("notes.changed", d)
+            self.core.emit("service.event", ev)
         elif ev["topic"].startswith(("plugin.", "ui.")):
             if ev["topic"].startswith("ui.") and d.get("frontend") not in (None, self.frontend_id):
                 return
@@ -1720,6 +1725,13 @@ class ServiceLink:
             j = await r.json(content_type=None)
             if r.status >= 400:
                 raise RuntimeError((j or {}).get("error") if isinstance(j, dict) else str(j) or r.reason)
+            return j
+
+    async def request(self, method: str, path: str) -> Any:
+        async with self.session.request(method, self.url + path) as r:
+            j = await r.json(content_type=None)
+            if r.status >= 400:
+                raise RuntimeError((j or {}).get("error") if isinstance(j, dict) else f"{r.status} {r.reason}")
             return j
 
     async def get(self, path: str, params: dict | None = None) -> Any:

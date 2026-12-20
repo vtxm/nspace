@@ -34,8 +34,64 @@ class CodeArea(TextArea):
     """Enter keeps the line's indent, one step more after an opening bracket (or a colon in Python), and puts the
     closing bracket on a line of its own; a closing bracket typed on an empty line steps the indent back."""
 
+    note_marks: dict = {}               # 0-based line -> "open" | "draft": a code note's mark in the gutter
+    _on_note = None
+
     def on_mount(self):
         use_editor_theme(self)
+
+    def set_note_marks(self, marks: dict, on_click=None):
+        """Code notes: ● left of their lines (the number's place); a click on it: on_click(line, 0-based)."""
+        if marks == self.note_marks and on_click is None:
+            return
+        self.note_marks, self._on_note = dict(marks), on_click or self._on_note
+        self._line_cache.clear()
+        self.refresh()
+
+    def render_line(self, y: int):
+        strip = super().render_line(y)
+        if not self.note_marks or not self.show_line_numbers:
+            return strip
+        try:
+            line, section = self.wrapped_document._offset_to_line_info[self.scroll_offset.y + y]
+        except (IndexError, AttributeError):
+            return strip
+        m = self.note_marks.get(line)
+        if m is None or section:
+            return strip
+        from rich.segment import Segment
+        from rich.style import Style
+        from textual.strip import Strip
+        w = self.gutter_width
+        if w < 3 or strip.cell_length < w:
+            return strip
+        mark = Strip([Segment("●", Style(color="#e0a85a" if m == "draft" else "#3574f0", bold=True))])
+        return Strip.join([strip.crop(0, w - 2), mark, strip.crop(w - 1, strip.cell_length)])
+
+    async def _on_mouse_down(self, event: events.MouseDown) -> None:
+        if self.show_line_numbers and event.x < self.gutter_width and self._on_note:
+            row = self.scroll_offset.y + event.y
+            try:
+                line, section = self.wrapped_document._offset_to_line_info[row]
+            except (IndexError, AttributeError):
+                line, section = None, 1
+            if line is not None and not section and line in self.note_marks:
+                event.stop()
+                event.prevent_default()
+                return self._on_note(line)
+        if event.button == 3:                    # the right button: the caret there (unless in the selection), a menu
+            event.stop()
+            event.prevent_default()
+            loc = self.get_target_document_location(event)
+            (r0, c0), (r1, c1) = sorted([self.selection.start, self.selection.end])
+            if not ((r0, c0) <= loc <= (r1, c1)) or (r0, c0) == (r1, c1):
+                self.move_cursor(loc)
+            self.focus()
+            menu = getattr(self.app, "note_menu", None)
+            if menu:
+                self.call_later(menu)
+            return
+        await super()._on_mouse_down(event)
 
     def _unit(self) -> str:
         return "\t" if self.indent_type == "tabs" else " " * (self.indent_width or 4)

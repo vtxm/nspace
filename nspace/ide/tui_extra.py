@@ -50,7 +50,8 @@ EXTRA_ACTIONS = [
     ("Toggle Bookmark", "", "bookmark"), ("Set Bookmark…", "Ctrl+Q, B", "bookmark_ask"), ("Bookmarks…", "Ctrl+E, 8", "bookmarks"),
     ("Compare with HEAD", "", "compare_head"), ("Git History of the Current File", "", "file_history"),
     ("Annotate with Git Blame (on / off)", "Ctrl+Q, L", "blame_toggle"), ("Branches and Worktrees…", "Ctrl+Q, C", "branches"),
-    ("Diff with Branch… (as a pull request)", "Ctrl+Q, D", "diff_branch"), ("Open the Current Folder as a Project", "Ctrl+\\", "open_cwd"),
+    ("Diff with Branch… (as a pull request)", "Ctrl+Q, D", "diff_branch"),
+    ("Add Code Note… (the caret's line or the selection)", "Ctrl+Q, W", "note_add"), ("Code Notes", "Ctrl+E, 5", "code_notes"), ("Open the Current Folder as a Project", "Ctrl+\\", "open_cwd"),
     ("Open File or Folder…", "", "open_path"), ("Open Recent Project…", "", "recent_projects"),
     ("Close Project", "", "close_project"), ("Next Project", "", "cycle_project(1)"), ("Previous Project", "", "cycle_project(-1)"),
     ("Exit and Stop Service", "Ctrl+Q, \\", "exit_stop"), ("Keys", "F1", "keys_help"),
@@ -746,6 +747,7 @@ class Extra:
         if r.get("ok"):
             self.notify(f"on {r.get('branch')}" + (f" — the stash did not apply: {r['stash_conflict']}" if r.get("stash_conflict") else ""))
             self.render_top()
+            self.notes_reload()                              # another branch: its notes
             await self.render_left()
             return
         if r.get("worktree"):
@@ -889,7 +891,8 @@ class Extra:
     def panels(self) -> list[tuple[str, str, str]]:
         # digits only: a letter starts the filter (the window's letters - T Terminal - need Ctrl, which a terminal
         # does not deliver with a digit or a letter in the switcher)
-        own = [("1", "Project", "toggle_tree('project')"), ("3", "Find Usages", "show_bottom"), ("8", "Bookmarks", "bookmarks"),
+        own = [("1", "Project", "toggle_tree('project')"), ("3", "Find Usages", "show_bottom"), ("5", "CodeNotes", "code_notes"),
+               ("8", "Bookmarks", "bookmarks"),
                ("9", "Git history", "git_history"), ("0", "Commit", "toggle_tree('commit')")]
         taken = {k for k, _, _ in own}
         plug = []

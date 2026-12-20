@@ -1,6 +1,7 @@
 """The terminal IDE has what the window has (but the keys a terminal does not deliver: docs/tui-keys.md): find and
 replace, comments, bookmarks, git, projects, the switcher's panels, the agents' chat, tickets, the execution graph."""
 import importlib.util
+import os
 import shutil
 import subprocess
 import tempfile
@@ -486,6 +487,85 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("feature", names)
             await pilot.press("escape")
 
+    async def test_code_notes_in_the_editor_a_diff_and_the_panel(self):
+        """Ctrl+Q, W: a note on the caret's line (a draft: it waits); its mark left of the line, a click on it opens it;
+        the CodeNotes panel (Ctrl+E, 5) shows it in Pending; a diff's cursor row takes a note too. The service: a fake."""
+        import types
+        store = {"code": [], "review": []}
+        calls = []
+
+        async def notes(pid):
+            return {"code": [dict(t) for t in store["code"]], "review": [], "branch": "main", "root": str(self.repo)}
+
+        async def note_new(pid, path, line, end_line, text, selection=None, rev=None, side=None):
+            calls.append(("new", os.path.basename(path), line, end_line, side))
+            t = {"id": f"t{len(store['code'])}", "kind": "code", "status": "open", "pending": 1, "sent": 0,
+                 "anchor": {"file": os.path.relpath(path, self.repo).replace("\\", "/"), "path": path,
+                            "start": {"line": line - 1}, "end": {"line": (end_line or line) - 1}, "side": side},
+                 "messages": [{"id": 1, "role": "user", "text": text, "draft": True}]}
+            store["code"].append(t)
+            return t
+        self.core.notes, self.core.note_new = notes, note_new
+        self.core.service = types.SimpleNamespace(connected=True, status=lambda: {"state": "connected"},
+                                                  open_workspace=lambda root: None)
+        app = await self.app()
+        async with app.run_test(size=(150, 45)) as pilot:
+            ta = await self.open(app, pilot)
+            ta.move_cursor((2, 0))
+            await pilot.press("ctrl+q", "w")
+            await pilot.pause(0.3)
+            from nspace.ide.tui_notes import DiffView, NoteScreen, NotesView
+            self.assertIsInstance(app.screen, NoteScreen)
+            app.screen.query_one("#nw-new").text = "Why y?"
+            await pilot.press("ctrl+s")
+            for _ in range(40):
+                if store["code"] and app.notes_data["code"]:
+                    break
+                await pilot.pause(0.05)
+            self.assertEqual(calls, [("new", "A.java", 3, 3, None)])
+            self.assertEqual(ta.note_marks, {2: "draft"})                         # the mark on line 3
+            await pilot.pause(0.1)
+            self.assertIn("●", "".join(seg.text for seg in ta.render_line(2 - ta.scroll_offset.y)))
+            self.assertNotIn("●", "".join(seg.text for seg in ta.render_line(1 - ta.scroll_offset.y)))
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            await pilot.press("ctrl+e")
+            await pilot.pause(0.3)
+            await pilot.press("5")
+            await pilot.pause(0.5)
+            v = app._right_panels().get("code.notes")
+            self.assertIsInstance(v, NotesView)
+            self.assertEqual((v.tab, [t["id"] for t in v.rows]), ("pending", ["t0"]))
+            self.assertEqual(v.ns_context()["selected_note"], "t0")
+            v.query_one("#cn-list").focus()
+            await pilot.press("enter")
+            await pilot.pause(0.3)
+            self.assertIsInstance(app.screen, NoteScreen)
+            self.assertIn("Why y?", str(app.screen.query_one("#nw-msgs").get_option_at_index(0).prompt))
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            # a diff: its cursor row is where the note goes (the new side's line)
+            await app.action_compare_head()
+            await pilot.pause(0.3)
+            dv = app.tabs[app.active].widget
+            self.assertIsInstance(dv, DiffView)
+            i = next(k for k, r in enumerate(dv.rows) if r[3] == 4)              # the added line 4
+            dv.set_cursor(i)
+            dv.focus()
+            await pilot.press("ctrl+q", "w")
+            await pilot.pause(0.3)
+            self.assertIsInstance(app.screen, NoteScreen)
+            app.screen.query_one("#nw-new").text = "and z?"
+            await pilot.press("ctrl+s")
+            for _ in range(40):
+                if len(app.notes_data["code"]) == 2:
+                    break
+                await pilot.pause(0.05)
+            self.assertEqual(calls[-1], ("new", "A.java", 4, 4, "b"))
+            self.assertEqual(dv.marks.get(("b", 4)), "draft")
+            self.assertTrue(dv.render_rows().plain.split("\n")[i].startswith("●"))
+            await pilot.press("escape")
+
     def test_branch_rows_main_first_whole_name_worktree_and_session(self):
         from nspace.ide.tui import branch_text, main_first
         rows = [{"name": n} for n in ("zeta", "origin/zeta", "origin/main", "IGNITE-12345-a-very-long-branch-name", "master", "main")]
@@ -634,7 +714,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.plugin_rpc = rpc
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.press("ctrl+e", "5")
+            await pilot.press("ctrl+e", "6")
             await pilot.pause(0.5)
             scr = app.screen
             host = app.plugins
@@ -679,7 +759,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.plugin_rpc = rpc
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.press("ctrl+e", "5")
+            await pilot.press("ctrl+e", "6")
             await pilot.pause(0.5)
             scr = app.screen
             scr.section = "cands"
@@ -856,7 +936,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.plugin_rpc = rpc
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.press("ctrl+e", "5")
+            await pilot.press("ctrl+e", "6")
             await pilot.pause(0.5)
             await pilot.press("enter")
             await pilot.pause(0.4)
@@ -931,7 +1011,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.state.setdefault("settings", {})
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.press("ctrl+e", "5")
+            await pilot.press("ctrl+e", "6")
             await pilot.pause(0.5)
             scr = app.screen
             scr.filter = "lst"
@@ -966,7 +1046,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.plugin_rpc = rpc
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.press("ctrl+e", "5")
+            await pilot.press("ctrl+e", "6")
             await pilot.pause(0.5)
             scr = app.screen
             await pilot.press("down", "down")
@@ -1006,7 +1086,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.plugin_rpc = rpc
         app = await self.app()
         async with app.run_test(size=(140, 44)) as pilot:
-            await pilot.press("ctrl+e", "5")
+            await pilot.press("ctrl+e", "6")
             await pilot.pause(0.5)
             scr = app.screen
             scr.pick_filter()
@@ -1075,7 +1155,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.plugin_rpc = rpc
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.press("ctrl+e", "5")
+            await pilot.press("ctrl+e", "6")
             await pilot.pause(0.5)
             scr = app.screen
             await pilot.press("m")                                  # M: the ticket, the cursor in its message box
@@ -1128,7 +1208,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         app = await self.app()
         widths = {}
         async with app.run_test(size=(100, 40)) as pilot:
-            await pilot.press("ctrl+e", "5")
+            await pilot.press("ctrl+e", "6")
             await pilot.pause(0.5)
             scr = app.screen
             for size in ((100, 40), (260, 40)):
@@ -1173,7 +1253,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         self.core.plugin_rpc = rpc
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.press("ctrl+e", "5")
+            await pilot.press("ctrl+e", "6")
             await pilot.pause(0.5)
             scr = app.screen
             self.assertEqual(scr.plugin_screen, "tickets")

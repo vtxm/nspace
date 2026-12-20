@@ -542,6 +542,52 @@ def setup(ctx):
         rows = await s.threads.list(_session(args, call), args.get("file"), args.get("status"))
         return [{k: r.get(k) for k in ("id", "title", "anchor", "status", "branch", "updated_at")} for r in rows]
 
+    @ctx.tool("code_note_add", "Put a code note (a discussion thread) on lines of a file for the user: it shows in "
+              "their IDE at those lines and in its Code Notes panel; they answer it there. file: relative to the "
+              "repository (or absolute); line / end_line: 1-based", {
+                  "file": {"type": "string"}, "line": {"type": "integer"}, "end_line": {"type": "integer"},
+                  "text": {"type": "string"}, "title": {"type": "string"}, "workspace": {"type": "string",
+                  "description": "the worktree folder (default: your session's folder)"}},
+              required=["file", "line", "text"])
+    async def code_note_add(args, call):
+        sess = await s.sessions.resolve(call.session_id) if call.session_id else None
+        ws = args.get("workspace") or (sess or {}).get("cwd")
+        if not ws:
+            raise ValueError("no workspace: pass the worktree folder")
+        from nspace.code.git import current_branch, worktree_info
+        root, f = ws, args["file"].replace("\\", "/")
+        try:
+            root = (await worktree_info(ws)).root
+        except Exception:  # noqa: BLE001 - not a git folder: the folder itself
+            pass
+        rp = str(root).replace("\\", "/").rstrip("/")
+        if f.lower().startswith(rp.lower() + "/"):
+            f = f[len(rp) + 1:]
+        line, end = int(args["line"]), int(args.get("end_line") or args["line"])
+        snippet = ""
+        try:
+            with open(f"{rp}/{f}", encoding="utf-8", errors="replace") as fh:
+                snippet = "".join(fh.readlines()[line - 1:end])[:4000]
+        except OSError:
+            pass
+        branch = await current_branch(str(root)) or "_nobranch"
+        t = await s.threads.create(anchor={"file": f, "start": {"line": line - 1}, "end": {"line": end - 1},
+                                           "snippet": snippet, "branch": branch},
+                                   session=call.session_id, frontend_id="agent", title=args.get("title"),
+                                   workspace=str(root), branch=branch)
+        await s.threads.add_message(t["id"], "agent", args["text"])
+        return {"thread_id": t["id"], "file": f, "line": line, "branch": branch}
+
+    @ctx.tool("thread_message", "Add your message to an existing code note / discussion thread (the user sees it in "
+              "the IDE); to answer a batch use reply_threads", {"thread_id": {"type": "string"}, "text": {"type": "string"},
+                                                                 "status": {"type": "string", "enum": ["open", "resolved"]}},
+              required=["thread_id", "text"])
+    async def thread_message(args, call):
+        m = await s.threads.add_message(args["thread_id"], "agent", args["text"])
+        if args.get("status"):
+            await s.threads.set_status(args["thread_id"], args["status"])
+        return {"thread_id": args["thread_id"], "message": m["id"]}
+
     @ctx.tool("thread_get", "A thread with all its messages", {"id": {"type": "string"}}, required=["id"])
     async def thread_get(args, call):
         return await s.threads.get(args["id"])
