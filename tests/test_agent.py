@@ -130,6 +130,25 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         text = (await self.s.sessions.take("s5", "mcp"))[0]["text"]
         for part in ("review comment from gh", "alice: Why here?", "will fix"):
             self.assertIn(part, text)
+        # the agent drafts answers to review notes: pending until the user sends them; changed, removed
+        from nspace.plugin import ToolCall
+        subprocess.run(["git", "remote", "add", "origin", "https://github.com/owner/name.git"], cwd=repo, check=True)
+        rn = await self.s.tools.call("review_notes", {}, ToolCall(service=self.s, session_id="s5"))
+        self.assertEqual([x["thread_id"] for x in rn], [rv[0]["id"]])
+        d = await self.s.tools.call("review_reply_draft", {"thread_id": rv[0]["id"], "text": "fixed in abc"},
+                                    ToolCall(service=self.s, session_id="s5"))
+        await self.s.tools.call("review_draft_edit", {"thread_id": rv[0]["id"], "message_id": d["message_id"],
+                                                      "text": "fixed in abc1"}, ToolCall(service=self.s, session_id="s5"))
+        rn = await self.s.tools.call("review_notes", {"pending_only": True}, ToolCall(service=self.s, session_id="s5"))
+        self.assertEqual([(m["who"], m["text"]) for m in rn[0]["messages"] if m.get("pending")], [("agent", "fixed in abc1")])
+        d2 = await self.s.tools.call("review_reply_draft", {"thread_id": rv[0]["id"], "text": "oops"},
+                                     ToolCall(service=self.s, session_id="s5"))
+        await self.s.tools.call("review_draft_delete", {"thread_id": rv[0]["id"], "message_id": d2["message_id"]},
+                                ToolCall(service=self.s, session_id="s5"))
+        self.assertEqual(th.index[rv[0]["id"]]["pending"], 1)
+        with self.assertRaises(Exception):                                     # a code note is not a review note
+            await self.s.tools.call("review_reply_draft", {"thread_id": a["id"], "text": "x"},
+                                    ToolCall(service=self.s, session_id="s5"))
         # the agent's own note at lines of a file (relative or absolute), and its message: not drafts
         (repo / "a.py").write_text("x = 1\ny = 2\n")
         from nspace.plugin import ToolCall

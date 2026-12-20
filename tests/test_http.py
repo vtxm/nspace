@@ -1,6 +1,7 @@
 import asyncio
 import json
 import unittest
+from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -27,7 +28,9 @@ class HttpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 200)
         r = await self.client.get("/api/status", headers=self.h)
         j = await r.json()
-        self.assertEqual(j["schema_version"], 3)
+        import nspace.db.patches as patches                              # the last patch's version, not a number
+        last = max(int(f.name[1:5]) for f in Path(patches.__file__).parent.glob("p[0-9]*_*.py"))
+        self.assertEqual(j["schema_version"], last)
 
     async def test_job_202_then_events(self):
         async def work(job):

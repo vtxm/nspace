@@ -588,6 +588,63 @@ def setup(ctx):
             await s.threads.set_status(args["thread_id"], args["status"])
         return {"thread_id": args["thread_id"], "message": m["id"]}
 
+    # review notes (a plugin's: a pull request's comments): the agent drafts answers - pending, as the user's are; the
+    # user reads them in the IDE (CodeNotes → Review pending) and sends them; the plugin gets review.reply then
+    async def _review_thread(tid: str) -> dict:
+        t = s.threads.index.get(tid)
+        if not t or t.get("kind") != "review":
+            raise ValueError(f"{tid} is not a review note (review_notes lists them)")
+        return t
+
+    @ctx.tool("review_notes", "The review notes (a pull request's review comments a plugin collected) of a worktree's "
+              "repository and branch, with their messages; pending messages are answers not sent yet", {
+                  "workspace": {"type": "string", "description": "the worktree folder (default: your session's folder)"},
+                  "branch": {"type": "string", "description": "default: the worktree's current branch"},
+                  "pending_only": {"type": "boolean"}})
+    async def review_notes(args, call):
+        sess = await s.sessions.resolve(call.session_id) if call.session_id else None
+        ws = args.get("workspace") or (sess or {}).get("cwd")
+        if not ws:
+            raise ValueError("no workspace: pass the worktree folder")
+        from nspace.code.git import current_branch, git
+        branch = args.get("branch") or await current_branch(ws) or "_nobranch"
+        out = await git(ws, "remote", "-v", check=False)
+        remotes = sorted({ln.split()[1] for ln in out.decode(errors="replace").splitlines() if len(ln.split()) >= 2})
+        rows = await s.threads.list(None, None, None, 1000, None, branch, True, "review", remotes) if remotes else []
+        if args.get("pending_only"):
+            rows = [r for r in rows if r.get("pending")]
+        return [{"thread_id": r["id"], "source": r.get("source"), "url": r.get("url"), "status": r.get("status"),
+                 "at": (r.get("anchor") or {}).get("file") and
+                 f"{r['anchor']['file']}:{((r['anchor'].get('start') or {}).get('line') or 0) + 1}",
+                 "messages": [{"id": m["id"], "who": m.get("author") or m["role"], "text": m["text"],
+                               **({"pending": True} if m.get("draft") else {})} for m in r.get("messages") or []]}
+                for r in rows]
+
+    @ctx.tool("review_reply_draft", "Draft an answer to a review note: it waits (pending) in the user's IDE until they "
+              "send it; review_draft_edit / review_draft_delete change it before that",
+              {"thread_id": {"type": "string"}, "text": {"type": "string"}}, required=["thread_id", "text"])
+    async def review_reply_draft(args, call):
+        await _review_thread(args["thread_id"])
+        m = await s.threads.add_message(args["thread_id"], "agent", args["text"], {"drafted_by": call.session_id},
+                                        draft=True)
+        return {"thread_id": args["thread_id"], "message_id": m["id"], "pending": True}
+
+    @ctx.tool("review_draft_edit", "Change a pending (not sent) answer to a review note",
+              {"thread_id": {"type": "string"}, "message_id": {"type": "integer"}, "text": {"type": "string"}},
+              required=["thread_id", "message_id", "text"])
+    async def review_draft_edit(args, call):
+        await _review_thread(args["thread_id"])
+        await s.threads.edit_draft(args["thread_id"], int(args["message_id"]), args["text"])
+        return "ok"
+
+    @ctx.tool("review_draft_delete", "Delete a pending (not sent) answer to a review note",
+              {"thread_id": {"type": "string"}, "message_id": {"type": "integer"}},
+              required=["thread_id", "message_id"])
+    async def review_draft_delete(args, call):
+        await _review_thread(args["thread_id"])
+        await s.threads.drop_draft(args["thread_id"], int(args["message_id"]))
+        return "ok"
+
     @ctx.tool("thread_get", "A thread with all its messages", {"id": {"type": "string"}}, required=["id"])
     async def thread_get(args, call):
         return await s.threads.get(args["id"])

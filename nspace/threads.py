@@ -482,7 +482,10 @@ class Threads:
                     who = m.get("author") or m["role"]
                     lines.append(f"- {who}: {m['text'].strip()[:600]}")
             for m in [m for m in msgs if m.get("batch_id") == bid]:
-                lines.append(f"User: {m['text'].strip()}")
+                if m.get("role") == "agent":          # an answer the agent drafted, the user read and sent
+                    lines.append(f"Your drafted answer, sent by the user: {m['text'].strip()}")
+                else:
+                    lines.append(f"User: {m['text'].strip()}")
                 if m.get("meta"):
                     lines.append("Meta: " + json.dumps(m["meta"], ensure_ascii=False))
         return "\n".join(lines)
