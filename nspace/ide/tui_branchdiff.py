@@ -127,6 +127,14 @@ class BranchDiffView(Vertical):
             return
         self.app.call_later(self.app_.open_diff, r["rel"], "HEAD", self.base, self.pid)
 
+    def open_selected(self):
+        """Ctrl+D: the chosen file's diff; on a folder, its first file's."""
+        ol = self.query_one("#bd-list", OptionList)
+        i = next((j for j, r in enumerate(self.rows) if j >= (ol.highlighted or 0) and not r["dir"]), None)
+        if i is not None:
+            ol.highlighted = i
+            self.app.call_later(self.app_.open_diff, self.rows[i]["rel"], "HEAD", self.base, self.pid)
+
     def ns_context(self) -> dict:
         ol = self.query_one("#bd-list", OptionList)
         r = self.rows[ol.highlighted] if self.rows and ol.highlighted is not None and ol.highlighted < len(self.rows) else None
@@ -163,10 +171,13 @@ class BranchDiffMixin:
                 main = await self.core.git_default_branch(self.project)
             except Exception as e:  # noqa: BLE001
                 return self.notify(str(e), severity="warning")
-            first = {f"origin/{main.removeprefix('origin/')}": 0, main: 1} if main else {}
-            rows = [{"kind": "local", **x} for x in b["local"] if x["name"] != b.get("current")] + \
-                   [{"kind": "remote", **x} for x in b["remote"]]
-            rows.sort(key=lambda r: first.get(r["name"], 2))
+            from nspace.ide.tui import main_first, main_rank
+            # main and master first (the local one, then origin's); the default branch too if it is another name
+            rows = main_first([{"kind": "local", **x} for x in b["local"] if x["name"] != b.get("current")]
+                              + [{"kind": "remote", **x} for x in b["remote"]])
+            dflt = main if main and main_rank(main.removeprefix("origin/")) == 2 else None
+            if dflt:
+                rows.sort(key=lambda r: r["name"] != dflt)
             shown = {"all": False}
             pid = self.project
 
@@ -175,11 +186,10 @@ class BranchDiffMixin:
                 return shown_branches(rank_branches(q, hit) if q else hit, shown, q)
 
             def render(r, q):
-                from nspace.ide.tui import more_row
+                from nspace.ide.tui import branch_text, more_row
                 if r.get("kind") == "more":
                     return more_row(r)
-                return Text.assemble(("☁ " if r["kind"] == "remote" else "  ", "dim"), (r["name"], "bold"),
-                                     (f"  {r.get('subject') or ''}", "dim"))
+                return branch_text(r, "☁ " if r["kind"] == "remote" else "  ")
 
             def take(r):
                 from nspace.ide.tui_host import PanelSpec

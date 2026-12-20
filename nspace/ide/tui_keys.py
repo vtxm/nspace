@@ -101,7 +101,7 @@ HELP = [
     ("Alt+1", "Project view"), ("Ctrl+Alt+H", "Git history (file or folder)"), ("Ctrl+K, F12", "Commit"), ("Ctrl+S", "Save (autosave is on)"),
     ("Ctrl+P", "Markdown preview beside the editor (.md), scrolled together"), ("Ctrl+F4", "Close tab"), ("Ctrl+PageUp / PageDown", "Previous / next tab"), ("Ctrl+\\", "Open the current folder as a project"),
     ("Ctrl+F", "Find and replace in the file"), ("Ctrl+Z / Ctrl+Y", "Undo / redo"), ("Ctrl+A", "Select all"),
-    ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste"), ("Ctrl+D", "Duplicate line"), ("Ctrl+/", "Comment"),
+    ("Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste"), ("Ctrl+D", "Show Diff (a diff's tree, the project tree); in the text: duplicate line"), ("Ctrl+/", "Comment"),
     ("Ctrl+Space", "Completion"), ("Alt+Up / Alt+Down", "Previous / next method"),
 ]
 

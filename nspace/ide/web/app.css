@@ -656,3 +656,8 @@ body.dragging iframe { pointer-events: none; }
 .bd-head { padding: 6px 8px; border-bottom: 1px solid var(--line); line-height: 1.5; }
 .bd-head a { color: var(--acc); }
 .bd-tree { flex: 1; overflow: auto; outline: none; }
+/* a branch's row: the whole name is shown (the rest - upstream, time, the commit - gives way), then the worktree and its session */
+.popup .row .nm.br-name { flex: none; max-width: 100%; }
+.popup .row .br-ses { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; margin-right: 6px; color: var(--mut);
+  font-size: calc(var(--ui-size) - 1px); }
+.popup .row .nm.br-name ~ .ex { flex: 1 1 0; min-width: 0; }

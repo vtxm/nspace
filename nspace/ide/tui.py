@@ -16,6 +16,7 @@ import asyncio
 import inspect
 import difflib
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -274,6 +275,26 @@ class Picker(ModalScreen):
 SHOWN_BRANCHES = 50
 
 
+def main_rank(name: str) -> int:
+    """main and master always among the first: the local one (0), then a remote's - origin/main (1), the rest (2)."""
+    return 0 if name in ("main", "master") else 1 if re.fullmatch(r"[^/]+/(main|master)", name or "") else 2
+
+
+def main_first(rows: list) -> list:
+    return sorted(rows, key=lambda r: main_rank(r.get("name") or ""))
+
+
+def branch_text(r: dict, mark: str = "  ", tag: str = ""):
+    """A branch's line: the whole name, the worktree that holds it (its folder), the agent session there, then the
+    rest - the commit, when (the window's branchRowHtml)."""
+    from nspace.ide.tui_extra import _when
+    wt = r.get("worktree") if r.get("kind") == "local" else None
+    return Text.assemble((mark, "green"), (tag, "dim"), (r["name"], "bold"),
+                         (f"  ⧉ worktree {os.path.basename(str(wt).rstrip('/').rstrip(chr(92)))}" if wt else "", "bold #c4a7ff"),
+                         (f"  ✦ {r['session']}" if r.get("session") else "", "#c4a7ff"),
+                         (f"  {r.get('subject') or r.get('path') or ''}  {_when(r.get('time'))}", "dim"))
+
+
 def rank_branches(q: str, rows: list) -> list:
     """A name typed: the exact one, then the ones it starts, then the rest (the last part counts: origin/IGNITE-1)."""
     p = q.lower()
@@ -488,7 +509,7 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, Extra, App):
         Binding("ctrl+alt+space,ctrl+shift+space,alt+t", "voice", "Talk", priority=True),
         Binding("alt+shift+a", "voice_session", show=False, priority=True),
         Binding("escape", "hide_bottom", show=False),
-        Binding("ctrl+d", "duplicate_line", show=False, priority=True),
+        Binding("ctrl+d", "show_diff", show=False, priority=True),
         Binding("alt+f", "menu_open('File')", show=False, priority=True),
         Binding("alt+e", "menu_open('Edit')", show=False, priority=True),
         Binding("alt+v", "menu_open('View')", show=False, priority=True),
@@ -1598,6 +1619,38 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, Extra, App):
         if vis:
             i = vis.index(self.active) if self.active in vis else 0
             await self.show_tab(vis[(i + d) % len(vis)])
+
+    async def action_show_diff(self):
+        """Ctrl+D, as in IDEA (the window's showDiff): in the text, Duplicate Line; in a tree of a diff - the Commit
+        view, a commit's files in the history, the diff with a branch - the diff of the file chosen; in the project
+        tree, the file against HEAD."""
+        from nspace.ide.tui_branchdiff import BranchDiffView
+        from nspace.ide.tui_history import HistoryView
+        f = self.focused
+        if isinstance(f, TextArea) and f is self.active_editor():
+            return self.action_duplicate_line()
+        chain = list(f.ancestors_with_self) if f is not None else []
+        bd = next((w for w in chain if isinstance(w, BranchDiffView)), None)
+        if bd is not None:
+            return bd.open_selected()
+        hv = next((w for w in chain if isinstance(w, HistoryView)), None)
+        if hv is not None:
+            files = hv.query_one("#hv-files", Tree)
+            node = files.cursor_node if files.cursor_node is not None else None
+            d = node.data if node is not None else None
+            if isinstance(d, dict) and not d.get("dir", False):
+                commit, base = hv.span()
+                return await self.open_diff(d["rel"], commit, base, pid=hv.pid)
+            return self.notify("Show Diff: choose a file of the commit")
+        if isinstance(f, Tree) and f.id == "tree":
+            node = f.cursor_node
+            d = node.data if node is not None and isinstance(node.data, dict) else None
+            if d and not d.get("dir"):
+                return await self.open_diff(d["rel"])
+            return
+        if isinstance(f, TextArea):
+            return self.action_duplicate_line()
+        self.notify("Show Diff: select a change, a file or a commit")
 
     def action_duplicate_line(self):
         ta = self.active_editor()

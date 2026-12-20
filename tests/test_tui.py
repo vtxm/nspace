@@ -486,6 +486,15 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("feature", names)
             await pilot.press("escape")
 
+    def test_branch_rows_main_first_whole_name_worktree_and_session(self):
+        from nspace.ide.tui import branch_text, main_first
+        rows = [{"name": n} for n in ("zeta", "origin/zeta", "origin/main", "IGNITE-12345-a-very-long-branch-name", "master", "main")]
+        self.assertEqual([r["name"] for r in main_first(rows)][:3], ["master", "main", "origin/main"])
+        t = branch_text({"kind": "local", "name": "IGNITE-12345-a-very-long-branch-name", "worktree": "/r/.claude/worktrees/wt1",
+                         "session": "Fix the flaky test", "subject": "x"}).plain
+        for part in ("IGNITE-12345-a-very-long-branch-name", "⧉ worktree wt1", "✦ Fix the flaky test"):
+            self.assertIn(part, t)
+
     async def test_a_diff_with_a_branch_as_a_pull_request(self):
         """Ctrl+Q, D: a branch chosen, the files a pull request into it would bring - not what main changed since -
         in the left area as a tree, how many; Enter opens the file's diff; the agent sees the file chosen."""
@@ -522,6 +531,15 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             ol.highlighted = next(i for i, x in enumerate(v.rows) if not x["dir"])
             self.assertEqual(v.ns_context()["selected_file"], "src/B.java")
             await pilot.press("enter")
+            await pilot.pause(0.5)
+            self.assertTrue(app.active.startswith("diff:") and app.active.endswith("src/B.java"), app.active)
+            ta = await self.open(app, pilot, "src/B.java")
+            ta.focus()
+            await pilot.press("ctrl+d")                                         # in the text: Duplicate Line
+            await pilot.pause(0.1)
+            self.assertEqual(ta.text, "class B {}\nclass B {}\n")
+            v.query_one("#bd-list").focus()
+            await pilot.press("ctrl+d")                                         # Ctrl+D: the diff, as Enter
             await pilot.pause(0.5)
             self.assertTrue(app.active.startswith("diff:") and app.active.endswith("src/B.java"), app.active)
 

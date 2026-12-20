@@ -827,6 +827,31 @@ class IdeCore:
         code, out, _ = await run(["git", "rev-parse", "--verify", "-q", f"{rev}^{{commit}}"], p.root, 10)
         return out.decode().strip() if code == 0 else self.EMPTY_TREE
 
+    async def _sessions_of(self, paths: list[str]) -> dict:
+        """path -> the title of the newest agent session in it (the service's sessions; none without the service)."""
+        if not paths or not self.service or not self.service.connected:
+            return {}
+        try:
+            rows = await asyncio.wait_for(self.service.get("/api/agent/sessions", {"limit": 300}), 2)
+        except Exception:  # noqa: BLE001 - the list without the sessions, not no list
+            return {}
+        out: dict = {}
+        for path in sorted(paths, key=len, reverse=True):          # a worktree inside the main one: its own first
+            n = norm(path)
+            best = None
+            for r in rows or []:
+                cwd = r.get("cwd")
+                if not cwd or not inside(norm(cwd), n):
+                    continue
+                if any(o != path and inside(norm(cwd), norm(o)) and len(o) > len(path) for o in paths):
+                    continue                                      # it is in a worktree inside this one
+                if best is None or float(r.get("last_seen") or 0) > float(best.get("last_seen") or 0):
+                    best = r
+            if best:
+                d = best.get("data") if isinstance(best.get("data"), dict) else {}
+                out[path] = best.get("name") or d.get("app_title") or str(best.get("id") or "")[:8]
+        return out
+
     async def git_default_branch(self, pid: str) -> str | None:
         """The repository's main line: origin/HEAD's branch, else main or master (a local one, else the remote one)."""
         p = self.project(pid)
@@ -979,6 +1004,10 @@ class IdeCore:
             elif ln.startswith("branch "):
                 cur["branch"] = ln[7:].removeprefix("refs/heads/")
         by_branch = {w["branch"]: w["path"] for w in worktrees if w["branch"] and not w["here"]}
+        # the agent session working in each worktree (the newest there): the branch list names it
+        sess_of = await self._sessions_of([w["path"] for w in worktrees])
+        for w in worktrees:
+            w["session"] = sess_of.get(w["path"])
         fmt = "%(refname)%00%(committerdate:unix)%00%(upstream:short)%00%(subject)"
         _, out, _ = await run(["git", "for-each-ref", "--sort=-committerdate", f"--format={fmt}", "refs/heads", "refs/remotes"],
                               p.root, 20)
@@ -990,7 +1019,8 @@ class IdeCore:
             row = {"time": int(t or 0), "upstream": up or None, "subject": subj}
             if ref.startswith("refs/heads/"):
                 name = ref[11:]
-                local.append({"name": name, **row, "worktree": by_branch.get(name)})
+                wt = by_branch.get(name)
+                local.append({"name": name, **row, "worktree": wt, **({"session": sess_of.get(wt)} if wt else {})})
             else:
                 remote.append({"name": ref[13:], **row})
         return {"current": await self.git_branch(pid), "local": local, "remote": remote, "worktrees": worktrees}

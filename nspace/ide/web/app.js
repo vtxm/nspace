@@ -477,6 +477,18 @@ function rankBranches(q, rows) {
   const k = (r) => { const n = String(r.name).toLowerCase(); return n === p || last(n) === p ? 0 : n.startsWith(p) || last(n).startsWith(p) ? 1 : n.includes(p) ? 2 : 3; };
   return rows.map((r, i) => [k(r), i, r]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
 }
+// main and master always among the first: the local one, then a remote's (origin/main); the rest as they were
+const mainRank = (n) => (/^(main|master)$/.test(n) ? 0 : /^[^/]+\/(main|master)$/.test(n) ? 1 : 2);
+const mainFirst = (rows) => rows.map((r, i) => [mainRank(r.name), i, r]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+// a branch's row: the whole name, the worktree that holds it (its folder) and the agent session there, then the rest
+function branchRowHtml(r, q, mark = '') {
+  const wt = r.worktree ? `<span class="br-wt" title="${esc(r.worktree)}">⧉ worktree ${esc(base(r.worktree))}</span>` : '';
+  const ses = r.session ? `<span class="br-ses" title="the agent session in that worktree">✦ ${esc(r.session)}</span>` : '';
+  const where = r.kind === 'remote' ? 'remote' : (r.upstream ? `→ ${r.upstream}` : '');
+  const ex = [where, r.time ? branchAgo(r.time) : '', r.subject || ''].filter(Boolean).map(esc).join(' · ');
+  return `<span class="nm br-name br-${r.kind}${r.current ? ' br-cur' : ''}" title="${esc(r.name)}">${mark}${hl(r.name, q)}</span>${wt}${ses}<span class="ex">${ex}</span>`;
+}
+const branchAgo = (t) => { const d = Date.now() / 1000 - t; return d < 3600 ? `${Math.max(1, Math.floor(d / 60))}m` : d < 86400 ? `${Math.floor(d / 3600)}h` : `${Math.floor(d / 86400)}d`; };
 const moreRow = (r) => `<span class="nm mut">… ${r.more} more branches</span><span class="ex">Enter or a click: show them all · or type a name</span>`;
 // Ctrl+Q, D: this branch (or worktree) against another, as a pull request into it - the branch chosen in the same
 // list as the branch switcher's; the diff in the history panel: the commits since they parted, the files, their count
@@ -487,21 +499,20 @@ async function diffWithBranch() {
   try { data = await call('git_branches', { pid }); } catch (e) { return toast(String(e.message || e)); }
   const main = await call('git_default_branch', { pid }).catch(() => null);
   let all = false;
-  const ago = (t) => { const d = Date.now() / 1000 - t; return d < 3600 ? `${Math.max(1, Math.floor(d / 60))}m` : d < 86400 ? `${Math.floor(d / 3600)}h` : `${Math.floor(d / 86400)}d`; };
   picker({
     title: `Diff ${data.current || 'HEAD'} with…`, placeholder: 'the branch it would be merged into', allowEmpty: true, delay: 0,
     footer: 'Enter: the diff, as a pull request · Esc close',
     source: async (q) => {
       const has = (n) => !q || !!camelMatch(q, n) || n.toLowerCase().includes(q.toLowerCase());
-      let rows = [...data.local.filter((b) => b.name !== data.current).map((b) => ({ kind: 'local', ...b })),
-        ...data.remote.map((b) => ({ kind: 'remote', ...b }))].filter((b) => has(b.name));
-      // the default branch first (origin/main: what the pull request would go into)
-      const first = (n) => (main && (n === `origin/${main}` ? 0 : n === main ? 1 : 2)) ?? 2;
-      rows.sort((a, b) => first(a.name) - first(b.name));
+      // main and master first (the local one, then origin's), the default branch if it is another name
+      let rows = mainFirst([...data.local.filter((b) => b.name !== data.current).map((b) => ({ kind: 'local', ...b })),
+        ...data.remote.map((b) => ({ kind: 'remote', ...b }))].filter((b) => has(b.name)));
+      const dflt = main && mainRank(main.replace(/^origin\//, '')) === 2 ? main : null;
+      if (dflt) rows.sort((a, b) => (b.name === dflt) - (a.name === dflt));
       if (q) rows = rankBranches(q, rows);
       return shownBranches(rows, all, q);
     },
-    render: (r, q) => (r.kind === 'more' ? moreRow(r) : `<span class="nm br-${r.kind}">${r.kind === 'remote' ? '☁ ' : ''}${hl(r.name, q)}</span><span class="ex">${r.time ? ago(r.time) : ''}${r.subject ? ` · ${esc(r.subject)}` : ''}</span>`),
+    render: (r, q) => (r.kind === 'more' ? moreRow(r) : branchRowHtml(r, q, r.kind === 'remote' ? '☁ ' : '')),
     accept: (r) => { if (r.kind === 'more') all = true; else branchDiff(pid, r.name).catch(fail); },
   });
 }
@@ -522,6 +533,8 @@ async function branchDiff(pid, other) {
 function drawBranchDiff() {
   const el = BD.el; if (!el) return;
   if (!BD.other) { el.innerHTML = '<div class="empty mut" style="padding:10px">No diff yet: Ctrl+Q, D - choose a branch</div>'; return; }
+  const had = el.contains(document.activeElement);       // redrawn: the keys stay in the tree (they went to nowhere)
+  const top = el.querySelector('.bd-tree')?.scrollTop || 0;
   BD.rows = flatTree(compactTree(pathTree(BD.files)), BD.collapsed);
   BD.sel = Math.max(0, Math.min(BD.sel, BD.rows.length - 1));
   const by = (st) => BD.files.filter((f) => f.status === st).length;
@@ -532,6 +545,9 @@ function drawBranchDiff() {
     <div class="tree bd-tree" tabindex="0">${BD.rows.map((f, i) => `<div class="row ${f.dir ? '' : `st-${f.status}`} ${i === BD.sel ? 'cur sel' : ''}" data-i="${i}" style="padding-left:${4 + f.depth * 14}px">`
       + (f.dir ? `<span class="tw">${BD.collapsed.has(f.rel) ? '▸' : '▾'}</span><span class="nm">${esc(f.name)}</span>` : `${ficon(f.name)}<span class="nm">${esc(f.name)}</span>`) + '</div>').join('')
       || '<div class="empty mut" style="padding:10px">No changes: nothing to merge</div>'}</div>`;
+  const tree = el.querySelector('.bd-tree');
+  tree.scrollTop = top;
+  if (had) tree.focus({ preventScroll: true });
   ensureVisible(el.querySelector('.row.sel'));
 }
 function bdOpen(i) {
@@ -578,7 +594,6 @@ async function branchSwitcher() {
   if (!S.project) return toast('No project');
   let data;
   try { data = await call('git_branches', { pid: S.project }); } catch (e) { return toast(String(e.message || e)); }
-  const ago = (t) => { const d = Date.now() / 1000 - t; return d < 3600 ? `${Math.max(1, Math.floor(d / 60))}m` : d < 86400 ? `${Math.floor(d / 3600)}h` : `${Math.floor(d / 86400)}d`; };
   const others = data.worktrees.filter((w) => !w.here);
   let all = false;
   picker({
@@ -588,20 +603,18 @@ async function branchSwitcher() {
       const has = (n) => !q || !!camelMatch(q, n) || n.toLowerCase().includes(q.toLowerCase());
       let rows = [];
       const exact = [...data.local, ...data.remote].some((b) => b.name === q);
-      const locals = [...data.local].sort((a, b) => (b.name === data.current) - (a.name === data.current));   // the current first
+      // the current first, then main and master (the local ones before origin's)
+      const locals = mainFirst(data.local).sort((a, b) => (b.name === data.current) - (a.name === data.current));
       for (const b of locals) if (has(b.name)) rows.push({ kind: 'local', ...b, current: b.name === data.current });
       for (const w of others) if (!w.branch && has(w.path)) rows.push({ kind: 'wt', name: base(w.path), worktree: w.path });
-      for (const b of data.remote) if (has(b.name)) rows.push({ kind: 'remote', ...b });
+      for (const b of mainFirst(data.remote)) if (has(b.name)) rows.push({ kind: 'remote', ...b });
       if (q) rows = rankBranches(q, rows);
       return [{ kind: 'new', name: q && !exact ? q : '' }, ...shownBranches(rows, all, q)];
     },
     render: (r, q) => {
       if (r.kind === 'more') return moreRow(r);
       if (r.kind === 'new') return `<span class="nm">+ ${r.name ? `New branch <b>${esc(r.name)}</b>` : 'New branch'}</span><span class="ex">from ${esc(data.current || 'HEAD')}</span>`;
-      const mark = r.current ? '✓ ' : r.kind === 'remote' ? '☁ ' : '';
-      const wt = r.worktree ? `<span class="br-wt" title="${esc(r.worktree)}">⧉ worktree ${esc(base(r.worktree))}</span>` : '';
-      const where = r.kind === 'remote' ? 'remote' : (r.upstream ? `→ ${r.upstream}` : '');
-      return `<span class="nm br-${r.kind}${r.current ? ' br-cur' : ''}">${mark}${hl(r.name, q)}</span>${wt}<span class="ex">${esc(where)}${r.time ? ` · ${ago(r.time)}` : ''}${r.subject ? ` · ${esc(r.subject)}` : ''}</span>`;
+      return branchRowHtml(r, q, r.current ? '✓ ' : r.kind === 'remote' ? '☁ ' : '');
     },
     accept: async (r) => {
       if (r.kind === 'more') { all = true; return; }
@@ -3667,6 +3680,10 @@ function showDiff() {
   const a = document.activeElement;
   const t = S.tabs.get(S.active);
   if (a?.closest?.('.cm-editor') && t?.editor && $('#editors').contains(a)) return edCmd('duplicate');
+  if (BD.el?.contains(a)) {                // the diff with a branch: the file, on a folder its first file
+    const i = BD.rows.findIndex((r, j) => j >= BD.sel && !r.dir);
+    return i >= 0 ? bdOpen(i) : undefined;
+  }
   if ($('#left-body').contains(a) && S.leftMode === 'commit') return openDiff((S.commitRows || [])[S.commitSel ?? 0], null, { list: (S.commitRows || []).filter((x) => !x.dir) });
   if ($('#left-body').contains(a) && S.leftMode === 'project') {
     const rel = treeState(S.project)?.sel;
