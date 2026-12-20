@@ -679,6 +679,25 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(os.path.basename(app.active), "A.java")
             self.assertEqual(app.active_editor().cursor_location[0], 3)
 
+    async def test_tla_plus_is_highlighted(self):
+        """A .tla file: TLA+ (tree-sitter-tlaplus), its definitions colored; Ctrl+/ comments with \\*."""
+        try:
+            import tree_sitter_tlaplus  # noqa: F401
+        except ImportError:
+            self.skipTest("needs tree-sitter-tlaplus")
+        (self.repo / "src/Spec.tla").write_text("---- MODULE Spec ----\nVARIABLE x\nInit == x = 0\n====\n", encoding="utf-8")
+        app = await self.app()
+        async with app.run_test(size=(120, 30)) as pilot:
+            ta = await self.open(app, pilot, "src/Spec.tla")
+            await pilot.pause(0.2)
+            self.assertEqual(ta.language, "tlaplus")
+            styled = [seg for y in range(4) for seg in ta.render_line(y) if seg.text.strip() == "MODULE"]
+            self.assertTrue(styled and styled[0].style and styled[0].style.color is not None)
+            ta.move_cursor((2, 0))
+            await pilot.press("ctrl+slash")
+            await pilot.pause(0.1)
+            self.assertTrue(ta.document.get_line(2).startswith("\\* Init"))
+
     async def test_code_menu_usages_ctrl_b_on_a_declaration_and_f4(self):
         """The code's menu (a right click): Find Usages runs (it was dropped); Ctrl+B on the declaration itself: its
         usages to choose from, as in the window; F4 in that list opens the chosen place, as Enter."""

@@ -14,7 +14,7 @@ dependencies = ["aiohttp>=3.9", "watchfiles", "cryptography>=41; sys_platform !=
 # Local speech service. torch is expected to be installed already; scripts/setup_speech.py installs the rest.
 # Code navigation: symbols (tree-sitter) and instant reaction to file changes (watchfiles). ripgrep and git are
 # external programs; language servers: scripts/setup_lsp.py.
-code = ["tree-sitter>=0.25,<0.27", "tree-sitter-java>=0.23,<0.24", "tree-sitter-kotlin>=1.1,<2", "tree-sitter-python>=0.23,<0.26", "watchfiles"]
+code = ["tree-sitter>=0.25,<0.27", "tree-sitter-java>=0.23,<0.24", "tree-sitter-kotlin>=1.1,<2", "tree-sitter-python>=0.23,<0.26", "tree-sitter-tlaplus>=1.5,<2", "watchfiles"]
 # The IDE: the window uses the system webview through pywebview (else Edge / Chrome in app mode); the terminal view
 # uses Textual. The editor bundle (nspace/ide/web/dist) is prebuilt: no Node.js needed.
 ide = ["pywebview", "textual>=0.80"]

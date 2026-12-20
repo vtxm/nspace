@@ -54,6 +54,7 @@ const LANGS = {
   shell: stream(() => import('@codemirror/legacy-modes/mode/shell'), 'shell'),
   properties: stream(() => import('@codemirror/legacy-modes/mode/properties'), 'properties'),
   diff: stream(() => import('@codemirror/legacy-modes/mode/diff'), 'diff'),
+  tlaplus: stream(() => import('./tla.js'), 'tlaplus'),
 };
 const langCache = new Map();
 export function loadLanguage(name) {

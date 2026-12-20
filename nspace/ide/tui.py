@@ -52,7 +52,7 @@ def click(action: str) -> Style:
 
 TS_LANG = {"java": "java", "python": "python", "javascript": "javascript", "typescript": "javascript", "json": "json",
            "markdown": "markdown", "toml": "toml", "yaml": "yaml", "xml": "xml", "html": "html", "css": "css",
-           "sql": "sql", "shell": "bash", "rust": "rust", "go": "go", "kotlin": "kotlin"}
+           "sql": "sql", "shell": "bash", "rust": "rust", "go": "go", "kotlin": "kotlin", "tlaplus": "tlaplus"}
 def status_style(status) -> str:
     """The style of a file by its git status, its color readable on the current theme."""
     from textual.app import active_app
@@ -105,6 +105,25 @@ def _register_kotlin(ta: TextArea) -> bool:
             pass
     ta.register_language("kotlin", lang, "\n".join(ok))
     return True
+
+
+def _register_tlaplus(ta: TextArea) -> bool:
+    """TLA+ (and PlusCal in its comments): tree-sitter-tlaplus with the highlight query it ships."""
+    try:
+        import tree_sitter_tlaplus
+        from tree_sitter import Language
+    except ImportError:
+        return False
+    q = os.path.join(os.path.dirname(tree_sitter_tlaplus.__file__), "queries", "highlights.scm")
+    try:
+        with open(q, encoding="utf-8") as f:
+            ta.register_language("tlaplus", Language(tree_sitter_tlaplus.language()), f.read())
+    except Exception:  # noqa: BLE001 - a grammar this Textual cannot use: plain text
+        return False
+    return True
+
+
+EXTRA_GRAMMARS = {"kotlin": _register_kotlin, "tlaplus": _register_tlaplus}
 
 
 @dataclass
@@ -667,8 +686,8 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
 
     def set_language(self, ta: TextArea, lang: str):
         name = TS_LANG.get(lang)
-        if name == "kotlin" and "kotlin" not in ta.available_languages:
-            if not _register_kotlin(ta):
+        if name in EXTRA_GRAMMARS and name not in ta.available_languages:
+            if not EXTRA_GRAMMARS[name](ta):
                 name = None
         try:
             ta.language = name if name in ta.available_languages else None

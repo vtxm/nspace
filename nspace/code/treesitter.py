@@ -32,6 +32,7 @@ HEADINGS = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 KEYS = re.compile(r'^\s*["\']?([\w.-]+)["\']?\s*[:=]')
 WORD = re.compile(r"[\w$]+")
 SIMPLE = {".md", ".markdown", ".toml", ".json", ".yaml", ".yml"}
+TEXT_PARSERS = {".tla": "nspace.code.tla"}     # extension -> a module with symbols(text) (its VERSION: see index)
 
 _parsers: dict = {}
 _grammars: dict[str, tuple[str, str]] = {}
@@ -154,6 +155,8 @@ def _simple(ext: str, text: str) -> list[dict]:
 
 def symbols(path: str, text: str) -> list[dict]:
     ext = ("." + path.rsplit(".", 1)[-1].lower()) if "." in path.rsplit("/", 1)[-1] else ""
+    if ext in TEXT_PARSERS:                     # languages read without a grammar (TLA+)
+        return importlib.import_module(TEXT_PARSERS[ext]).symbols(text)
     parser = _parser(ext)
     if parser is None:
         return _simple(ext, text) if ext in SIMPLE else []
@@ -214,12 +217,12 @@ def parse_many(items: list[tuple[str, str, str]]) -> list[tuple[str, list[dict] 
 # ---------------------------------------------------------------------------------------------- usages
 def usage_kind(line: str, start: int, end: int) -> str:
     stripped = line.lstrip()
-    if stripped.startswith(("import ", "from ", "package ")):
+    if stripped.startswith(("import ", "from ", "package ", "EXTENDS ", "INSTANCE ")):
         return "Imports and packages"
-    if stripped.startswith(("//", "#", "/*", "*")):
+    if stripped.startswith(("//", "#", "/*", "*", "\\*", "(*")):
         return "Comments"
     following = line[end:].lstrip()
-    if re.match(r"(?:[+\-*/%]?=(?!=)|\+\+|--)", following):
+    if re.match(r"(?:[+\-*/%]?=(?!=)|\+\+|--|'|:=)", following):     # x' = (TLA+), x := (PlusCal) too
         return "Writes"
     if following.startswith("("):
         return "Calls"

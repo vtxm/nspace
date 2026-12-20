@@ -136,7 +136,7 @@ body.dragging iframe { pointer-events: none; }
 .ic.ft-js { background: #b8a434; color: #1e1f22; } .ic.ft-ts { background: #3f7fd0; } .ic.ft-md { background: #4f8fb8; }
 .ic.ft-json { background: #b07a2a; } .ic.ft-xml { background: #c25a4a; } .ic.ft-gradle { background: #3f9e6e; }
 .ic.ft-conf { background: #7a8a5a; } .ic.ft-sh { background: #4c5a6a; } .ic.ft-css { background: #3c7ac2; }
-.ic.ft-sql { background: #b0624a; } .ic.ft-c { background: #5a74b0; } .ic.ft-go { background: #3aa5b5; } .ic.ft-rs { background: #b5653a; }
+.ic.ft-tla { background: #2e8b6a; } .ic.ft-sql { background: #b0624a; } .ic.ft-c { background: #5a74b0; } .ic.ft-go { background: #3aa5b5; } .ic.ft-rs { background: #b5653a; }
 .ic.ft-txt { background: transparent; color: var(--fg2); font-weight: 400; font-size: calc(var(--ui-size) - 1px); }
 .row .nm { overflow: hidden; text-overflow: ellipsis; }
 .row .ex { margin-left: 8px; color: var(--mut); overflow: hidden; text-overflow: ellipsis; font-size: calc(var(--ui-size) - 1px); }

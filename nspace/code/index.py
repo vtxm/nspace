@@ -141,6 +141,23 @@ class RepoIndex:
         if n:
             log.info("%s: parsers changed, %d files will be parsed again", self.common_dir, n)
 
+    async def check_text_parsers(self) -> None:
+        """Languages read without a grammar (TLA+): when their rules change, only their files are parsed again."""
+        import importlib
+
+        from nspace.code.treesitter import TEXT_PARSERS
+        sig = ",".join(f"{e}={getattr(importlib.import_module(m), 'VERSION', '')}" for e, m in sorted(TEXT_PARSERS.items()))
+        if await self.meta("text_parsers") == sig:
+            return
+
+        def w(c):
+            for ext in TEXT_PARSERS:
+                like = f"%{ext}"
+                c.execute("DELETE FROM symbols WHERE oid IN (SELECT oid FROM blobs WHERE path_hint LIKE ?)", (like,))
+                c.execute("DELETE FROM blobs WHERE path_hint LIKE ?", (like,))
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('text_parsers', ?)", (sig,))
+        await self.db.awrite(w)
+
     async def close(self) -> None:
         if self._index_task:
             self._index_task.cancel()

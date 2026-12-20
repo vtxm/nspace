@@ -33,6 +33,7 @@ const FTYPE = {
   md: ['M', 'md'], json: ['{}', 'json'], xml: ['<>', 'xml'], html: ['<>', 'xml'], gradle: ['G', 'gradle'], properties: ['≡', 'conf'],
   yaml: ['Y', 'conf'], yml: ['Y', 'conf'], toml: ['T', 'conf'], txt: ['≡', 'txt'], log: ['≡', 'txt'], bat: ['>', 'sh'], sh: ['>', 'sh'],
   ps1: ['>', 'sh'], css: ['#', 'css'], sql: ['S', 'sql'], c: ['C', 'c'], h: ['H', 'c'], cpp: ['C', 'c'], go: ['Go', 'go'], rs: ['R', 'rs'],
+  tla: ['T+', 'tla'], cfg: ['≡', 'conf'],
 };
 const FOLDER_SVG = '<svg viewBox="0 0 16 16" width="15" height="15"><path d="M1.5 3.5h4.2l1.5 1.5h7.3v8.5H1.5z" fill="var(--ic-folder)" stroke="var(--ic-folder-line)" stroke-width="1"/></svg>';
 function ficon(name, dir) {
@@ -349,7 +350,7 @@ const host = new PluginHost({
 // the language of a file by its extension (tabs whose text does not come from the core: a visualizer's diff)
 const EXT_LANG = { java: 'java', kt: 'kotlin', kts: 'kotlin', groovy: 'groovy', gradle: 'groovy', js: 'javascript', mjs: 'javascript',
   jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python', json: 'json', md: 'markdown', xml: 'xml', html: 'html',
-  css: 'css', sql: 'sql', yaml: 'yaml', yml: 'yaml', sh: 'shell', rs: 'rust', go: 'go', c: 'cpp', h: 'cpp', cpp: 'cpp', hpp: 'cpp' };
+  css: 'css', sql: 'sql', yaml: 'yaml', yml: 'yaml', sh: 'shell', rs: 'rust', go: 'go', c: 'cpp', h: 'cpp', cpp: 'cpp', hpp: 'cpp', tla: 'tlaplus' };
 const langOfPath = (p) => EXT_LANG[String(p).split('.').pop().toLowerCase()] || 'text';
 function chooseView() {
   picker({

@@ -306,6 +306,28 @@ class PlainFolderTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.1)
         self.fail(f"{kind} {query!r}: not found")
 
+    async def test_tla_plus(self):
+        """TLA+ without a grammar or a server: its definitions in the index - Ctrl+B, usages, structure, Go to Symbol;
+        PlusCal in its comment too."""
+        spec = (self.dir / "spec")
+        spec.mkdir()
+        (spec / "Counter.tla").write_text(
+            "---- MODULE Counter ----\nEXTENDS Naturals\nCONSTANT N\nVARIABLES x\n"
+            "(* --algorithm counter\nvariables y = 0;\nbegin\n  inc: y := y + 1;\nend algorithm; *)\n"
+            "Helper(a) == a + 1\nInit == x = 0\nNext == x' = Helper(x) /\\ x < N\n====\n", encoding="utf-8")
+        await self.code.open(str(self.dir))
+        rows = await self.wait_for("symbols", "Helper")
+        self.assertEqual((rows[0]["path"], rows[0]["line"], rows[0]["kind"]), ("spec/Counter.tla", 10, "method"))
+        f = str(spec / "Counter.tla")
+        d = await self.code.query({"file": f, "kind": "definition", "line": 12, "col": 15})         # Helper(x) in Next
+        self.assertEqual([(r["path"], r["line"]) for r in d["rows"]], [("spec/Counter.tla", 10)])
+        u = await self.code.query({"file": f, "kind": "usages", "line": 4, "col": 11})               # the variable x
+        cats = {(r["line"], r["col"]): r.get("category") for r in u["rows"]}
+        self.assertEqual(cats.get((12, 9)), "Writes")                                                # x' = ...
+        self.assertEqual(cats.get((4, 11)), "Declaration")
+        s = await self.code.query({"file": f, "kind": "structure"})
+        self.assertEqual([r["name"] for r in s["rows"]], ["Counter", "N", "x", "counter", "y", "inc", "Helper", "Init", "Next"])
+
     async def test_plain_folder(self):
         res = await self.code.open(str(self.dir))
         self.assertTrue(res["main"])

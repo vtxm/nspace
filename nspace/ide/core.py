@@ -45,7 +45,7 @@ LANGUAGES = {
     ".html": "html", ".htm": "html", ".css": "css", ".scss": "css", ".sql": "sql", ".sh": "shell", ".bash": "shell",
     ".gradle": "groovy", ".groovy": "groovy", ".properties": "properties", ".go": "go", ".rs": "rust", ".c": "cpp",
     ".h": "cpp", ".cpp": "cpp", ".cc": "cpp", ".hpp": "cpp", ".cs": "csharp", ".bat": "shell", ".ps1": "shell",
-    ".diff": "diff", ".patch": "diff",
+    ".diff": "diff", ".patch": "diff", ".tla": "tlaplus",
 }
 NAMES = {"Dockerfile": "shell", "Makefile": "shell", "pom.xml": "xml", "Jenkinsfile": "groovy"}
 

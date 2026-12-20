@@ -27,7 +27,8 @@ from textual.widgets.text_area import Selection
 # line comments by language (Ctrl+/)
 COMMENT = {"java": "//", "kotlin": "//", "javascript": "//", "typescript": "//", "go": "//", "rust": "//", "c": "//",
            "cpp": "//", "css": None, "python": "#", "shell": "#", "toml": "#", "yaml": "#", "sql": "--", "lua": "--",
-           "properties": "#", "gradle": "//", "groovy": "//", "scala": "//", "csharp": "//", "php": "//", "ruby": "#"}
+           "properties": "#", "gradle": "//", "groovy": "//", "scala": "//", "csharp": "//", "php": "//", "ruby": "#",
+           "tlaplus": "\\*"}
 
 EXTRA_BINDINGS = [
     Binding("ctrl+f", "find_in_file", show=False, priority=True),

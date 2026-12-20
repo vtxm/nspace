@@ -186,6 +186,7 @@ class CodeService:
                                      self._event, self.cfg.get("baseline") or None)
                     await repo.open()
                     await repo.check_parsers(self._parser_signature())
+                    await repo.check_text_parsers()
                     self.repos[info.common_dir] = repo
                 wt = await repo.add_worktree(info)
                 ws = self.workspaces[info.root] = Workspace(info, repo, wt)
