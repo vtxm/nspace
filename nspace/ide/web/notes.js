@@ -76,7 +76,8 @@ export function initNotes(d) {
     try { data = await call('notes', { pid: S.project }); } catch (e) { console.error('notes', e); return; }
     if (gen !== N.gen) return;
     N.data = data;
-    if (!N.picked || !TABS.find((x) => x.id === N.tab)) N.tab = defaultTab();
+    // the tab stays what it is (the default only the first time): a note changed does not carry the user elsewhere
+    if (!N.tab || !TABS.find((x) => x.id === N.tab)) N.tab = defaultTab();
     draw();
     applyAll();
     if (N.win) N.win.redraw();
@@ -330,7 +331,7 @@ export function initNotes(d) {
       const ta = el.querySelector('textarea.nw-new');
       const text = ta.value.trim();
       if (!text) return;
-      if (w.id) await call('note_message', { thread_id: w.id, text });
+      if (w.id) { await call('note_message', { thread_id: w.id, text }); N.selId = w.id; }
       else {
         const p = w.place;
         const r = await call('note_new', { pid: S.project, path: p.path, line: p.line, end_line: p.end_line, text, selection: p.selection, rev: p.rev, side: p.side, kind: p.kind || 'code' });
@@ -367,7 +368,11 @@ export function initNotes(d) {
     if (!el) return;
     const tab = tabOf(N.tab);
     const rows = tab.rows();
+    // the chosen note stays chosen where it is now (the rows are by number: it does not move); gone - the row in its place
+    const was = N.selId ? rows.findIndex((t) => t.id === N.selId) : -1;
+    if (was >= 0) N.sel = was;
     N.sel = Math.max(0, Math.min(N.sel, rows.length - 1));
+    N.selId = rows[N.sel]?.id || null;
     const pend = tab.id === 'pending' || tab.id === 'rpending';
     const svc = S.svc?.state === 'connected';
     const had = el.contains(document.activeElement);          // a redraw keeps the keys in the list
@@ -399,6 +404,7 @@ export function initNotes(d) {
   function select(i) {
     const rows = tabOf(N.tab).rows();
     N.sel = Math.max(0, Math.min(rows.length - 1, i));
+    N.selId = rows[N.sel]?.id || null;
     N.el?.querySelectorAll('.cn-row').forEach((r) => r.classList.toggle('sel', +r.dataset.i === N.sel));
     reveal();
   }
@@ -435,9 +441,10 @@ export function initNotes(d) {
     const r = await call('notes_send', { pid: S.project, kind: tab.kind });
     toast(`${r.sent} note${r.sent === 1 ? '' : 's'} sent to ${r.session}`);
     N.picked = false;
+    N.tab = null;                       // sent: the tab with what is left (Pending is empty now)
     await load();
   }
-  function setTab(id) { N.tab = id; N.picked = true; N.sel = 0; N.scroll = 0; draw(); }
+  function setTab(id) { N.tab = id; N.picked = true; N.sel = 0; N.selId = null; N.scroll = 0; draw(); }
   function show() { if (N.el && !N.picked) N.tab = defaultTab(); dock.show('code.notes'); setTimeout(() => N.el?.querySelector('.cn-list')?.focus(), 0); }
 
   dock.register('code.notes', {

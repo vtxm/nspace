@@ -573,6 +573,7 @@ class NotesView(Vertical):
         self.tab: str | None = None
         self.picked = False
         self.rows: list[dict] = []
+        self.rows_shown: list[dict] = []        # the rows of the list as drawn (the chosen one is found again by id)
         self.active = False                     # only the active notes (A)
 
     def compose(self) -> ComposeResult:
@@ -602,6 +603,7 @@ class NotesView(Vertical):
 
     def set_tab(self, tid: str):
         self.tab, self.picked = tid, True
+        self.rows_shown = []                    # another tab: its first note
         self.draw()
         self.query_one("#cn-list").focus()
 
@@ -613,7 +615,7 @@ class NotesView(Vertical):
         if not self.is_mounted:
             return
         d = self.app_.notes_data
-        if not self.picked or self.tab is None:
+        if self.tab is None:          # the default only the first time: a note changed does not switch the tab
             self.tab = self.default_tab()
         bar = Text()
         for tid, title, _ in TABS:
@@ -631,8 +633,12 @@ class NotesView(Vertical):
             else "Enter / double click: open · S: status · I: severity · A: active only · G: go to the code · ←→ tabs")
         ol = self.query_one("#cn-list", OptionList)
         keep = ol.highlighted
+        # the chosen note stays chosen, and the list where it was (the rows are by number: the note does not move)
+        sel_id = self.rows_shown[keep]["id"] if keep is not None and keep < len(self.rows_shown) else None
+        scroll = ol.scroll_offset.y
         ol.clear_options()
         if not self.rows:
+            self.rows_shown = []
             svc = self.app_.core.service and self.app_.core.service.connected
             msg = ("Code notes need the nspace service" if not svc else
                    "Nothing waits to be sent. A note: Ctrl+Q, W or a right click on the code" if pend else
@@ -662,7 +668,11 @@ class NotesView(Vertical):
             else:                               # sent: as markdown, up to 7 lines of it
                 lines = md_lines(self.app.console, (f"**{who_.strip()}** " if who_ else "") + text.strip()[:3000], w - 2)[:7]
             ol.add_option(Option(Text.assemble(l1, x, "\n", Text("\n").join(Text("  ") + ln for ln in lines))))
-        ol.highlighted = min(keep or 0, len(self.rows) - 1)
+        at = next((i for i, t in enumerate(self.rows) if t["id"] == sel_id), None)
+        ol.highlighted = at if at is not None else min(keep or 0, len(self.rows) - 1)
+        self.rows_shown = list(self.rows)
+        ol.scroll_to(y=scroll, animate=False, immediate=True)
+        ol.scroll_to_highlight()
 
     def current(self) -> dict | None:
         ol = self.query_one("#cn-list", OptionList)
@@ -732,6 +742,7 @@ class NotesView(Vertical):
                 r = await app.core.notes_send(app.project, kind)
                 app.notify(f"{r['sent']} note{'' if r['sent'] == 1 else 's'} sent to {r['session']}")
                 self.picked = False
+                self.tab = None                        # sent: the tab with what is left (Pending is empty now)
                 await app.notes_load()
             except Exception as e:  # noqa: BLE001
                 app.notify(f"Send: {e}", severity="error")

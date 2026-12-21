@@ -680,6 +680,20 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
                     break
                 await pilot.pause(0.05)
             self.assertEqual(set_, [("t0", "withdrawn")])
+            # "добавил в тред - оно ускочило вверх": a change does not switch the tab nor move the chosen note
+            other = {**store["code"][0], "id": "tx", "number": 9, "messages": [dict(store["code"][0]["messages"][0])]}
+            store["code"].insert(0, other)
+            await app.notes_load()
+            await pilot.pause(0.1)
+            v.query_one("#cn-list").highlighted = 1
+            sel = v.current()["id"]
+            v.picked = False
+            store["code"].reverse()                                     # the order of the rows changed
+            store["code"][0].update(pending=1)                         # and something waits to be sent now
+            await app.notes_load()
+            await pilot.pause(0.1)
+            self.assertEqual((v.tab, v.current()["id"]), ("notes", sel))
+            store["code"][:] = [t for t in store["code"] if t["id"] != "tx"]
             store["code"][0].update(pending=1, sent=0, status="new")          # pending again, as the rest expects
             store["code"][0]["messages"][0]["draft"] = True
             await app.notes_load()
