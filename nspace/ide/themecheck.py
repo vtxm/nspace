@@ -22,7 +22,7 @@ SYNTAX = ["k", "s", "n", "c", "t", "f", "v", "a", "h", "fg"]          # fg: plai
 # the backgrounds code text lies on, and what each of them lies over (translucent ones are blended over it)
 CODE_BACK = {
     "edit": None, "line": "edit", "sel": "edit", "match": "edit", "hl-focus": "edit", "hl-info": "edit", "hl-warn": "edit",
-    "d-mod": "edit", "d-add": "edit", "d-del": "edit", "d-mod-word": "d-mod",
+    "d-mod": "edit", "d-add": "edit", "d-del": "edit", "d-mod-word": "d-mod", "occ": "edit", "occ-w": "edit",
 }
 STATUS = ["st-new", "st-mod", "st-untracked", "st-conflict"]          # file names colored by git status
 
@@ -33,16 +33,19 @@ RULES = [
     (UI_MUTED, UI_BACK + ["sel", "hover"], 4.5, "secondary text (labels, counters, buttons)"),
     (["selfg"], ["sel"], 4.5, "selected row"),
     (SYNTAX, ["edit"], 4.0, "code"),
-    (SYNTAX, [b for b in CODE_BACK if b not in ("edit", "d-mod-word")], 3.2, "code on a highlight"),
+    (SYNTAX, [b for b in CODE_BACK if b not in ("edit", "d-mod-word", "occ", "occ-w")], 3.2, "code on a highlight"),
+    (SYNTAX, ["occ", "occ-w"], 3.0, "code on the occurrences of the name at the caret (a moment's, read with the caret)"),
     (SYNTAX, ["d-mod-word"], 2.6, "code in a changed word of a diff"),
     (STATUS, ["bg", "bg2", "panel", "edit", "hover", "sel"], 3.6, "file names by git status"),
 ]
 # the backgrounds that are tints over a base (fix: faded toward the base); the rest are bases (fix: the text changes)
 TINTS = {"line": "edit", "sel": "edit", "match": "edit", "hl-focus": "edit", "hl-info": "edit", "hl-warn": "edit",
-         "d-mod": "edit", "d-add": "edit", "d-del": "edit", "d-mod-word": "d-mod", "hover": "bg2"}
+         "d-mod": "edit", "d-add": "edit", "d-del": "edit", "d-mod-word": "d-mod", "hover": "bg2", "occ": "edit", "occ-w": "edit"}
 # and the other side: a tint must stay visible on its base (the distance of the two colors in RGB)
 VISIBLE = {"sel": 40, "d-mod": 32, "d-add": 28, "d-del": 14, "d-mod-word": 18, "match": 24, "hover": 18,
-           "line": 6, "hl-focus": 18, "hl-info": 14, "hl-warn": 14}
+           "line": 6, "hl-focus": 18, "hl-info": 14, "hl-warn": 14, "occ": 28, "occ-w": 30}
+# and quiet: a tint that is always on (the occurrences of the name at the caret, as IntelliJ's) stays near its base
+QUIET = {"occ": 44, "occ-w": 48}
 
 
 def schemes(css: str | None = None) -> dict[str, dict[str, str]]:
@@ -119,11 +122,62 @@ def background(vs: dict[str, str], name: str):
 
 
 def check(css: str | None = None) -> list[dict]:
-    """The failing pairs: [{scheme, text, back, ratio, min, what}]."""
+    """The failing pairs: [{scheme, text, back, ratio, min, what}], and the tints too faint or too loud on their base."""
     out = []
     for scheme, vs in sorted(schemes(css).items()):
         out += check_vars(vs, scheme)
+        out += check_tints(vs, scheme)
     return out
+
+
+def quiet_tint(base, dark: bool, write: bool = False, d: float | None = None) -> str:
+    """The quiet tint of the occurrences of a name over `base` (r, g, b): read ones green in a dark scheme and lavender in
+    a light one, writes warm, as IntelliJ's - the window's --occ / --occ-w and the terminal's (its theme). It differs
+    from the base by its hue (saturation) more than by its lightness, so the code on it reads as on the base."""
+    import colorsys
+    hue = ((210, 110, 90) if write else (110, 175, 120)) if dark else ((230, 90, 160) if write else (110, 100, 230))
+    d = d or ((40 if write else 36) if dark else (44 if write else 40))
+    h = colorsys.rgb_to_hls(*(x / 255 for x in hue))[0]
+    l0 = colorsys.rgb_to_hls(*(x / 255 for x in base[:3]))[1]
+    c = tuple(base[:3]) + (1.0,)
+    for k in range(40):                              # the least change of lightness that lets the hue reach d
+        ll = l0 + (0.01 + k * 0.005) * (1 if dark else -1)
+        for j in range(19 if dark else 36):          # dark: saturation up to .36 - a tone, not a color
+            c = _rgb(h, j * 0.02, ll)
+            if _dist(c, base) >= d:
+                return _hex(c)
+    return _hex(c)
+
+
+def occ_values(vs: dict[str, str]) -> dict[str, str]:
+    """--occ / --occ-w for a scheme: quiet_tint as visible as it goes while the code on it stays readable."""
+    vs, base = dict(vs), background(vs, "edit")
+    dark = luminance(base) < 0.2
+    out = {}
+    for name, write in (("occ", False), ("occ-w", True)):
+        top = (40 if write else 36) if dark else (44 if write else 40)
+        for d in range(top, VISIBLE[name] - 1, -2):
+            vs[name] = quiet_tint(base, dark, write, d)
+            if not any(b["back"] == name for b in check_vars(vs)):
+                break
+        out[name] = vs[name]
+    return out
+
+
+def check_tints(vs: dict[str, str], scheme: str = "") -> list[dict]:
+    """A highlight must show on what it lies on (VISIBLE: the least distance of the two colors in RGB), and a quiet
+    one (QUIET) must not shout: no farther from it than that."""
+    bad = []
+    for b, base in TINTS.items():
+        c, u = background(vs, b), background(vs, base)
+        if c is None or u is None:
+            continue
+        d = _dist(c, u)
+        if b in VISIBLE and d < VISIBLE[b] and b in QUIET:
+            bad.append({"scheme": scheme, "text": None, "back": b, "ratio": round(d, 1), "min": VISIBLE[b], "what": "too faint"})
+        if b in QUIET and d > QUIET[b]:
+            bad.append({"scheme": scheme, "text": None, "back": b, "ratio": round(d, 1), "max": QUIET[b], "what": "too loud"})
+    return bad
 
 
 def _hex(c) -> str:

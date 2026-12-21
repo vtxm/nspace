@@ -688,12 +688,14 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             ta.move_cursor((1, 8))                                  # on x
             await pilot.pause(0.2)
             self.assertEqual(ta.occ_word, "x")
+            read, write = ta._occ_styles()
+            quiet = {read.bgcolor.triplet.hex, write.bgcolor.triplet.hex}
 
             def lit(row):
                 sy = int(ta.scroll_offset.y)
                 return "".join(sg.text for sg in ta.render_line(row - sy)
                                if sg.style and sg.style.bgcolor and sg.style.bgcolor.triplet
-                               and sg.style.bgcolor.triplet.hex in ("#3e4b3c", "#e2e6f8", "#5c3546", "#f6d3df"))
+                               and sg.style.bgcolor.triplet.hex in quiet)
             self.assertEqual(lit(1), "x")
             self.assertEqual(lit(2), "xx")                           # x + x, not xy
             ta.move_cursor((3, 0))                                  # off a word
@@ -713,7 +715,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((lit(1), lit(2)), ("x", "x"))           # the second x of line 3 is another symbol
             sy = int(ta.scroll_offset.y)
             self.assertTrue(any(sg.style and sg.style.bgcolor and sg.style.bgcolor.triplet
-                                and sg.style.bgcolor.triplet.hex in ("#5c3546", "#f6d3df") for sg in ta.render_line(1 - sy)))
+                                and sg.style.bgcolor.triplet.hex == write.bgcolor.triplet.hex for sg in ta.render_line(1 - sy)))
             ta.move_cursor((2, 18))                                 # the other x: not in the answer - words, and asked
             await pilot.pause(0.5)
             self.assertEqual(asked[-1], (3, 19))

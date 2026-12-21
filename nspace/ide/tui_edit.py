@@ -158,10 +158,7 @@ class CodeArea(TextArea):
                 cells.append((a, b, kind))
         if not cells:
             return strip
-        bg = self.rich_style.bgcolor
-        dark = bg is None or sum(bg.get_truecolor()) < 384
-        lit = Style(bgcolor="#3e4b3c" if dark else "#e2e6f8")
-        wlit = Style(bgcolor="#5c3546" if dark else "#f6d3df")          # a write (the language server tells it)
+        lit, wlit = self._occ_styles()
         parts, at = [], 0
         for a, b, kind in cells:
             st = wlit if kind == "w" else lit
@@ -169,6 +166,18 @@ class CodeArea(TextArea):
             at = b
         parts.append(strip.crop(at, strip.cell_length))
         return Strip.join(parts)
+
+    _occ_cache: tuple | None = None
+
+    def _occ_styles(self) -> tuple[Style, Style]:
+        """Quiet tints of the editor's background, as the window's (themecheck.quiet_tint): read, and write."""
+        bg = self.rich_style.bgcolor
+        base = tuple(bg.get_truecolor()) if bg is not None else (30, 31, 34)
+        if self._occ_cache is None or self._occ_cache[0] != base:
+            from nspace.ide.themecheck import luminance, quiet_tint
+            dark = luminance((*base, 1)) < 0.2
+            self._occ_cache = (base, Style(bgcolor=quiet_tint(base, dark)), Style(bgcolor=quiet_tint(base, dark, write=True)))
+        return self._occ_cache[1], self._occ_cache[2]
 
     def set_note_marks(self, marks: dict, on_click=None):
         """Code notes: a button right of their lines' numbers; a click in the line's gutter: on_click(line, 0-based)."""

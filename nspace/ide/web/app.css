@@ -19,6 +19,7 @@
   --hl-info: #253141; --hl-warn: #412a27; --diff-add: rgba(80, 160, 80, .22);
   --diff-del: rgba(140, 140, 140, .22); --diff-chg: rgba(90, 140, 230, .22);
   /* contrast (themecheck --fix) */ --d-mod: #223244; --d-mod-word: #2b3f56; --d-add: #0f371e; --d-del: #2f3030;
+  /* the occurrences of the name at the caret: quiet (themecheck) */ --occ: #1c3b21; --occ-w: #462721;
 }
 [data-theme="dark-plus"] {
   --bg: #1e1e1e; --bg2: #252526; --bg3: #37373d; --panel: #252526; --edit: #1e1e1e; --line: #2a2d2e; --border: #3c3c3c;
@@ -26,6 +27,7 @@
   --k: #569cd6; --s: #ce9178; --n: #b5cea8; --c: #6a9955; --t: #4ec9b0; --f: #dcdcaa; --v: #9cdcfe; --a: #d7ba7d; --h: #c586c0;
   /* contrast (themecheck --fix) */ --d-mod: #2b3f56; --d-mod-word: #344c68; --d-add: #284234; --d-del: #3c3e3e; --st-untracked: #cd635f;
   /* contrast (themecheck --fix) */ --hl-focus: rgba(255, 200, 70, .18); --hl-info: rgba(90, 160, 255, .16); --hl-warn: rgba(255, 110, 80, .18);
+  /* the occurrences of the name at the caret: quiet (themecheck) */ --occ: #204226; --occ-w: #452822;
 }
 [data-theme="monokai"] {
   --bg: #272822; --bg2: #1e1f1c; --bg3: #3e3d32; --panel: #1e1f1c; --edit: #272822; --line: #38372f; --border: #414339;
@@ -33,6 +35,7 @@
   --k: #f94b8a; --s: #e6db74; --n: #ae81ff; --c: #928f7b; --t: #66d9ef; --f: #a6e22e; --v: #fd971f; --a: #a6e22e; --h: #f94b8a;
   /* contrast (themecheck --fix) */ --d-mod: #2b3f56; --d-mod-word: #354e6a; --d-del: #3c3e3e; --st-new: #69a469; --st-untracked: #d4817e; --hl-focus: #463d24;
   /* contrast (themecheck --fix) */ --d-add: #294436; --hl-info: rgba(90, 160, 255, .16); --hl-warn: rgba(255, 110, 80, .18);
+  /* the occurrences of the name at the caret: quiet (themecheck) */ --occ: #254b2b; --occ-w: #4f2d27;
 }
 [data-theme="nord"] {
   --bg: #2e3440; --bg2: #3b4252; --bg3: #434c5e; --panel: #3b4252; --edit: #2e3440; --line: #3b4252; --border: #4c566a;
@@ -40,6 +43,7 @@
   --k: #81a1c1; --s: #a3be8c; --n: #b48ead; --c: #8b94a7; --t: #8fbcbb; --f: #88c0d0; --v: #d8dee9; --a: #ebcb8b; --h: #81a1c1;
   /* contrast (themecheck --fix) */ --d-mod: #2f455e; --d-mod-word: #385270; --d-del: #424444; --st-new: #72aa72; --st-untracked: #d68986; --hl-focus: #48433b; --hl-info: #34445d;
   /* contrast (themecheck --fix) */ --d-add: #294436; --hl-warn: rgba(255, 110, 80, .18);
+  /* the occurrences of the name at the caret: quiet (themecheck) */ --occ: #254e2b; --occ-w: #4d2d26;
 }
 [data-theme="light"] {
   --ic-folder: #a7b5c7; --ic-folder-line: #7d8b9d;
@@ -52,6 +56,7 @@
   --hl-focus: rgba(255, 190, 40, .25); --hl-focus-b: rgba(200, 140, 0, .6);
   /* contrast (themecheck --fix) */ --st-conflict: #96713d;
   /* contrast (themecheck --fix) */ --hl-info: rgba(90, 160, 255, .16); --hl-warn: rgba(255, 110, 80, .18);
+  /* the occurrences of the name at the caret: quiet (themecheck) */ --occ: #e4e2f8; --occ-w: #f6dae8;
 }
 
 * { box-sizing: border-box; }
@@ -186,7 +191,8 @@ body.dragging iframe { pointer-events: none; }
 #app .cm-cursor, #app .cm-dropCursor { border-left: 2px solid var(--fg2); }   /* #app: CodeMirror's base theme draws it black */
 .cm-matchingBracket { background: var(--match); outline: 1px solid var(--mut); }
 .cm-selectionMatch { background: var(--match); }
-.cm-occWrite { background: rgba(214, 96, 140, .32); }      /* an occurrence that writes the name (the language server's) */
+.cm-occ { background: var(--occ); }                           /* the occurrences of the name at the caret */
+.cm-occ.cm-occWrite { background: var(--occ-w); }             /* one that writes it (the language server tells) */
 .cm-searchMatch { background: var(--match); outline: 1px solid var(--a); }
 .cm-panels { background: var(--bg2); color: var(--fg); border-color: var(--border) !important; }
 .cm-panels input, .cm-panels button { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 3px; }

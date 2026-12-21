@@ -35,8 +35,8 @@ import { classHighlighter } from '@lezer/highlight';
 // (numbers are not names); then, when the editor has a source (occSource: the code service), only that symbol's -
 // the language server's, writes in their own colour, else the method it is declared in - so a local of another
 // method with the same name stays dark. A selection: its matches (CodeMirror's own).
-const occMark = Decoration.mark({ class: 'cm-selectionMatch' });
-const occWrite = Decoration.mark({ class: 'cm-selectionMatch cm-occWrite' });
+const occMark = Decoration.mark({ class: 'cm-occ' });
+const occWrite = Decoration.mark({ class: 'cm-occ cm-occWrite' });
 const occSource = Facet.define({ combine: (v) => v[0] || null });
 const occRefresh = StateEffect.define();
 const occWordAt = (state) => {

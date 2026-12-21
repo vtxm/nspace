@@ -812,7 +812,15 @@ class ThemeContrastTest(unittest.TestCase):
     def test_schemes_pass(self):
         from nspace.ide import themecheck
         bad = themecheck.check()
-        self.assertEqual(bad, [], "\n" + "\n".join(f"{b['scheme']}: --{b['text']} on --{b['back']} {b['ratio']} < {b['min']}" for b in bad))
+        self.assertEqual(bad, [], "\n" + "\n".join(f"{b['scheme']}: --{b['text']} on --{b['back']} {b['ratio']} {b['what']}" for b in bad))
+
+    def test_the_occurrences_stay_quiet(self):
+        """The occurrences of the name at the caret are always on: lit as quietly as IntelliJ's - a loud tint fails."""
+        from nspace.ide import themecheck
+        css = themecheck.CSS.read_text(encoding="utf-8") + '\n[data-theme="darcula"] { --occ: #3e4b3c; }\n'
+        self.assertIn(("darcula", "occ", "too loud"), {(b["scheme"], b["back"], b["what"]) for b in themecheck.check(css)})
+        css = themecheck.CSS.read_text(encoding="utf-8") + '\n[data-theme="light"] { --occ-w: #fefefe; }\n'
+        self.assertIn(("light", "occ-w", "too faint"), {(b["scheme"], b["back"], b["what"]) for b in themecheck.check(css)})
 
     def test_catches_the_diff_comment_case(self):
         from nspace.ide import themecheck
