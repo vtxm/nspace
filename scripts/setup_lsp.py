@@ -1,9 +1,10 @@
-"""Install the language servers nspace uses for Java and Kotlin (and a JDK for them) into <nspace data>/lsp
-(Windows: %LOCALAPPDATA%\\nspace\\lsp; Linux: ~/.local/share/nspace/lsp; see nspace/paths.py).
+"""Install the language tools nspace uses into <nspace data>/lsp (Windows: %LOCALAPPDATA%\\nspace\\lsp; Linux:
+~/.local/share/nspace/lsp; see nspace/paths.py): for Java and Kotlin their language servers (and a JDK for them), for
+TLA+ its tree-sitter grammar (pip) and tla2tools.jar (SANY, TLC; the latest release of tlaplus/tlaplus).
 
-    python scripts/setup_lsp.py              # JDK 25 if the system Java is older, Eclipse JDT LS, JetBrains Kotlin LSP
+    python scripts/setup_lsp.py              # all: JDK 25 if the system Java is older, JDT LS, Kotlin LSP, TLA+
     python scripts/setup_lsp.py --check      # report what is found
-    python scripts/setup_lsp.py --only java  # or kotlin
+    python scripts/setup_lsp.py --only java  # or kotlin, tla
 
 An existing vimconf installation (${XDG_DATA_HOME:-~/.local/share}/vimconf) is found by the language plugins as
 well, so nothing has to be downloaded twice. Kotlin LSP releases expire: run this again to move to the current one.
@@ -34,6 +35,7 @@ DEST = paths.data_dir() / "lsp"
 JDTLS_URL = "https://download.eclipse.org/jdtls/milestones/1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz"
 ADOPTIUM = "https://api.adoptium.net/v3/binary/latest/25/ga/{os}/{arch}/jdk/hotspot/normal/eclipse"
 KOTLIN_RELEASES = "https://api.github.com/repos/Kotlin/kotlin-lsp/releases/latest"
+TLA_JAR_URL = "https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar"
 KOTLIN_URL = "https://download.jetbrains.com/language-server/kotlin-server/{v}/kotlin-server-{v}{suffix}.{ext}"
 
 
@@ -168,19 +170,50 @@ def setup_kotlin(check: bool) -> None:
     (DEST / "kotlin" / ".version").write_text(version)
 
 
+def setup_tla(check: bool) -> None:
+    """TLA+: the grammar the terminal IDE highlights with (pip, into the Python nspace runs on), tla2tools.jar (SANY
+    checks a spec on save, TLC model-checks it), and Java for it (the JDK above when there is none)."""
+    try:
+        import tree_sitter_tlaplus  # noqa: F401
+        print("tla grammar: installed")
+    except ImportError:
+        print("tla grammar: not installed")
+        if not check:
+            subprocess.run([sys.executable, "-m", "pip", "install", "tree-sitter-tlaplus>=1.5,<2"], check=True)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from nspace.plugins.tla import find_jar
+    jar = find_jar({})
+    print("tla2tools.jar:", jar or "not found")
+    if check or jar:
+        return
+    data = get(TLA_JAR_URL)
+    if data[:2] != b"PK":
+        raise SystemExit("tla2tools.jar: the download is not a jar")
+    dest = DEST / "tla" / "tla2tools.jar"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".part")
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+    print("  ->", dest)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("--only", choices=["java", "kotlin"])
+    ap.add_argument("--only", choices=["java", "kotlin", "tla"])
     a = ap.parse_args()
     print("rg:", shutil.which("rg") or "not found (text search falls back to git grep; install ripgrep)")
-    if a.only != "kotlin":
+    if a.only in (None, "java"):
         setup_jdk(a.check)
         setup_java(a.check)
-    if a.only != "java":
+    if a.only in (None, "kotlin"):
         if a.only == "kotlin":
             setup_jdk(a.check)
         setup_kotlin(a.check)
+    if a.only in (None, "tla"):
+        if a.only == "tla":
+            setup_jdk(a.check)              # TLA+ tools run on Java 11+: a JDK only when there is none recent enough
+        setup_tla(a.check)
     return 0
 
 

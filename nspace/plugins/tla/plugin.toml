@@ -1,0 +1,4 @@
+name = "tla"
+title = "TLA+"
+description = "TLA+: SANY checks a spec on save, TLC model-checks it"
+version = "0.1.0"

@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -87,6 +88,10 @@ class CodeService:
             concurrent.futures.ProcessPoolExecutor(max_workers=workers) if workers > 0
             else concurrent.futures.ThreadPoolExecutor(max_workers=1))
         self._open_lock = asyncio.Lock()
+        # diagnostics from a checker that is not a language server (a plugin: TLA+'s SANY): path -> source -> items
+        self.extra_diags: dict[str, dict[str, list]] = {}
+        # called with the files the frontends saved (changed(files)): a plugin checks its own (fn(paths), may be async)
+        self.on_changed: list = []
         self._syncs: set[asyncio.Task] = set()   # every running sync (whole worktree or some paths): close() waits for them
         self._closed = False
         self._dirs: dict[str, str | None] = {}
@@ -314,15 +319,26 @@ class CodeService:
     async def _diagnostics_in(self, uri: str, items: list) -> None:
         path = uri_to_path(uri)
         if path:
-            await self.s.bus.emit("code.diagnostics", {"path": path, "items": [_diag(d) for d in items]},
+            extra = [d for x in self.extra_diags.get(_dkey(path), {}).values() for d in x]
+            await self.s.bus.emit("code.diagnostics", {"path": path, "items": [_diag(d) for d in items] + extra},
                                   source="code", persist=False)
 
     async def diagnostics(self, file: str) -> list[dict]:
         uri = path_to_uri(file)
+        extra = [d for items in self.extra_diags.get(_dkey(file), {}).values() for d in items]
         for e in self.pool.entries.values():
             if uri in e.client.diagnostics:
-                return [_diag(d) for d in e.client.diagnostics[uri]]
-        return []
+                return [_diag(d) for d in e.client.diagnostics[uri]] + extra
+        return extra
+
+    async def publish_diagnostics(self, file: str, source: str, items: list[dict]) -> None:
+        """A plugin's checker (not a language server) reports a file's problems: items as the editors take them
+        ({line, col, end_line, end_col, severity, message, source}, 1-based). They replace that source's earlier ones;
+        the editors get the file's whole list at once (code.diagnostics)."""
+        self.extra_diags.setdefault(_dkey(file), {})[source] = list(items)
+        path = uri_to_path(path_to_uri(file)) or file
+        await self.s.bus.emit("code.diagnostics", {"path": path, "items": await self.diagnostics(file)},
+                              source="code", persist=False)
 
     async def complete(self, p: dict) -> dict:
         """Completion at file:line:col (1-based, UTF-16): the language server, else names from the index."""
@@ -395,6 +411,13 @@ class CodeService:
 
     async def changed(self, files: list[str] | None = None, workspace: str | None = None) -> list[dict]:
         out = []
+        for fn in list(self.on_changed) if files else []:
+            try:
+                r = fn(list(files))
+                if inspect.isawaitable(r):
+                    asyncio.get_running_loop().create_task(r)
+            except Exception:  # noqa: BLE001
+                log.exception("a changed-files hook failed")
         if files:
             groups: dict[str, list[str]] = {}
             for f in files:
@@ -888,6 +911,10 @@ def _hover_text(c) -> str:
     if isinstance(c, list):
         return "\n\n".join(_hover_text(x) for x in c if x)
     return str(c)
+
+
+def _dkey(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
 
 
 def _diag(d: dict) -> dict:

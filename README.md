@@ -313,8 +313,9 @@ VS Code открывает плеер во вкладке рядом с реда
 
 ```
 pip install -e .[code]                 # tree-sitter (Java, Kotlin); watchfiles — в основных зависимостях
-python scripts/setup_lsp.py            # JDK 25 (если системная Java < 21), Eclipse JDT LS, JetBrains Kotlin LSP
+python scripts/setup_lsp.py            # JDK 25 (если системная Java < 21), Eclipse JDT LS, JetBrains Kotlin LSP, TLA+ (грамматика, tla2tools.jar)
 python scripts/setup_lsp.py --check    # что найдено (серверы vimconf тоже подхватываются)
+python scripts/setup_lsp.py --only tla # только TLA+: SANY проверяет спеку при сохранении, TLC — панель TLC (Analysis → TLA+: Model-Check with TLC)
 ```
 
 **Проект — любая папка.** Папка без git (или та, которой git не доверяет, например диск другого пользователя
