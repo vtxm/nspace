@@ -121,8 +121,10 @@ export function initNotes(d) {
   function onMarkClick(path, line, e, side) {
     const here = ofPath(path, side).filter((t) => lineOf(t) === line);
     if (here.length === 1) return openWin(here[0]);
-    contextMenu(here.map((t) => ({ title: `${t.kind === 'review' ? 'Review · ' : ''}${(first(t).text || where(t)).slice(0, 70)}`, run: () => openWin(t) })),
-      { x: e?.clientX || 200, y: e?.clientY || 200 });
+    const st = (t) => stOf(t).label, sv = (t) => (sevOf(t) ? ` · ${sevOf(t).label}` : '');
+    contextMenu(here.map((t) => ({ title: `${t.number ? `#${t.number} ` : ''}${t.kind === 'review' ? 'Review · ' : ''}${(first(t).text || where(t)).slice(0, 70)}`,
+      keys: `${st(t)}${sv(t)}`, run: () => openWin(t) })),
+    { x: e?.clientX || 200, y: e?.clientY || 200 }, { title: `${here.length} notes on line ${line}: open one` });
   }
 
   // ------------------------------------------------------------------ a new note: the caret's line or the selection

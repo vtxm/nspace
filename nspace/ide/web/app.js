@@ -144,20 +144,33 @@ const menusApi = {
     if (m[1][m[1].length - 1] === '-plugins') m[1].splice(m[1].length - 2, 2);
   },
 };
-function contextMenu(items, anchor) {
+// a menu at a place: the item under the mouse lit, Up / Down / Enter choose, Esc or a click elsewhere closes it;
+// opts.title: a line on top that says what is chosen (e.g. "3 notes on line 12")
+function contextMenu(items, anchor, opts = {}) {
   closeMenu();
   const el = document.createElement('div');
-  el.className = 'menu';
-  el.innerHTML = items.map((it, i) => it === '-' ? '<div class="sep"></div>'
+  el.className = 'menu ctx';
+  el.innerHTML = (opts.title ? `<div class="mh">${esc(opts.title)}</div>` : '') + items.map((it, i) => it === '-' ? '<div class="sep"></div>'
     : `<div class="mi" data-i="${i}"><span class="ck">${it.check ? '✓' : ''}</span><span class="nm">${esc(it.title)}</span><span class="ky">${esc(it.keys || '')}</span></div>`).join('');
   const r = anchor?.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor?.x || 100, bottom: anchor?.y || 100 };
   el.style.left = `${Math.min(r.left, innerWidth - 220)}px`; el.style.top = `${r.bottom}px`;
   document.body.appendChild(el);
+  const rows = [...el.querySelectorAll('.mi')];
+  let cur = -1;
+  const lit = (i) => { cur = i; rows.forEach((x, k) => x.classList.toggle('sel', k === i)); rows[i]?.scrollIntoView({ block: 'nearest' }); };
   const close = () => { el.remove(); removeEventListener('mousedown', out, true); removeEventListener('keydown', key, true); };
+  const take = (row) => { close(); try { const x = items[+row.dataset.i].run(); if (x?.catch) x.catch(fail); } catch (err) { fail(err); } };
   const out = (e) => { if (!el.contains(e.target)) close(); };
-  const key = (e) => { if (e.key === 'Escape') { close(); e.preventDefault(); e.stopPropagation(); } };
+  const key = (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') lit((cur + (e.key === 'ArrowDown' ? 1 : rows.length - 1) + (cur < 0 && e.key === 'ArrowUp' ? 1 : 0)) % rows.length);
+    else if (e.key === 'Enter' && rows[cur]) take(rows[cur]);
+    else return;
+    e.preventDefault(); e.stopPropagation();
+  };
   el.onmousedown = (e) => e.preventDefault();
-  el.onclick = (e) => { const row = e.target.closest('.mi'); if (!row) return; close(); try { const x = items[+row.dataset.i].run(); if (x?.catch) x.catch(fail); } catch (err) { fail(err); } };
+  el.onmousemove = (e) => { const row = e.target.closest('.mi'); if (row) lit(rows.indexOf(row)); };
+  el.onclick = (e) => { const row = e.target.closest('.mi'); if (row) take(row); };
   setTimeout(() => { addEventListener('mousedown', out, true); addEventListener('keydown', key, true); }, 0);
 }
 let notes = null;                 // code notes (notes.js): made once the helpers it uses are defined

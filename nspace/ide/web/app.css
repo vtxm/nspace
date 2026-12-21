@@ -352,6 +352,7 @@ body.alt-down #menubar .menu-title u { text-decoration: underline; }
 .menu .mi .ky { color: var(--mut); padding-left: 24px; font-size: calc(var(--ui-size) - 1px); }
 .menu .mi.sel { background: var(--sel); color: var(--fg2); }
 .menu .mi.off { color: var(--mut); }
+.menu .mh { padding: 3px 14px 4px 8px; color: var(--mut); font-size: calc(var(--ui-size) - 1px); border-bottom: 1px solid var(--border); margin-bottom: 2px; }
 .menu .sep { height: 1px; margin: 4px 8px; background: var(--border); }
 /* welcome and the Open dialog */
 .welcome-actions { display: flex; gap: 10px; justify-content: center; margin-top: 22px; }
