@@ -125,7 +125,25 @@ class BranchDiffView(Vertical):
             self.collapsed.symmetric_difference_update({r["rel"]})
             self.draw()
             return
-        self.app.call_later(self.app_.open_diff, r["rel"], "HEAD", self.base, self.pid)
+        self.app.call_later(self.open_file, r["rel"])
+
+    def open_file(self, rel: str):
+        """The file's diff; F7 / F6 there go on through the branch's files (in the tree's order), the chosen row with
+        them."""
+        files = [r["rel"] for r in tree_rows(self.files, set()) if not r["dir"]]
+        return self.app_.open_diff(rel, "HEAD", self.base, self.pid, files, self.show_file)
+
+    def show_file(self, rel: str):
+        """F7 / F6 went on to this file: it is the chosen row (its folders unfolded)."""
+        if not self.is_attached:
+            return
+        self.collapsed = {d for d in self.collapsed if not rel.startswith(d + "/")}
+        self.draw()
+        i = next((j for j, r in enumerate(self.rows) if not r["dir"] and r["rel"] == rel), None)
+        if i is not None:
+            ol = self.query_one("#bd-list", OptionList)
+            ol.highlighted = i
+            ol.scroll_to_highlight()
 
     def open_selected(self):
         """Ctrl+D: the chosen file's diff; on a folder, its first file's."""
@@ -133,7 +151,7 @@ class BranchDiffView(Vertical):
         i = next((j for j, r in enumerate(self.rows) if j >= (ol.highlighted or 0) and not r["dir"]), None)
         if i is not None:
             ol.highlighted = i
-            self.app.call_later(self.app_.open_diff, self.rows[i]["rel"], "HEAD", self.base, self.pid)
+            self.app.call_later(self.open_file, self.rows[i]["rel"])
 
     def ns_context(self) -> dict:
         ol = self.query_one("#bd-list", OptionList)

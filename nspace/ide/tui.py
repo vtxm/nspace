@@ -1588,6 +1588,12 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
                 return await own()
             w = w.parent
         recording = self.core.voice.get("state") == "recording"
+        from nspace.ide.tui_notes import NoteBox     # a note's window shown, the focus out of it: into that note too
+        box = getattr(self.screen, "box", None)
+        if not isinstance(box, NoteBox):
+            box = next(iter(self.screen.query("#note-inline")), None)
+        if isinstance(box, NoteBox) and box.is_attached and (box.rec or not recording):
+            return await box.on_ctrl_r()
         marks = getattr(self, "_marks", []) if recording else None
         self._marks, self._mark_last = [], ""
         try:
@@ -1637,13 +1643,18 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         if self.project:
             self.show_history()
 
-    async def open_diff(self, rel, commit=None, base=None, pid=None):
+    async def open_diff(self, rel, commit=None, base=None, pid=None, files=None, on_file=None, at="first"):
+        """A file's diff in a tab. files: the files of the list it was opened from (a branch diff, a commit's) - F7
+        past the last difference goes on to the next of them, F6 before the first to the previous one (as the
+        window and IDEA); on_file(rel): that list's panel is told which file is shown, its selection follows."""
         key = f"diff:{f'{base}..' if base else ''}{commit or 'work'}:{rel}"
         d = await self.core.git_diff(pid or self.project, rel, commit, base)
         t = self.ensure_tab(key, d["language"], "diff", os.path.basename(rel))
         t.project = pid or self.project                         # shown with that project's tabs only
         t.source = d.get("path")
         t.diff_commit, t.diff_base = commit, base
+        if files is not None:
+            t.diff_files, t.diff_on_file, t.diff_rel, t.diff_pid = list(files), on_file, rel, pid
         if t.widget is None:
             from nspace.ide.tui_notes import DiffView, diff_rows
             rows, hunks = diff_rows(d["left"], d["right"], d["left_title"], d["right_title"])
@@ -1653,7 +1664,11 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
             await sw.mount(t.widget)
             self.notes_apply()
         await self.show_tab(key)
-        self.action_next_change()
+        if t.hunks:                                   # the first difference (F6 from the next file: the last one)
+            h = t.hunks[-1] if at == "last" else t.hunks[0]
+            t.widget.scroll_to(y=max(0, h - 3), animate=False)
+            t.widget.cur = t.widget.anchor = h
+            t.widget.draw()
 
     def _diff_tab(self):
         t = self.tabs.get(self.active or "")
@@ -1661,16 +1676,44 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
 
     def action_next_change(self, d=1):
         t = self._diff_tab()
-        if not t or not t.hunks:
+        if not t:
             return
-        y = t.widget.scroll_offset.y
-        nxt = [h for h in t.hunks if (h > y + 1 if d > 0 else h < y - 1)]
+        if hasattr(t.widget, "set_cursor"):          # from the cursor row (a short diff does not scroll)
+            y = t.widget.cur
+            nxt = [h for h in t.hunks or [] if (h > y if d > 0 else h < y)]
+        else:
+            y = t.widget.scroll_offset.y
+            nxt = [h for h in t.hunks or [] if (h > y + 1 if d > 0 else h < y - 1)]
         if nxt:
+            self._diff_edge = None
             h = nxt[0] if d > 0 else nxt[-1]
             t.widget.scroll_to(y=max(0, h - 3), animate=False)
             if hasattr(t.widget, "set_cursor"):
                 t.widget.cur = t.widget.anchor = h
                 t.widget.draw()
+            return
+        # the last difference (the first): the next file of the list - the first press says where, the second goes
+        files = getattr(t, "diff_files", None) or []
+        rel = getattr(t, "diff_rel", None)
+        i = files.index(rel) if rel in files else -1
+        nb = files[i + d] if i >= 0 and 0 <= i + d < len(files) else None
+        if not nb:
+            return self.notify(f"{'Last' if d > 0 else 'First'} difference" + (" of the last file" if files and d > 0
+                               else " of the first file" if files else ""))
+        k = (t.path, d)
+        if getattr(self, "_diff_edge", None) != k:
+            self._diff_edge = k
+            return self.notify(f"{'Last' if d > 0 else 'First'} difference. Press {'F7' if d > 0 else 'F6'} again to go "
+                               f"to the {'next' if d > 0 else 'previous'} file: {nb}")
+        self._diff_edge = None
+        on_file = getattr(t, "diff_on_file", None)
+        if on_file:
+            try:
+                on_file(nb)                      # the list's selection follows
+            except Exception:  # noqa: BLE001 - its panel is gone
+                pass
+        self.run_worker(self.open_diff(nb, t.diff_commit, t.diff_base, getattr(t, "diff_pid", None), files, on_file,
+                                       "first" if d > 0 else "last"), group="diff-step")
 
     def action_prev_change(self):
         self.action_next_change(-1)
@@ -1772,13 +1815,14 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
             d = node.data if node is not None else None
             if isinstance(d, dict) and not d.get("dir", False):
                 commit, base = hv.span()
-                return await self.open_diff(d["rel"], commit, base, pid=hv.pid)
+                return await self.open_diff(d["rel"], commit, base, hv.pid, [n.data["rel"] for n in hv._leaves()],
+                                            hv.show_file)
             return self.notify("Show Diff: choose a file of the commit")
         if isinstance(f, Tree) and f.id == "tree":
             node = f.cursor_node
             d = node.data if node is not None and isinstance(node.data, dict) else None
             if d and not d.get("dir"):
-                return await self.open_diff(d["rel"])
+                return await self.commit_open_diff(d["rel"])
             return
         if isinstance(f, TextArea):
             return self.action_duplicate_line()

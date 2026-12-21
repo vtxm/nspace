@@ -396,6 +396,33 @@ class HistoryView(Vertical):
             else:
                 dst.add_leaf(g.label, data=g.data)
 
+    def _leaves(self) -> list:
+        """The files of the tree, top to bottom."""
+        out = []
+
+        def walk(n):
+            for ch in n.children:
+                if ch.allow_expand:
+                    walk(ch)
+                elif isinstance(ch.data, dict):
+                    out.append(ch)
+        walk(self.query_one("#hv-files", Tree).root)
+        return out
+
+    def show_file(self, rel: str):
+        """F7 / F6 went on to this file: the cursor on it (its folders opened), no diff opened again."""
+        if not self.is_attached:
+            return
+        node = next((n for n in self._leaves() if n.data["rel"] == rel), None)
+        if node is None:
+            return
+        p = node.parent
+        while p is not None:
+            p.expand()
+            p = p.parent
+        tree = self.query_one("#hv-files", Tree)
+        tree.call_after_refresh(lambda: tree.move_cursor(node))
+
     @on(Tree.NodeSelected, "#hv-files")
     async def _open(self, ev):
         d = ev.node.data
@@ -403,7 +430,9 @@ class HistoryView(Vertical):
             return
         commit, base = self.span()
         try:
-            await self.app_.open_diff(d["rel"], commit, base, pid=self.pid)
+            # F7 / F6 there go on through the commit's files (in the tree's order), the cursor here with them
+            await self.app_.open_diff(d["rel"], commit, base, self.pid, [n.data["rel"] for n in self._leaves()],
+                                      self.show_file)
         except Exception as e:  # noqa: BLE001
             self.app_.notify(f"Diff of {d['rel']}: {e}", severity="error")
 

@@ -240,11 +240,50 @@ class CommitMixin:
             _, ctrl, shift, chain = c
             self.commit_pick(node, "toggle" if ctrl else "range" if shift else "one")
             if chain >= 2 and d and not d["dir"] and not ctrl and not shift:
-                await self.open_diff(d["rel"])
+                await self.commit_open_diff(d["rel"])
             return True
         if d and not d["dir"]:
-            await self.open_diff(d["rel"])
+            await self.commit_open_diff(d["rel"])
         return True
+
+    def _commit_leaves(self) -> list:
+        """The changed files of the Commit view's tree, top to bottom."""
+        out = []
+
+        def walk(n):
+            for ch in n.children:
+                if isinstance(ch.data, dict) and not ch.data.get("dir"):
+                    out.append(ch)
+                walk(ch)
+        walk(self.query_one("#tree", Tree).root)
+        return out
+
+    async def commit_open_diff(self, rel: str):
+        """A changed file's diff; F7 / F6 there go on through the changed files, the selection here with them."""
+        await self.open_diff(rel, files=[n.data["rel"] for n in self._commit_leaves()], on_file=self.commit_show)
+
+    def commit_show(self, rel: str):
+        """F7 / F6 went on to this file: it is the one selected, the cursor on it."""
+        if self.left_mode != "commit":
+            return
+        node = next((n for n in self._commit_leaves() if n.data["rel"] == rel), None)
+        if node is None:
+            return
+        p = node.parent
+        while p is not None:
+            p.expand()
+            p = p.parent
+        tree = self.query_one("#tree", Tree)
+        cs = self.commit_state()
+
+        def go():
+            cs["filling"] = True                     # the cursor moved by us: no second pick from its event
+            try:
+                tree.move_cursor(node)
+            finally:
+                self.call_after_refresh(lambda: cs.update(filling=False))
+            self.commit_pick(node, "one")
+        tree.call_after_refresh(go)
 
     async def commit_key(self, ev, tree: Tree) -> bool:
         """The Commit view's keys on its tree. True: handled."""

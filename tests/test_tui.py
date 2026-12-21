@@ -603,6 +603,8 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("escape")
             await pilot.pause(0.1)
             self.assertTrue(app.query("#note-inline"))                      # the recording went, the note stayed
+            ta.focus()                                  # the focus out of the note, it still shown: into the note
+            await pilot.pause(0.1)
             await pilot.press("ctrl+r")
             await pilot.pause(0.1)
             await pilot.press("ctrl+r")
@@ -839,6 +841,7 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         sh(r, "git", "checkout", "-q", "--", "src/A.java")                    # the setUp's edit: not the branch's
         sh(r, "git", "checkout", "-q", "-b", "feature")
         (r / "src/B.java").write_text("class B {}\n")
+        (r / "src/C.java").write_text("class C {}\n")
         sh(r, "git", "add", ".")
         sh(r, "git", "commit", "-qm", "feature")
         sh(r, "git", "checkout", "-q", "main")
@@ -859,10 +862,10 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
                 if v is not None and v.rows:
                     break
                 await pilot.pause(0.05)
-            self.assertEqual([x["rel"] for x in v.files], ["src/B.java"])            # main_only.txt is main's
+            self.assertEqual([x["rel"] for x in v.files], ["src/B.java", "src/C.java"])    # main_only.txt is main's
             head = str(v.query_one("#bd-head").render())
             self.assertIn("feature → main", head)
-            self.assertIn("1 file changed", head)
+            self.assertIn("2 files changed", head)
             ol = v.query_one("#bd-list")
             ol.focus()
             ol.highlighted = next(i for i, x in enumerate(v.rows) if not x["dir"])
@@ -870,6 +873,28 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter")
             await pilot.pause(0.5)
             self.assertTrue(app.active.startswith("diff:") and app.active.endswith("src/B.java"), app.active)
+            # F7 past the last difference: said first, then the next file - and the list's row goes with it
+            await pilot.press("f7")
+            await pilot.pause(0.2)
+            self.assertTrue(app.active.endswith("src/B.java"), app.active)
+            await pilot.press("f7")
+            for _ in range(40):
+                if app.active.endswith("src/C.java"):
+                    break
+                await pilot.pause(0.05)
+            self.assertTrue(app.active.startswith("diff:") and app.active.endswith("src/C.java"), app.active)
+            await pilot.pause(0.2)
+            self.assertEqual(v.ns_context()["selected_file"], "src/C.java")
+            await pilot.press("f6")
+            await pilot.pause(0.1)
+            await pilot.press("f6")
+            for _ in range(40):
+                if app.active.endswith("src/B.java"):
+                    break
+                await pilot.pause(0.05)
+            self.assertTrue(app.active.endswith("src/B.java"), app.active)
+            await pilot.pause(0.2)
+            self.assertEqual(v.ns_context()["selected_file"], "src/B.java")
             ta = await self.open(app, pilot, "src/B.java")
             ta.focus()
             await pilot.press("ctrl+d")                                         # in the text: Duplicate Line

@@ -570,12 +570,22 @@ function drawBranchDiff() {
   if (had) tree.focus({ preventScroll: true });
   ensureVisible(el.querySelector('.row.sel'));
 }
+// the row of a file in a tree of folders that fold: its folders unfolded (collapsed: the folded ones' rel)
+function unfoldTo(collapsed, rel) {
+  for (const d of [...collapsed]) if (rel.startsWith(`${d}/`)) collapsed.delete(d);
+}
+function bdShow(rel) {
+  unfoldTo(BD.collapsed, rel);
+  BD.rows = flatTree(compactTree(pathTree(BD.files)), BD.collapsed);
+  const i = BD.rows.findIndex((x) => !x.dir && x.rel === rel);
+  if (i >= 0) { BD.sel = i; drawBranchDiff(); }
+}
 function bdOpen(i) {
   const f = BD.rows[i]; if (!f) return;
   BD.sel = i;
   if (f.dir) { BD.collapsed.has(f.rel) ? BD.collapsed.delete(f.rel) : BD.collapsed.add(f.rel); drawBranchDiff(); return; }
   drawBranchDiff();
-  openDiff(f, 'HEAD', { list: BD.rows.filter((x) => !x.dir), pid: BD.pid, base: BD.base }).catch(fail);
+  openDiff(f, 'HEAD', { list: BD.rows.filter((x) => !x.dir), pid: BD.pid, base: BD.base, onFile: bdShow }).catch(fail);
 }
 dock.register('git.diff', {
   title: 'Diff', area: 'left', description: 'the diff of this branch with another, as a pull request (Ctrl+Q, D)',
@@ -1363,14 +1373,16 @@ function commitKeys(e) {
 
 // ------------------------------------------------------------------------------------------- diff tabs
 // list: the files of the change list the diff was opened from (Commit panel, a commit in the history): F7 past the
-// last difference goes on to the next file of it, F6 before the first to the previous one, as in IDEA
-async function openDiff(node, commit, { list = null, at = 'first', replace = null, pid = null, base: baseRev = null } = {}) {
+// last difference goes on to the next file of it, F6 before the first to the previous one, as in IDEA; onFile(rel): the
+// list's panel is told which file is shown then, its selection follows (the branch diff, a commit's files)
+async function openDiff(node, commit, { list = null, at = 'first', replace = null, pid = null, base: baseRev = null, onFile = null } = {}) {
   pid = pid || S.project;             // a history's diffs are of the history's project, whichever is active now
   if (!node || node.dir) return;
   const key = `diff:${baseRev ? `${baseRev}..` : ''}${commit || 'work'}:${node.rel}`;
   const existing = S.tabs.get(key);
   if (existing) {
     if (list) existing.diffList = list;
+    if (onFile) existing.diffOnFile = onFile;
     await showTab(key);
     if (replace && replace !== key) closeTab(replace);
     if (at === 'last') existing.diff.last(); else if (replace) existing.diff.first();
@@ -1384,7 +1396,7 @@ async function openDiff(node, commit, { list = null, at = 'first', replace = nul
     onChange: () => { if (!t.dirty) { t.dirty = true; renderTabs(); } },
     onMarkClick: (side, line, e) => notes?.onMarkClick(notes.diffPath(t), line, e, side) });
   t.source = { path: d.path || null, rel: node.rel };
-  t.diffList = list; t.diffCommit = commit || null; t.diffPid = pid; t.diffBase = baseRev || null;
+  t.diffList = list; t.diffCommit = commit || null; t.diffPid = pid; t.diffBase = baseRev || null; t.diffOnFile = onFile;
   t.pane.addEventListener('contextmenu', (e) => { if (e.target.closest('.cm-content')) notes?.textMenu(t, e); });
   notes?.apply(t);
   if (replace) {                       // the same place in the tab bar as the diff it replaces
@@ -1489,7 +1501,7 @@ function diffStep(dir) {
   const k = `${t.path}:${dir}`;
   if (S.diffEdge !== k) {
     S.diffEdge = k;
-    status(`${dir > 0 ? 'Last' : 'First'} difference. Press ${dir > 0 ? 'F7' : 'F6'} again to go to the ${where}`);
+    status(`${dir > 0 ? 'Last' : 'First'} difference. Press ${dir > 0 ? 'F7' : 'F6'} again to go to ${nb ? 'the ' : ''}${where}`);
     return;
   }
   S.diffEdge = null;
@@ -1498,8 +1510,9 @@ function diffStep(dir) {
     const ci = (S.commitRows || []).findIndex((x) => x.rel === nb.rel);
     if (ci >= 0) { try { commitPick(ci, 'one'); } catch (e) { /* the panel is not shown */ } }
   }
+  try { t.diffOnFile?.(nb.rel); } catch (e) { console.error('diff list', e); }     // the list's selection follows
   status(nb.rel);
-  return openDiff(nb, t.diffCommit, { list, at: dir > 0 ? 'first' : 'last', replace: t.dirty ? null : t.path, pid: t.diffPid, base: t.diffBase });
+  return openDiff(nb, t.diffCommit, { list, at: dir > 0 ? 'first' : 'last', replace: t.dirty ? null : t.path, pid: t.diffPid, base: t.diffBase, onFile: t.diffOnFile });
 }
 
 // ------------------------------------------------------------------------------------------- bottom panel
@@ -2295,6 +2308,14 @@ async function gitHistory(path, opts = {}) {
     ftree = compactTree(pathTree(list_)); fcollapsed = new Set(); fsel = 0;
     drawFiles();
   }, 120);
+  // F7 / F6 went on to another file of the commit: it is chosen here too
+  const fshow = (rel) => {
+    if (!files.isConnected) return;
+    unfoldTo(fcollapsed, rel);
+    frows = flatTree(ftree, fcollapsed);
+    const i = frows.findIndex((x) => !x.dir && x.rel === rel);
+    if (i >= 0) { fsel = i; drawFiles(true); }
+  };
   // the files of the commit: folders as in the Commit panel; a folder row folds, a file row opens its diff
   const drawFiles = (focusSel) => {
     frows = flatTree(ftree, fcollapsed);
@@ -2307,7 +2328,7 @@ async function gitHistory(path, opts = {}) {
       el.onclick = (e) => {
         fsel = +el.dataset.i; const f = frows[fsel];
         // the list is redrawn on a click, so the browser sends no dblclick: the click count says it
-        if (e.detail >= 2 && !f.dir) { openDiff(f, range ? range.head : rows[sel].hash, { list: frows.filter((x) => !x.dir), pid, base: range?.base }); return; }
+        if (e.detail >= 2 && !f.dir) { openDiff(f, range ? range.head : rows[sel].hash, { list: frows.filter((x) => !x.dir), pid, base: range?.base, onFile: fshow }); return; }
         if (f.dir) { fcollapsed.has(f.rel) ? fcollapsed.delete(f.rel) : fcollapsed.add(f.rel); }
         drawFiles(true);
       };
@@ -2391,7 +2412,7 @@ async function gitHistory(path, opts = {}) {
     const f = frows[fsel];
     if (e.key === 'ArrowDown') fsel = Math.min(frows.length - 1, fsel + 1);
     else if (e.key === 'ArrowUp') fsel = Math.max(0, fsel - 1);
-    else if (e.key === 'Enter' && f && !f.dir) { openDiff(f, range ? range.head : rows[sel].hash, { list: frows.filter((x) => !x.dir), pid, base: range?.base }); e.preventDefault(); return; }
+    else if (e.key === 'Enter' && f && !f.dir) { openDiff(f, range ? range.head : rows[sel].hash, { list: frows.filter((x) => !x.dir), pid, base: range?.base, onFile: fshow }); e.preventDefault(); return; }
     else if ((e.key === 'Enter' || e.key === 'ArrowRight') && f?.dir && fcollapsed.has(f.rel)) fcollapsed.delete(f.rel);
     else if ((e.key === 'Enter' || e.key === 'ArrowLeft') && f?.dir && !fcollapsed.has(f.rel)) fcollapsed.add(f.rel);
     else if (e.key === 'ArrowLeft') {
@@ -2614,6 +2635,7 @@ function voiceCancel() {
 // the agent's speech only: stop it, start nothing
 function speechStop() { $('#st-speak-x').hidden = true; return call('speech_stop').catch(fail); }
 async function voiceToggle() {
+  if (notes?.winVoice(S.voice?.state === 'recording')) return;    // a note's window shown: into that note
   const marks = S.voice?.state === 'recording' ? pointing.stop() : undefined;
   try { showVoice(await call('voice_toggle', { context: viewContext(), ...(marks ? { marks } : {}) })); } catch (e) {
     const m = e.message || '';

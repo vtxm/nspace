@@ -296,12 +296,12 @@ export function initNotes(d) {
       status('The note is being recognized: it goes into Code Notes by itself');
       closeWin();
     };
+    w.voice = () => voice().catch((x) => { w.rec = false; el.classList.remove('rec'); fail(x); });
     w.onClose = () => { if (w.rec) { w.rec = false; call('voice_cancel', {}).catch(() => {}); } };
     el.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'r' || e.key === 'R' || e.code === 'KeyR')
-        && e.target.classList.contains('nw-new')) {
-        e.preventDefault(); e.stopPropagation();
-        voice().catch((x) => { w.rec = false; el.classList.remove('rec'); fail(x); });
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'r' || e.key === 'R' || e.code === 'KeyR')) {
+        e.preventDefault(); e.stopPropagation();          // anywhere in the window: into this note, not the session
+        w.voice();
         return;
       }
       if (e.key === 'Escape' && w.rec) {
@@ -497,5 +497,12 @@ export function initNotes(d) {
     status(`Note: “${d.text.slice(0, 80)}” - it waits in Code Notes until you send them`);
     load().catch(fail);
   }
-  return { load, reload, apply, applyAll, addNote, textMenu, onMarkClick, show, closeWin, diffPath, dictated };
+  // Ctrl+R while a note's window is shown (the focus anywhere, even out of it): said into that note, as its field
+  // promises - not to the agent's session. True: taken.
+  function winVoice(sessionRecording = false) {
+    if (!N.win?.voice || !N.win.el.isConnected || (sessionRecording && !N.win.rec)) return false;
+    N.win.voice();
+    return true;
+  }
+  return { load, reload, apply, applyAll, addNote, textMenu, onMarkClick, show, closeWin, diffPath, dictated, winVoice };
 }
