@@ -25,6 +25,33 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual([p["title"] for p in info["providers"]], ["JDT"])
 
 
+class JavaLaunchTest(unittest.TestCase):
+    def test_the_generated_sources_are_sources_for_jdt(self):
+        """"lsp не видит генерированные классы и светит красным": JDT LS does not build (no annotation processors run),
+        so its Gradle import gets an init script that adds the generated sources of an earlier build to the source sets;
+        the user's own gradle arguments stay."""
+        import tempfile
+        import types
+        from pathlib import Path
+        import nspace.plugins.lang_java as lj
+        got = {}
+        with tempfile.TemporaryDirectory() as d:
+            ctx = types.SimpleNamespace(config={**lj.DEFAULTS, "command": ["jdtls"],
+                                                "settings": {"import": {"gradle": {"arguments": "--offline"}}}},
+                                        log=None, name="lang_java", on_unload=lambda f: None,
+                                        service=types.SimpleNamespace(languages=types.SimpleNamespace(
+                                            register=lambda spec, owner: got.setdefault("spec", spec))))
+            lj.setup(ctx)
+            launch = got["spec"].server("/p", d)
+            args = launch.settings["java"]["import"]["gradle"]["arguments"]
+            self.assertTrue(args.startswith("--offline --init-script "), args)
+            script = Path(args.split("--init-script ", 1)[1])
+            self.assertTrue(script.is_file())
+            for part in ("generatedSourceOutputDirectory", "build/generated/sources", "kapt", "isDirectory()"):
+                self.assertIn(part, script.read_text(encoding="utf-8"))
+            self.assertIn("/jdtls/3-", launch.command[-1].replace("\\", "/"))     # a new import, once
+
+
 class ServiceLanguagesTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.svc, self.tmp = make_service()
