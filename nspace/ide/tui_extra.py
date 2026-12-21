@@ -680,11 +680,11 @@ class Extra:
             if b and b.get("hash"):
                 age = (b["time"] - lo) / (hi - lo) if hi > lo else 1
                 style = f"rgb({int(90 + 120 * age)},{int(110 + 100 * age)},{int(130 + 110 * age)})"
-                lab = "" if b["hash"] == prev else f"{_when(b['time'])[:8]} {(b.get('author') or '')[:12]}"
-                out.append(f"{lab:<22}", style=style)
+                lab = "" if b["hash"] == prev else f"{_when(b['time'])[:8]} {(b.get('author') or '')[:21]}"
+                out.append(f"{lab:<31}", style=style)
                 prev = b["hash"]
             else:
-                out.append(f"{'not committed':<22}", style="dim italic")
+                out.append(f"{'not committed':<31}", style="dim italic")
                 prev = None
             out.append(f"{i + 1:>5}  ", style="dim")
             out.append(line + "\n")

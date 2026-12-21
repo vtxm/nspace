@@ -523,7 +523,7 @@ body.dragging iframe { pointer-events: none; }
 #app .cm-gutter.cm-vcs-gutter:hover { background: color-mix(in srgb, var(--fg) 9%, transparent); }
 /* blame annotations: newer is brighter */
 #app .cm-blame-gutter .cm-gutterElement { padding: 0 8px 0 4px; }
-#app .cm-blame { font-size: .86em; white-space: nowrap; cursor: pointer; max-width: 22ch; overflow: hidden; text-overflow: ellipsis;
+#app .cm-blame { font-size: .86em; white-space: nowrap; cursor: pointer; max-width: 31ch; overflow: hidden; text-overflow: ellipsis;
   color: color-mix(in srgb, var(--fg2) calc(55% + var(--age, 0) * 45%), var(--mut)); opacity: .55; }
 #app .cm-blame.first { opacity: 1; }
 #app .cm-blame.new { color: var(--st-new); opacity: .8; }
