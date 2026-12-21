@@ -186,6 +186,7 @@ body.dragging iframe { pointer-events: none; }
 #app .cm-cursor, #app .cm-dropCursor { border-left: 2px solid var(--fg2); }   /* #app: CodeMirror's base theme draws it black */
 .cm-matchingBracket { background: var(--match); outline: 1px solid var(--mut); }
 .cm-selectionMatch { background: var(--match); }
+.cm-occWrite { background: rgba(214, 96, 140, .32); }      /* an occurrence that writes the name (the language server's) */
 .cm-searchMatch { background: var(--match); outline: 1px solid var(--a); }
 .cm-panels { background: var(--bg2); color: var(--fg); border-color: var(--border) !important; }
 .cm-panels input, .cm-panels button { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 3px; }

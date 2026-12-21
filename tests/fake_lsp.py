@@ -79,7 +79,7 @@ while True:
         send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {
             "definitionProvider": True, "referencesProvider": True, "documentSymbolProvider": True,
             "typeHierarchyProvider": True, "callHierarchyProvider": True, "implementationProvider": True,
-            "completionProvider": {"triggerCharacters": ["."]}, "hoverProvider": True}}})
+            "completionProvider": {"triggerCharacters": ["."]}, "hoverProvider": True, "documentHighlightProvider": True}}})
     elif m == "initialized":
         send({"jsonrpc": "2.0", "id": 900, "method": "workspace/configuration", "params": {"items": [{"section": "java"}]}})
         send({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "t", "value": {"kind": "begin", "title": "Indexing"}}})
@@ -95,6 +95,11 @@ while True:
         names = sorted({n for _, _, _, n, _ in decls()})
         send({"jsonrpc": "2.0", "id": mid, "result": {"isIncomplete": False, "items": [
             {"label": n, "kind": 2, "detail": "fake", "documentation": {"kind": "markdown", "value": f"doc of {n}"}} for n in names]}})
+    elif m == "textDocument/documentHighlight":         # the word's first occurrence only, written: told from the parse's
+        w = word_at(prm["textDocument"]["uri"], prm["position"])
+        p0 = prm["position"]
+        send({"jsonrpc": "2.0", "id": mid, "result": [{"range": {"start": p0, "end": {**p0, "character": p0["character"] + 1}},
+                                                       "kind": 3}] if w else []})
     elif m == "textDocument/hover":
         w = word_at(prm["textDocument"]["uri"], prm["position"])
         send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": f"**{w}** hover"}} if w else None})

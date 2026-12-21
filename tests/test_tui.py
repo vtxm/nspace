@@ -693,13 +693,30 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
                 sy = int(ta.scroll_offset.y)
                 return "".join(sg.text for sg in ta.render_line(row - sy)
                                if sg.style and sg.style.bgcolor and sg.style.bgcolor.triplet
-                               and sg.style.bgcolor.triplet.hex in ("#3e4b3c", "#e2e6f8"))
+                               and sg.style.bgcolor.triplet.hex in ("#3e4b3c", "#e2e6f8", "#5c3546", "#f6d3df"))
             self.assertEqual(lit(1), "x")
             self.assertEqual(lit(2), "xx")                           # x + x, not xy
             ta.move_cursor((3, 0))                                  # off a word
             await pilot.pause(0.2)
             self.assertIsNone(ta.occ_word)
             self.assertEqual(lit(2), "")
+            # with a source (the code service): only that symbol's occurrences, a write in its own colour
+            asked = []
+
+            async def source(line, col):
+                asked.append((line, col))
+                return {"source": "lsp", "rows": [[2, 9, 2, 10, "w"], [3, 14, 3, 15, "r"]]}
+            ta.occ_source, ta._occ_asked = source, None
+            ta.move_cursor((1, 8))
+            await pilot.pause(0.5)
+            self.assertEqual(asked, [(2, 9)])
+            self.assertEqual((lit(1), lit(2)), ("x", "x"))           # the second x of line 3 is another symbol
+            sy = int(ta.scroll_offset.y)
+            self.assertTrue(any(sg.style and sg.style.bgcolor and sg.style.bgcolor.triplet
+                                and sg.style.bgcolor.triplet.hex in ("#5c3546", "#f6d3df") for sg in ta.render_line(1 - sy)))
+            ta.move_cursor((2, 18))                                 # the other x: not in the answer - words, and asked
+            await pilot.pause(0.5)
+            self.assertEqual(asked[-1], (3, 19))
 
     async def test_tla_plus_is_highlighted(self):
         """A .tla file: TLA+ (tree-sitter-tlaplus), its definitions colored; Ctrl+/ comments with \\*."""

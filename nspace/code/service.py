@@ -409,6 +409,66 @@ class CodeService:
             out.append(f"`{decl}`  \n{r.get('container') or ''} — {r['path']}:{r['line']}")
         return {"source": "index", "markdown": "\n\n".join(out)}
 
+    async def highlight(self, p: dict) -> dict:
+        """The occurrences of the symbol at file:line:col in its file, for the editor to light: the language server's
+        (that symbol only - a local of another method with the same name is another symbol; writes told apart), else
+        the name's whole words in the method it is declared in (a name declared in the method, or not declared in the
+        file at all, as a local is: that method; declared outside it: the whole file). `text`: the editor's text, when it
+        is not saved. Rows: [line, col, end line, end col, kind] (1-based; kind "w" a write, "r" a read, "" unknown)."""
+        ws = await self.workspace_for(p["file"])
+        rel = self.rel(ws, p["file"])
+        line, col = int(p["line"]), int(p["col"])
+        text = p.get("text")
+        if text is None:
+            text = await self.file_text(ws, rel) or ""
+        lines = text.split("\n")
+        if not 0 < line <= len(lines):
+            return {"source": "none", "word": "", "rows": []}
+        s = lines[line - 1]
+        i = min(_char_index(s, col - 1), len(s))
+        word = next((m.group(0) for m in IDENT.finditer(s) if m.start() <= i <= m.end()), "")
+        if not word or word[0].isdigit():
+            return {"source": "none", "word": "", "rows": []}
+        spec = self.languages.for_path(rel)
+        if spec and p.get("lsp", True):
+            cl = await self.client(ws, spec, 0)                  # a server not started yet: the parse below meanwhile
+            if cl and cl.supports("documentHighlightProvider"):
+                try:
+                    uri = await cl.sync_document(self.abs(ws, rel), text)
+                    res = await cl.request("textDocument/documentHighlight", {
+                        "textDocument": {"uri": uri}, "position": {"line": line - 1, "character": col - 1}}, 3)
+                    if res:
+                        kinds = {2: "r", 3: "w"}
+                        rows = [[h["range"]["start"]["line"] + 1, h["range"]["start"]["character"] + 1,
+                                 h["range"]["end"]["line"] + 1, h["range"]["end"]["character"] + 1,
+                                 kinds.get(h.get("kind"), "")] for h in res]
+                        return {"source": "lsp", "word": word, "rows": sorted(rows)}
+                except LspError as e:
+                    log.info("%s highlight: %s", cl.name, e)
+        lo, hi = 1, len(lines)
+        try:
+            syms = (await self._parse([("tmp", rel, text)]))[0][1] or []
+        except Exception:  # noqa: BLE001 - no grammar: the whole file
+            syms = []
+        around = [x for x in syms if x.get("kind") == "method" and x.get("begin", 0) <= line <= x.get("end", 0)]
+        decls = [x for x in syms if x.get("name") == word]
+        for m in sorted(around, key=lambda x: x["end"] - x["begin"]):      # the innermost the name is declared in
+            if decls and all(m["begin"] <= x["line"] <= m["end"] for x in decls):
+                lo, hi = m["begin"], m["end"]
+                break
+        else:
+            if around and not decls:                                       # a local (not in the index): its method
+                m = max(around, key=lambda x: x["begin"])
+                lo, hi = m["begin"], m["end"]
+        rx = re.compile(rf"(?<![\w$]){re.escape(word)}(?![\w$])")
+        rows = []
+        for n in range(lo, hi + 1):
+            for m in rx.finditer(lines[n - 1]):
+                rows.append([n, m.start() + 1, n, m.end() + 1, ""])
+                if len(rows) >= 5000:
+                    break
+        return {"source": "scope" if (lo, hi) != (1, len(lines)) else "text", "word": word, "rows": rows}
+
     async def changed(self, files: list[str] | None = None, workspace: str | None = None) -> list[dict]:
         out = []
         for fn in list(self.on_changed) if files else []:

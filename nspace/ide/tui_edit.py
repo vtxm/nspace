@@ -45,19 +45,73 @@ class CodeArea(TextArea):
     def on_mount(self):
         use_editor_theme(self)
 
-    # the word at the caret: every occurrence of it in the file lit (whole words), as the window does
+    # the name at the caret: its every occurrence lit, as the window does. At once its whole words; then, when the editor
+    # has a source (occ_source: the code service), only that symbol's - the language server's, writes in their own
+    # colour, else the method it is declared in - so a local of another method with the same name stays dark
     occ_word: str | None = None
+    occ_source = None                     # async (line, col) 1-based -> {"source", "rows": [[l, c, el, ec, kind]]}
     _occ_re = None
+    _occ_exact: dict | None = None        # {"edits", "word", "lines": {row: [(c0, c1, kind)]}, "at": {(row, c0)}}
+    _occ_state = None
+    _occ_asked = None
+    _occ_timer = None
+    _edits = 0
+
+    def edit(self, edit):
+        self._edits += 1
+        return super().edit(edit)
+
+    def _undo_batch(self, edits):
+        self._edits += 1
+        return super()._undo_batch(edits)
+
+    def _redo_batch(self, edits):
+        self._edits += 1
+        return super()._redo_batch(edits)
 
     def watch_selection(self, old, new) -> None:
         w = self._word_at_caret()
-        if w != self.occ_word:
-            self.occ_word = w
-            self._occ_re = re.compile(rf"(?<![\w$]){re.escape(w)}(?![\w$])") if w else None
+        word = w[0] if w else None
+        ex = self._occ_exact
+        exact = bool(w and ex and ex["edits"] == self._edits and ex["word"] == word and (self.selection.end[0], w[1]) in ex["at"])
+        if word != self.occ_word:
+            self._occ_re = re.compile(rf"(?<![\w$]){re.escape(word)}(?![\w$])") if word else None
+        self.occ_word = word
+        if (word, exact) != self._occ_state:
+            self._occ_state = (word, exact)
             self._line_cache.clear()
             self.refresh()
+        if w and not exact and self.selection.start == self.selection.end:
+            self._ask(self.selection.end[0], w[1], word)
 
-    def _word_at_caret(self) -> str | None:
+    def _ask(self, row: int, start: int, word: str) -> None:
+        key = (self._edits, row, start)
+        if self.occ_source is None or key == self._occ_asked:
+            return
+        self._occ_asked = key
+        if self._occ_timer:
+            self._occ_timer.stop()
+        col = self.selection.end[1]
+        self._occ_timer = self.set_timer(0.12, lambda: self.run_worker(self._fetch(key, row, col, word), group="occ",
+                                                                        exclusive=True))
+
+    async def _fetch(self, key, row: int, col: int, word: str) -> None:
+        try:
+            res = await self.occ_source(row + 1, col + 1)
+        except Exception:  # noqa: BLE001 - no service: the words stay
+            return
+        if self._edits != key[0] or not res or res.get("source") == "none" or not res.get("rows"):
+            return
+        lines: dict[int, list] = {}
+        for l0, c0, l1, c1, kind in res["rows"]:
+            if l0 == l1:
+                lines.setdefault(l0 - 1, []).append((c0 - 1, c1 - 1, kind))
+        self._occ_exact = {"edits": key[0], "word": word, "lines": lines,
+                           "at": {(r, c0) for r, xs in lines.items() for c0, _, _ in xs}}
+        self.watch_selection(self.selection, self.selection)
+
+    def _word_at_caret(self) -> tuple[str, int] | None:
+        """The name at the caret and where it starts; a selection: itself when it is one word."""
         sel = self.selection
         r, c = sel.end
         try:
@@ -67,11 +121,11 @@ class CodeArea(TextArea):
         if sel.start != sel.end:                 # a selection: lit only when it is one word
             (r0, c0), (r1, c1) = sorted([sel.start, sel.end])
             t = line[c0:c1] if r0 == r1 else ""
-            return t if WORD.fullmatch(t or "") and len(t) >= 2 else None
+            return (t, c0) if WORD.fullmatch(t or "") and len(t) >= 2 else None
         for m in WORD.finditer(line):
             if m.start() <= c <= m.end():
                 t = m.group(0)
-                return None if t.isdigit() else t
+                return None if t.isdigit() else (t, m.start())
         return None
 
     def _occurrences(self, strip, y: int):
@@ -83,7 +137,10 @@ class CodeArea(TextArea):
             text = self.document.get_line(line)
         except (IndexError, AttributeError):
             return strip
-        hits = list(self._occ_re.finditer(text))
+        if self._occ_state and self._occ_state[1]:          # the symbol's own occurrences
+            hits = self._occ_exact["lines"].get(line, [])
+        else:
+            hits = [(m.start(), m.end(), "") for m in self._occ_re.finditer(text)]
         if not hits:
             return strip
         offs = [0, *self.wrapped_document.get_offsets(line)] if section else [0]
@@ -91,22 +148,24 @@ class CodeArea(TextArea):
         tab = self.indent_width or 4
         w, sx = self.gutter_width, (0 if self.soft_wrap else int(self.scroll_offset.x))
         cells = []
-        for m in hits:
-            if m.end() <= start or (section + 1 < len(offs) and m.start() >= offs[section + 1]):
+        for h0, h1, kind in hits:
+            if h1 <= start or (section + 1 < len(offs) and h0 >= offs[section + 1]):
                 continue
-            a = cell_len(text[start:max(start, m.start())].expandtabs(tab))
-            b = cell_len(text[start:m.end()].expandtabs(tab))
+            a = cell_len(text[start:max(start, h0)].expandtabs(tab))
+            b = cell_len(text[start:h1].expandtabs(tab))
             a, b = max(w, w + a - sx), min(strip.cell_length, w + b - sx)
             if b > a:
-                cells.append((a, b))
+                cells.append((a, b, kind))
         if not cells:
             return strip
         bg = self.rich_style.bgcolor
         dark = bg is None or sum(bg.get_truecolor()) < 384
         lit = Style(bgcolor="#3e4b3c" if dark else "#e2e6f8")
+        wlit = Style(bgcolor="#5c3546" if dark else "#f6d3df")          # a write (the language server tells it)
         parts, at = [], 0
-        for a, b in cells:
-            parts += [strip.crop(at, a), Strip(Segment.apply_style(list(strip.crop(a, b)), post_style=lit))]
+        for a, b, kind in cells:
+            st = wlit if kind == "w" else lit
+            parts += [strip.crop(at, a), Strip(Segment.apply_style(list(strip.crop(a, b)), post_style=st))]
             at = b
         parts.append(strip.crop(at, strip.cell_length))
         return Strip.join(parts)

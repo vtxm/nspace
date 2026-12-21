@@ -217,6 +217,16 @@ class CodeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([i["label"] for i in c["items"]], ["helper"])
         h = await self.code.hover({"file": f, "line": 1, "col": 22})
         self.assertIn("class Base", h["markdown"])
+        # occurrences without a server: a local in its method only (another method's same name is not it), a field
+        # in the whole file
+        await self.code.overlay(f, "class Child extends Base {\n  int n;\n  void a() { int k = n; k++; }\n"
+                                   "  void b() { int k = 0; n = k; }\n}\n")
+        o = await self.code.highlight({"file": f, "line": 3, "col": 18})            # k in a()
+        self.assertEqual((o["source"], o["word"], [r[:2] for r in o["rows"]]), ("scope", "k", [[3, 18], [3, 25]]))
+        o = await self.code.highlight({"file": f, "line": 3, "col": 22})            # n: the field
+        self.assertEqual([r[:2] for r in o["rows"]], [[2, 7], [3, 22], [4, 25]])
+        self.assertEqual((await self.code.highlight({"file": f, "line": 4, "col": 22}))["rows"], [])   # on 0
+        await self.code.overlay(f, "class Child extends Base {\n  void run(int y) { hel }\n  void helper() {}\n}\n")
         # with the server: its items, its hover, its diagnostics as events
         self.s.languages.register(LanguageSpec("java", (".java",), "java", ("tree_sitter_java", "language"),
                                                lambda root, data: ServerLaunch([sys.executable, FAKE])), "test")
@@ -228,6 +238,8 @@ class CodeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c["items"][0]["kind"], "method")
         h = await self.code.hover({"file": f, "line": 1, "col": 22})
         self.assertEqual(h, {"source": "lsp", "markdown": "**Base** hover"})
+        o = await self.code.highlight({"file": f, "line": 1, "col": 22})            # the server's, its kinds
+        self.assertEqual(o, {"source": "lsp", "word": "Base", "rows": [[1, 22, 1, 23, "w"]]})
         await self.code.overlay(f, "class Child extends Base {\n  void oops() {}\n}\n")   # typing reaches the server
         for _ in range(100):
             if got and got[-1]["items"]:

@@ -99,7 +99,7 @@ class LspClient:
                 "synchronization": {"didSave": True, "dynamicRegistration": False},
                 "definition": {"linkSupport": True}, "declaration": {"linkSupport": True},
                 "implementation": {"linkSupport": True}, "typeDefinition": {"linkSupport": True},
-                "references": {}, "hover": {"contentFormat": ["markdown", "plaintext"]},
+                "references": {}, "documentHighlight": {}, "hover": {"contentFormat": ["markdown", "plaintext"]},
                 "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
                 "typeHierarchy": {}, "callHierarchy": {},
                 "completion": {"completionItem": {"snippetSupport": False, "documentationFormat": ["markdown", "plaintext"],

@@ -1193,6 +1193,15 @@ class IdeCore(NotesMixin):
             return {"markdown": ""}
         return await self.service.post("/api/code/hover", {"file": norm(file), "line": line, "col": col})
 
+    async def highlight(self, file: str, line: int, col: int, text: str | None = None) -> dict:
+        """The occurrences of the symbol at the caret in its file (the service: its language server, else its method)."""
+        if not self.service or not self.service.connected:
+            return {"source": "none", "rows": []}
+        body = {"file": norm(file), "line": line, "col": col}
+        if text is not None:
+            body["text"] = text
+        return await self.service.post("/api/code/highlight", body)
+
     async def diagnostics(self, file: str) -> list:
         if not self.service or not self.service.connected:
             return []

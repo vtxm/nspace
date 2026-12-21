@@ -713,6 +713,7 @@ async function loadTab(t) {
       linkAt: async (word, pos) => !!((await definitionAt(t, pos, word)).rows || []).some((r) => r.path || r.abs_path),
       complete: (p) => (S.svc?.state === 'connected' ? call('complete', { file: t.path, ...p }) : null),
       hover: async (p) => (S.svc?.state === 'connected' ? (await call('hover', { file: t.path, ...p })).markdown : ''),
+      highlight: (p) => (S.svc?.state === 'connected' ? call('highlight', { file: t.path, ...p, text: t.dirty ? t.editor.text() : undefined }) : null),
       onGutterMenu: (line, e, on) => contextMenu([
         on ? { title: 'Close Annotations', run: () => t.editor.setBlame(null) }
            : { title: 'Annotate with Git Blame', run: () => blame(t) },

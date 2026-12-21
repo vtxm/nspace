@@ -31,30 +31,69 @@ const docField = StateField.define({
 import { classHighlighter } from '@lezer/highlight';
 
 // ------------------------------------------------------------------------------------------- languages (lazy)
-// the name at the caret: its every occurrence in the visible lines lit (whole words; numbers are not names), as the
-// terminal does; a selection: its matches (CodeMirror's own, for a selection of more than a word too)
+// the name at the caret: its every occurrence lit, as the terminal does. At once its whole words in the visible lines
+// (numbers are not names); then, when the editor has a source (occSource: the code service), only that symbol's -
+// the language server's, writes in their own colour, else the method it is declared in - so a local of another
+// method with the same name stays dark. A selection: its matches (CodeMirror's own).
 const occMark = Decoration.mark({ class: 'cm-selectionMatch' });
-const occWord = (state) => {
+const occWrite = Decoration.mark({ class: 'cm-selectionMatch cm-occWrite' });
+const occSource = Facet.define({ combine: (v) => v[0] || null });
+const occRefresh = StateEffect.define();
+const occWordAt = (state) => {
   const r = state.selection.main;
   if (!r.empty) return null;
   const w = state.wordAt(r.head);
   const t = w && state.sliceDoc(w.from, w.to);
-  return t && !/^\d/.test(t) && t.length <= 200 ? t : null;
+  return t && !/^\d/.test(t) && t.length <= 200 ? { from: w.from, to: w.to, text: t } : null;
 };
 const occPlugin = ViewPlugin.fromClass(class {
-  constructor(view) { this.word = null; this.decorations = this.build(view); }
-  update(u) { if (u.selectionSet || u.docChanged || u.viewportChanged) this.decorations = this.build(u.view); }
+  constructor(view) { this.exact = null; this.asked = null; this.timer = 0; this.decorations = this.build(view); }
+  update(u) {
+    if (u.selectionSet || u.docChanged || u.viewportChanged || u.transactions.some((tr) => tr.effects.some((e) => e.is(occRefresh)))) {
+      this.decorations = this.build(u.view);
+    }
+  }
+  destroy() { clearTimeout(this.timer); }
   build(view) {
-    const t = occWord(view.state);
-    this.word = t;
-    if (!t) return Decoration.none;
-    const re = new RegExp(`(?<![\\p{L}\\p{N}_$])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_$])`, 'gu');
+    const st = view.state, w = occWordAt(st);
+    this.word = w && w.text;
+    if (!w) return Decoration.none;
+    const ex = this.exact;
+    if (ex && ex.doc === st.doc && ex.word === w.text && ex.ranges.some((r) => r.from === w.from && r.to === w.to)) {
+      return Decoration.set(ex.ranges.map((r) => (r.kind === 'w' ? occWrite : occMark).range(r.from, r.to)), true);
+    }
+    this.ask(view, w);
+    const re = new RegExp(`(?<![\\p{L}\\p{N}_$])${w.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_$])`, 'gu');
     const out = [];
     for (const { from, to } of view.visibleRanges) {
-      const text = view.state.sliceDoc(from, to);
-      for (const m of text.matchAll(re)) { out.push(occMark.range(from + m.index, from + m.index + t.length)); if (out.length > 2000) break; }
+      const text = st.sliceDoc(from, to);
+      for (const m of text.matchAll(re)) { out.push(occMark.range(from + m.index, from + m.index + w.text.length)); if (out.length > 2000) break; }
     }
     return Decoration.set(out);
+  }
+  ask(view, w) {
+    const src = view.state.facet(occSource);
+    const doc = view.state.doc;
+    if (!src || (this.asked && this.asked.doc === doc && this.asked.from === w.from)) return;
+    this.asked = { doc, from: w.from };
+    clearTimeout(this.timer);
+    this.timer = setTimeout(async () => {
+      const st = view.state;
+      if (st.doc !== doc) return;
+      const line = doc.lineAt(w.from);
+      let res = null;
+      try { res = await src({ line: line.number, col: view.state.selection.main.head - line.from + 1 }); } catch { res = null; }
+      if (view.state.doc !== doc || !res || !res.rows || !res.rows.length || res.source === 'none') return;
+      const ranges = [];
+      for (const [l, c, el, ec, kind] of res.rows) {
+        if (l < 1 || el > doc.lines) continue;
+        const from = Math.min(doc.line(l).from + c - 1, doc.line(l).to), to = Math.min(doc.line(el).from + ec - 1, doc.line(el).to);
+        if (to > from) ranges.push({ from, to, kind });
+      }
+      ranges.sort((a, b) => a.from - b.from);
+      this.exact = { doc, word: w.text, ranges };
+      view.dispatch({ effects: occRefresh.of(null) });
+    }, 120);
   }
 }, { decorations: (v) => v.decorations });
 const occurrences = [occPlugin, highlightSelectionMatches({ minSelectionLength: 2 })];
@@ -512,7 +551,7 @@ export class Editor {
           syntaxHighlighting(classHighlighter), bracketMatching(), closeBrackets(),
           autocompletion({ activateOnTyping: true, override: [lspSource, wordSource], maxRenderedOptions: 80 }),
           lintGutter(), hover, docField,
-          rectangularSelection(), crosshairCursor(), highlightActiveLine(), selClass, occurrences, search({ top: true }),
+          rectangularSelection(), crosshairCursor(), highlightActiveLine(), selClass, occurrences, opts.highlight ? occSource.of(opts.highlight) : [], search({ top: true }),
           indentUnit.of('    '), EditorState.tabSize.of(4),
           keymap.of([...(opts.keys || []), ...ideKeys, ...closeBracketsKeymap, ...base, ...searchKeymap, ...historyKeymap,
             ...foldKeymap, ...completionKeymap, indentWithTab]),

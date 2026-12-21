@@ -709,6 +709,8 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
                                           soft_wrap=is_markdown(path, f["language"]),          # Markdown: wrapped
                                           read_only=bool(f.get("readonly")), tab_behavior="indent")
                 self.set_language(ta, f["language"])
+                ta.occ_source = lambda line, col, t=t, ta=ta: self.core.highlight(t.path, line, col,
+                                                                                  ta.text if t.dirty else None)
                 t.widget = ta
             await sw.mount(t.widget)
         prev = self.tabs.get(self.active or "")

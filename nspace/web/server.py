@@ -467,6 +467,9 @@ def make_app(service) -> web.Application:
     async def code_complete(req):
         return _json(await code().complete(await _body(req)))
 
+    async def code_highlight(req):
+        return _json(await code().highlight(await _body(req)))
+
     async def code_hover(req):
         return _json(await code().hover(await _body(req)))
 
@@ -485,6 +488,7 @@ def make_app(service) -> web.Application:
     r.add_post("/api/code/complete", code_complete)
     r.add_post("/api/shutdown", shutdown)
     r.add_post("/api/code/hover", code_hover)
+    r.add_post("/api/code/highlight", code_highlight)
     r.add_get("/api/code/diagnostics", code_diagnostics)
 
     if collector:
