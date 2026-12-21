@@ -456,6 +456,9 @@ def cmd_ide(a) -> int:
             print('Pin it: Start → "nspace IDE" → right click → Pin to taskbar (Windows does not let programs pin themselves).')
         return 0
     service = ide_uses_service(a)
+    if not a.serve:                                # what this machine lacks: installed meanwhile (scripts/setup.py)
+        from nspace.ide.launch import setup_in_background
+        setup_in_background()
     if a.tui:
         from nspace.ide.tui import run
         return run(a.paths, service=service)

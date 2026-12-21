@@ -60,12 +60,38 @@ def gui_main(argv: list[str] | None = None) -> int:
     ap.add_argument("paths", nargs="*")
     ap.add_argument("--window", default="auto", choices=["auto", "webview", "browser"])
     a = ap.parse_args(argv)
+    setup_in_background()
     try:
         return main(a.paths, window=a.window)
     except Exception:  # noqa: BLE001
         logging.exception("nspace ide")
         _error_box("nspace IDE could not start; see the log: " + str(_log_hint()))
         return 1
+
+
+def setup_in_background() -> None:
+    """What this machine lacks (language servers, TLA+ tools, a JDK...) is installed while the IDE runs: scripts/setup.py
+    in a process of its own, no window, its output in the log folder's setup.log. Only the missing is installed; with
+    everything there it ends at once without the network. Not from an installed package (no scripts/ beside it) and
+    not with NSPACE_NO_SETUP set."""
+    from pathlib import Path
+
+    from nspace import paths
+    script = Path(__file__).resolve().parents[2] / "scripts" / "setup.py"
+    if os.environ.get("NSPACE_NO_SETUP") or not script.is_file():
+        return
+    try:
+        log_dir = paths.log_dir()
+        log_dir.mkdir(parents=True, exist_ok=True)
+        out = open(log_dir / "setup.log", "a", encoding="utf-8")  # noqa: SIM115 - the child keeps it
+        py = sys.executable
+        if py.lower().endswith("pythonw.exe"):
+            py = py[:-len("pythonw.exe")] + "python.exe"
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+        subprocess.Popen([py, str(script), "--quiet"], stdout=out, stderr=out, stdin=subprocess.DEVNULL, **kw)
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger("nspace.ide").exception("setup")
 
 
 def _log_hint():

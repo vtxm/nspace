@@ -5,6 +5,9 @@ TLA+ its tree-sitter grammar (pip) and tla2tools.jar (SANY, TLC; the latest rele
     python scripts/setup_lsp.py              # all: JDK 25 if the system Java is older, JDT LS, Kotlin LSP, TLA+
     python scripts/setup_lsp.py --check      # report what is found
     python scripts/setup_lsp.py --only java  # or kotlin, tla
+    python scripts/setup_lsp.py --update     # also move Kotlin LSP to its current release (it expires)
+
+Only what is missing is installed: what is there is left as is, and nothing is downloaded when all is there.
 
 An existing vimconf installation (${XDG_DATA_HOME:-~/.local/share}/vimconf) is found by the language plugins as
 well, so nothing has to be downloaded twice. Kotlin LSP releases expire: run this again to move to the current one.
@@ -84,13 +87,14 @@ def osarch() -> tuple[str, str]:
     return sysname, arch
 
 
-def setup_jdk(check: bool) -> None:
+def setup_jdk(check: bool, need: int = 21) -> None:
+    """A JDK into <data>/lsp/jdk when there is no Java `need`+ (JDT LS and Kotlin LSP: 21; TLA+ tools: 11)."""
     system_java = shutil.which("java")
     v = java_version(system_java) if system_java else 0
     jdk = DEST / "jdk"
     have = (jdk / "bin" / ("java.exe" if os.name == "nt" else "java")).exists()
     print(f"java: system {v or 'none'}, bundled {'yes' if have else 'no'}")
-    if check or v >= 21 or have:
+    if check or v >= need or have:
         return
     o, a = osarch()
     unpack(get(ADOPTIUM.format(os=o, arch=a)), jdk, strip=True)
@@ -112,12 +116,12 @@ def setup_java(check: bool) -> None:
     unpack(get(JDTLS_URL), DEST / "jdtls")
 
 
-def setup_kotlin(check: bool) -> None:
+def setup_kotlin(check: bool, update: bool = False) -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from nspace.plugins.lang_kotlin import find_server
     cmd = find_server({})
     print("kotlin lsp:", " ".join(cmd) if cmd else "not found")
-    if check:
+    if check or (cmd and not update):           # there: kept (--update moves it to the current release)
         return
     rel = json.loads(get(KOTLIN_RELEASES))
     version = rel["tag_name"].rsplit("/v", 1)[-1].lstrip("v")
@@ -197,11 +201,12 @@ def setup_tla(check: bool) -> None:
     print("  ->", dest)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--only", choices=["java", "kotlin", "tla"])
-    a = ap.parse_args()
+    ap.add_argument("--update", action="store_true", help="Kotlin LSP: the current release even when one is there")
+    a = ap.parse_args(argv)
     print("rg:", shutil.which("rg") or "not found (text search falls back to git grep; install ripgrep)")
     if a.only in (None, "java"):
         setup_jdk(a.check)
@@ -209,10 +214,10 @@ def main() -> int:
     if a.only in (None, "kotlin"):
         if a.only == "kotlin":
             setup_jdk(a.check)
-        setup_kotlin(a.check)
+        setup_kotlin(a.check, a.update)
     if a.only in (None, "tla"):
         if a.only == "tla":
-            setup_jdk(a.check)              # TLA+ tools run on Java 11+: a JDK only when there is none recent enough
+            setup_jdk(a.check, need=11)     # TLA+ tools run on Java 11+: a JDK only when there is none
         setup_tla(a.check)
     return 0
 

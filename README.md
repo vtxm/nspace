@@ -312,6 +312,8 @@ VS Code открывает плеер во вкладке рядом с реда
 в локальном сервисе (full или collector).
 
 ```
+python scripts/setup.py                # всё, чего на машине нет (пакеты, ripgrep, JDK, серверы, TLA+); есть всё — без сети.
+                                       # nspace-ide.cmd / nspace-tui.cmd и сама IDE при старте запускают его сами
 pip install -e .[code]                 # tree-sitter (Java, Kotlin); watchfiles — в основных зависимостях
 python scripts/setup_lsp.py            # JDK 25 (если системная Java < 21), Eclipse JDT LS, JetBrains Kotlin LSP, TLA+ (грамматика, tla2tools.jar)
 python scripts/setup_lsp.py --check    # что найдено (серверы vimconf тоже подхватываются)
