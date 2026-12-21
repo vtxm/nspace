@@ -4,7 +4,7 @@
 import { EditorState, Compartment, StateEffect, StateField, EditorSelection, RangeSet, Facet } from '@codemirror/state';
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, Decoration,
-  WidgetType, gutter, GutterMarker, highlightSpecialChars, rectangularSelection, crosshairCursor, dropCursor,
+  WidgetType, gutter, GutterMarker, highlightSpecialChars, rectangularSelection, crosshairCursor, dropCursor, ViewPlugin,
 } from '@codemirror/view';
 import {
   defaultKeymap, history, historyKeymap, indentWithTab, copyLineDown, deleteLine, moveLineUp, moveLineDown,
@@ -31,6 +31,33 @@ const docField = StateField.define({
 import { classHighlighter } from '@lezer/highlight';
 
 // ------------------------------------------------------------------------------------------- languages (lazy)
+// the name at the caret: its every occurrence in the visible lines lit (whole words; numbers are not names), as the
+// terminal does; a selection: its matches (CodeMirror's own, for a selection of more than a word too)
+const occMark = Decoration.mark({ class: 'cm-selectionMatch' });
+const occWord = (state) => {
+  const r = state.selection.main;
+  if (!r.empty) return null;
+  const w = state.wordAt(r.head);
+  const t = w && state.sliceDoc(w.from, w.to);
+  return t && !/^\d/.test(t) && t.length <= 200 ? t : null;
+};
+const occPlugin = ViewPlugin.fromClass(class {
+  constructor(view) { this.word = null; this.decorations = this.build(view); }
+  update(u) { if (u.selectionSet || u.docChanged || u.viewportChanged) this.decorations = this.build(u.view); }
+  build(view) {
+    const t = occWord(view.state);
+    this.word = t;
+    if (!t) return Decoration.none;
+    const re = new RegExp(`(?<![\\p{L}\\p{N}_$])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_$])`, 'gu');
+    const out = [];
+    for (const { from, to } of view.visibleRanges) {
+      const text = view.state.sliceDoc(from, to);
+      for (const m of text.matchAll(re)) { out.push(occMark.range(from + m.index, from + m.index + t.length)); if (out.length > 2000) break; }
+    }
+    return Decoration.set(out);
+  }
+}, { decorations: (v) => v.decorations });
+const occurrences = [occPlugin, highlightSelectionMatches({ minSelectionLength: 2 })];
 const stream = (p, name) => () => p().then((m) => StreamLanguage.define(m[name]));
 const LANGS = {
   java: () => import('@codemirror/lang-java').then((m) => m.java()),
@@ -485,7 +512,7 @@ export class Editor {
           syntaxHighlighting(classHighlighter), bracketMatching(), closeBrackets(),
           autocompletion({ activateOnTyping: true, override: [lspSource, wordSource], maxRenderedOptions: 80 }),
           lintGutter(), hover, docField,
-          rectangularSelection(), crosshairCursor(), highlightActiveLine(), selClass, highlightSelectionMatches(), search({ top: true }),
+          rectangularSelection(), crosshairCursor(), highlightActiveLine(), selClass, occurrences, search({ top: true }),
           indentUnit.of('    '), EditorState.tabSize.of(4),
           keymap.of([...(opts.keys || []), ...ideKeys, ...closeBracketsKeymap, ...base, ...searchKeymap, ...historyKeymap,
             ...foldKeymap, ...completionKeymap, indentWithTab]),
@@ -852,7 +879,7 @@ export async function createMerge(parent, { left, right, language, editable = fa
   // as in the editor: Alt-Up/Down are the app's (previous / next method), not CodeMirror's move line
   const keys = defaultKeymap.filter((k) => !['Alt-ArrowUp', 'Alt-ArrowDown', 'Mod-Alt-ArrowUp', 'Mod-Alt-ArrowDown'].includes(k.key));
   const common = [lineNumbers(), highlightSpecialChars(), drawSelection(), syntaxHighlighting(classHighlighter), ext, highlightActiveLine(), selClass,
-    highlightSelectionMatches(), search({ top: true }), highlightField, marksField, inlineField];
+    occurrences, search({ top: true }), highlightField, marksField, inlineField];
   const mv = new MergeView({
     parent,
     a: { doc: left, extensions: [...common, threadsGutter((l, e) => onMarkClick && onMarkClick('a', l, e)), focusOf('a'), chunkKinds(getChunks, 'a'), EditorState.readOnly.of(true), keymap.of([...searchKeymap, ...keys])] },

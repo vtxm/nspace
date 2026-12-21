@@ -679,6 +679,28 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(os.path.basename(app.active), "A.java")
             self.assertEqual(app.active_editor().cursor_location[0], 3)
 
+    async def test_the_word_at_the_caret_is_lit_everywhere_in_the_file(self):
+        """The caret on a name: its every occurrence lit (whole words only), as the window does; off a word: none."""
+        (self.repo / "src/A.java").write_text("class A {\n    int x;\n    int xy = x + x;\n}\n")
+        app = await self.app()
+        async with app.run_test(size=(120, 30)) as pilot:
+            ta = await self.open(app, pilot)
+            ta.move_cursor((1, 8))                                  # on x
+            await pilot.pause(0.2)
+            self.assertEqual(ta.occ_word, "x")
+
+            def lit(row):
+                sy = int(ta.scroll_offset.y)
+                return "".join(sg.text for sg in ta.render_line(row - sy)
+                               if sg.style and sg.style.bgcolor and sg.style.bgcolor.triplet
+                               and sg.style.bgcolor.triplet.hex in ("#3e4b3c", "#e2e6f8"))
+            self.assertEqual(lit(1), "x")
+            self.assertEqual(lit(2), "xx")                           # x + x, not xy
+            ta.move_cursor((3, 0))                                  # off a word
+            await pilot.pause(0.2)
+            self.assertIsNone(ta.occ_word)
+            self.assertEqual(lit(2), "")
+
     async def test_tla_plus_is_highlighted(self):
         """A .tla file: TLA+ (tree-sitter-tlaplus), its definitions colored; Ctrl+/ comments with \\*."""
         try:

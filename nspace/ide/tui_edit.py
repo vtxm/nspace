@@ -5,16 +5,21 @@ from __future__ import annotations
 import re
 from typing import Callable
 
+from rich.cells import cell_len
+from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import OptionList, TextArea
+from textual.strip import Strip
 from textual.widgets.option_list import Option
 
 OPEN = {"{": "}", "(": ")", "[": "]"}
 CLOSE = set(OPEN.values())
+WORD = re.compile(r"[\w$]+")
 
 
 _THEME = None
@@ -39,6 +44,72 @@ class CodeArea(TextArea):
 
     def on_mount(self):
         use_editor_theme(self)
+
+    # the word at the caret: every occurrence of it in the file lit (whole words), as the window does
+    occ_word: str | None = None
+    _occ_re = None
+
+    def watch_selection(self, old, new) -> None:
+        w = self._word_at_caret()
+        if w != self.occ_word:
+            self.occ_word = w
+            self._occ_re = re.compile(rf"(?<![\w$]){re.escape(w)}(?![\w$])") if w else None
+            self._line_cache.clear()
+            self.refresh()
+
+    def _word_at_caret(self) -> str | None:
+        sel = self.selection
+        r, c = sel.end
+        try:
+            line = self.document.get_line(r)
+        except IndexError:
+            return None
+        if sel.start != sel.end:                 # a selection: lit only when it is one word
+            (r0, c0), (r1, c1) = sorted([sel.start, sel.end])
+            t = line[c0:c1] if r0 == r1 else ""
+            return t if WORD.fullmatch(t or "") and len(t) >= 2 else None
+        for m in WORD.finditer(line):
+            if m.start() <= c <= m.end():
+                t = m.group(0)
+                return None if t.isdigit() else t
+        return None
+
+    def _occurrences(self, strip, y: int):
+        """The row's strip with the occurrences of occ_word lit (the wrapped section of its line, scrolled)."""
+        if self._occ_re is None:
+            return strip
+        try:
+            line, section = self.wrapped_document._offset_to_line_info[self.scroll_offset.y + y]
+            text = self.document.get_line(line)
+        except (IndexError, AttributeError):
+            return strip
+        hits = list(self._occ_re.finditer(text))
+        if not hits:
+            return strip
+        offs = [0, *self.wrapped_document.get_offsets(line)] if section else [0]
+        start = offs[section] if section < len(offs) else 0
+        tab = self.indent_width or 4
+        w, sx = self.gutter_width, (0 if self.soft_wrap else int(self.scroll_offset.x))
+        cells = []
+        for m in hits:
+            if m.end() <= start or (section + 1 < len(offs) and m.start() >= offs[section + 1]):
+                continue
+            a = cell_len(text[start:max(start, m.start())].expandtabs(tab))
+            b = cell_len(text[start:m.end()].expandtabs(tab))
+            a, b = max(w, w + a - sx), min(strip.cell_length, w + b - sx)
+            if b > a:
+                cells.append((a, b))
+        if not cells:
+            return strip
+        bg = self.rich_style.bgcolor
+        dark = bg is None or sum(bg.get_truecolor()) < 384
+        lit = Style(bgcolor="#3e4b3c" if dark else "#e2e6f8")
+        parts, at = [], 0
+        for a, b in cells:
+            parts += [strip.crop(at, a), Strip(Segment.apply_style(list(strip.crop(a, b)), post_style=lit))]
+            at = b
+        parts.append(strip.crop(at, strip.cell_length))
+        return Strip.join(parts)
 
     def set_note_marks(self, marks: dict, on_click=None):
         """Code notes: a button right of their lines' numbers; a click in the line's gutter: on_click(line, 0-based)."""
@@ -96,11 +167,10 @@ class CodeArea(TextArea):
             after, h = self.gap
             a = self.scroll_offset.y + y
             if after < a <= after + h:
-                from textual.strip import Strip
                 return Strip.blank(self.size.width, self.rich_style)
             if a > after + h:
                 y -= h
-        strip = super().render_line(y)
+        strip = self._occurrences(super().render_line(y), y)
         if not self.note_marks or not self.show_line_numbers:
             return strip
         try:
@@ -110,9 +180,6 @@ class CodeArea(TextArea):
         m = self.note_marks.get(line)
         if m is None or section:
             return strip
-        from rich.segment import Segment
-        from rich.style import Style
-        from textual.strip import Strip
         w = self.gutter_width
         if w < 3 or strip.cell_length < w:
             return strip
