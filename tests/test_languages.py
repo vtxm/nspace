@@ -50,6 +50,17 @@ class JavaLaunchTest(unittest.TestCase):
             for part in ("generatedSourceOutputDirectory", "build/generated/sources", "kapt", "isDirectory()"):
                 self.assertIn(part, script.read_text(encoding="utf-8"))
             self.assertIn("/jdtls/3-", launch.command[-1].replace("\\", "/"))     # a new import, once
+            # the Eclipse files stay out of the project: JDT LS's file system reads a JVM property, not the setting
+            jars = Path(d) / "jdtls-home" / "plugins"
+            jars.mkdir(parents=True)
+            (jars / "org.eclipse.equinox.launcher_1.0.jar").write_text("")
+            self.assertEqual(lj.java_command(str(jars.parent), None)[1], lj.NO_METADATA)
+            ctx.config = {**lj.DEFAULTS, "command": []}
+            from unittest import mock
+            got.clear()
+            with mock.patch.object(lj, "find_jdtls", lambda cfg: ["/x/bin/jdtls"]):     # the wrapper: its --jvm-arg
+                lj.setup(ctx)
+                self.assertEqual(got["spec"].server("/p", d).command[1], f"--jvm-arg={lj.NO_METADATA}")
 
 
 class ServiceLanguagesTest(unittest.IsolatedAsyncioTestCase):

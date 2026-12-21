@@ -56,6 +56,12 @@ def find_jdtls(cfg: dict) -> list[str] | None:
     return None
 
 
+# where JDT LS keeps the Eclipse files of a project (.project, .classpath, .settings, .factorypath): its file system
+# (JLSFsUtils) reads this JVM property, not the java.import setting of the same name - without it they were written into
+# the user's project (every module of a new import got them)
+NO_METADATA = "-Djava.import.generatesMetadataFilesAtProjectRoot=false"
+
+
 def java_command(jdtls_home: str, jdk: str | None) -> list[str]:
     """What bin/jdtls(.py) runs, without the Python wrapper (one process less; pythonw has no console to give it)."""
     home = Path(jdtls_home)
@@ -65,7 +71,7 @@ def java_command(jdtls_home: str, jdk: str | None) -> list[str]:
     if platform.machine().lower() in ("arm64", "aarch64"):
         system += "_arm"
     java = str(Path(jdk) / "bin" / ("java.exe" if os.name == "nt" else "java")) if jdk else (shutil.which("java") or "java")
-    return [java, "-Declipse.application=org.eclipse.jdt.ls.core.id1", "-Dosgi.bundles.defaultStartLevel=4",
+    return [java, NO_METADATA, "-Declipse.application=org.eclipse.jdt.ls.core.id1", "-Dosgi.bundles.defaultStartLevel=4",
             "-Declipse.product=org.eclipse.jdt.ls.core.product", "-Dosgi.checkConfiguration=true",
             f"-Dosgi.sharedConfiguration.area={home / ('config_' + system)}", "-Dosgi.sharedConfiguration.area.readOnly=true",
             "-Dosgi.configuration.cascaded=true", "-Xms256m", "-XX:+UseParallelGC",
@@ -131,8 +137,9 @@ def setup(ctx):
         if jdk:
             env = {"JAVA_HOME": jdk, "PATH": os.path.join(jdk, "bin") + os.pathsep + os.environ.get("PATH", "")}
         # nothing of jdtls in the user's project: the Eclipse files (.project, .classpath, .settings, .factorypath)
-        # stay in its own workspace, and no build into bin/ (navigation does not need class files) - they made every
-        # module of the project untracked ("все каталоги красные")
+        # stay in its own workspace (NO_METADATA; the setting too, for older servers), and no build into bin/
+        # (navigation does not need class files) - they made every module of the project untracked ("все каталоги
+        # красные")
         user = cfg.get("settings", {}) or {}
         args = " ".join(x for x in ((((user.get("import") or {}).get("gradle") or {}).get("arguments") or ""),
                                     f"--init-script {init_script(data_dir)}") if x)
@@ -144,6 +151,8 @@ def setup(ctx):
         settings["java"]["import"]["gradle"]["arguments"] = args
         if cmd[0] == "<java>":
             cmd = java_command(cmd[1], jdk)
+        elif not cfg.get("command"):            # the jdtls wrapper script: the property through its --jvm-arg
+            cmd = cmd + [f"--jvm-arg={NO_METADATA}"]
         return ServerLaunch(cmd + ["-data", str(ws)], env=env, settings=settings,
                             init_options={"settings": settings, "extendedClientCapabilities": {"classFileContentsSupport": False}})
 
