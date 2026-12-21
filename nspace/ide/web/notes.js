@@ -5,18 +5,58 @@
 // not sent yet), Review (review notes a plugin collected: a pull request's comments). A note shows as a mark left of
 // its line; a click opens its window: the whole thread, the messages not sent marked, an answer added. The agent adds
 // notes and messages of its own (code_note_add, thread_message). The threads live in the service (threads.py).
+// Every note has a number (#N, kept for good), a status and a severity: the agent sets them, the user too (S, I or a
+// click on them); A shows only the active ones (not fixed, removed, outdated or withdrawn).
 import { renderMarkdown } from './md.js';
 const HINT = 'Ctrl+Enter: add · Ctrl+R: say it · Ctrl+G: the code · Ctrl+E: edit · Ctrl+D: delete · Esc: close';
 
 export function initNotes(d) {
   const { call, S, dock, esc, base, toast, fail, confirmDialog, openFile, contextMenu, samePath, runAction, status } = d;
-  const N = { data: { code: [], review: [], root: '' }, tab: null, picked: false, sel: 0, el: null, win: null, gen: 0 };
+  const N = { data: { code: [], review: [], root: '', statuses: [], severities: [] }, tab: null, picked: false, sel: 0, el: null, win: null, gen: 0,
+    active: localStorage.getItem('nspace.notes.active') === '1' };
+  const stOf = (t) => (N.data.statuses || []).find((x) => x.id === t.status) || { id: t.status, label: t.status || 'New', active: true };
+  const isActive = (t) => stOf(t).active !== false;
+  const shown = (list) => (N.active ? list.filter(isActive) : list);
   const TABS = [
     { id: 'pending', title: 'Pending', rows: () => N.data.code.filter((t) => t.pending), kind: 'code' },
-    { id: 'notes', title: 'Notes', rows: () => N.data.code.filter((t) => t.sent), kind: 'code' },
+    { id: 'notes', title: 'Notes', rows: () => shown(N.data.code.filter((t) => t.sent)), kind: 'code' },
     { id: 'rpending', title: 'Review pending', rows: () => N.data.review.filter((t) => t.pending), kind: 'review' },
-    { id: 'review', title: 'Review', rows: () => N.data.review, kind: 'review' },
+    { id: 'review', title: 'Review', rows: () => shown(N.data.review), kind: 'review' },
   ];
+  // the number, the severity and the status of a note: badges (a click on them changes them)
+  const sevOf = (t) => (N.data.severities || []).find((x) => x.id === t.severity);
+  const badges = (t) => {
+    const sv = sevOf(t), st = stOf(t);
+    return `${t.number ? `<span class="cn-num">#${t.number}</span>` : ''}${sv ? `<a href="#" class="cn-sev sev-${sv.id}" data-a="sev" title="Severity: ${esc(sv.title)} · I">${esc(sv.label)}</a>` : ''}`
+      + `<a href="#" class="cn-st st-${esc(st.id)}" data-a="st" title="${esc(st.title || '')}${t.status_by ? ` (set by ${esc(t.status_by)})` : ''} · S">${esc(st.label)}</a>`;
+  };
+  // the menus: the statuses / the severities, the note's own ticked
+  function pick(t, what, at) {
+    const list = what === 'st' ? N.data.statuses || [] : [...(N.data.severities || []), { id: '', label: 'None', title: 'no severity' }];
+    const cur = what === 'st' ? t.status : t.severity || '';
+    contextMenu(list.map((x) => ({ title: `${x.id === cur ? '✓ ' : '   '}${x.label} — ${x.title}`,
+      run: () => (what === 'st' ? setStatus(t, x.id) : setSeverity(t, x.id)).then(() => {
+        // the keys go on in the list (or in the note's window) after the choice
+        (N.win ? N.win.el.querySelector('textarea.nw-new') : N.el?.querySelector('.cn-list'))?.focus({ preventScroll: true });
+      }).catch(fail) })), at);
+  }
+  async function setStatus(t, id) {
+    await call('note_status', { thread_id: t.id, status: id });
+    status(`#${t.number || ''} ${where(t)}: ${(N.data.statuses || []).find((x) => x.id === id)?.label || id}`);
+    await load();
+  }
+  async function setSeverity(t, id) {
+    await call('note_severity', { thread_id: t.id, severity: id || null });
+    status(`#${t.number || ''} ${where(t)}: ${id ? (N.data.severities || []).find((x) => x.id === id)?.label : 'no severity'}`);
+    await load();
+  }
+  const atRow = () => { const r = N.el?.querySelector('.cn-row.sel')?.getBoundingClientRect(); return r ? { x: r.left + 24, y: r.bottom } : { x: 200, y: 200 }; };
+  function toggleActive() {
+    N.active = !N.active;
+    localStorage.setItem('nspace.notes.active', N.active ? '1' : '0');
+    N.sel = 0; draw();
+    status(N.active ? 'Code notes: only the active ones (new, replied, ignored)' : 'Code notes: all');
+  }
   const tabOf = (id) => TABS.find((x) => x.id === id) || TABS[1];
   const all = () => [...N.data.code, ...N.data.review];
   const find = (id) => all().find((t) => t.id === id);
@@ -52,9 +92,9 @@ export function initNotes(d) {
       if (l < 1) continue;
       const m = by.get(l) || { line: l, count: 0, status: 'resolved', draft: false, title: [] };
       m.count++;
-      if (t.status !== 'resolved') m.status = 'open';
+      if (isActive(t)) m.status = 'open';
       if (t.pending) m.draft = true;
-      m.title.push(`${t.kind === 'review' ? 'Review: ' : ''}${(first(t).text || '').slice(0, 80)}`);
+      m.title.push(`${t.number ? `#${t.number} ` : ''}${t.kind === 'review' ? 'Review: ' : ''}${(first(t).text || '').slice(0, 80)}`);
       by.set(l, m);
     }
     return [...by.values()].map((m) => ({ ...m, title: m.title.join('\n') }));
@@ -170,7 +210,7 @@ export function initNotes(d) {
       const keep = ta ? ta.value : '';
       const head = th ? `<span class="nw-kind">${th.kind === 'review' ? `Review${th.source ? ` · ${esc(th.source)}` : ''}` : 'Code note'}</span>
           <a href="#" data-a="go" title="${esc(th.anchor?.path || '')}">${esc(where(th))}</a>
-          <span class="mut">${th.status === 'resolved' ? '✓ resolved' : 'open'}${th.pending ? ` · ${th.pending} not sent` : ''}</span>
+          ${badges(th)}<span class="mut">${th.pending ? `${th.pending} not sent` : ''}</span>
           ${th.url ? `<a href="#" data-a="url" title="${esc(th.url)}">↗</a>` : ''}`
         : `<span class="nw-kind">${place.kind === 'review' ? 'New review note' : 'New code note'}</span><span>${esc(place.path ? `${base(place.path)}:${place.line}${place.end_line > place.line ? `-${place.end_line}` : ''}` : '')}</span>
           ${place.side === 'a' ? '<span class="mut">(the old side of the diff)</span>' : ''}`;
@@ -186,8 +226,7 @@ export function initNotes(d) {
         ${snippet ? `<pre class="nw-code">${esc(String(snippet).replace(/\s+$/, ''))}</pre>` : ''}
         <div class="nw-msgs">${msgs || ''}</div>
         <div class="nw-foot"><textarea class="nw-new" placeholder="${th ? 'An answer… it waits with the other notes until you send them' : place.kind === 'review' ? 'Your review comment… it waits in Review pending until you send them' : 'Your note… it waits with the other notes until you send them'} (Ctrl+R: say it)"></textarea>
-          <div class="btns">${!th ? '' : th.sent ? th.kind === 'review' ? '' : `<button class="btn" data-a="resolve">${th.status === 'resolved' ? 'Reopen' : 'Resolve'}</button>`
-            : ''}<span class="grow mut nw-hint">${HINT}</span>
+          <div class="btns">${th ? '<button class="btn" data-a="st" title="Status">Status…</button><button class="btn" data-a="sev" title="Severity">Severity…</button>' : ''}<span class="grow mut nw-hint">${HINT}</span>
           <button class="btn pri" data-a="add">${th ? 'Add answer' : 'Add note'}</button></div></div>`;
       const nt = el.querySelector('textarea.nw-new');
       nt.value = keep;
@@ -197,7 +236,7 @@ export function initNotes(d) {
     };
     el.nsContext = () => {
       const th = cur();
-      return th ? { window: 'Code note', note: th.id, kind: th.kind, at: where(th), status: th.status, messages: (th.messages || []).length, not_sent: th.pending || 0 }
+      return th ? { window: 'Code note', note: th.id, number: th.number, kind: th.kind, at: where(th), status: th.status, severity: th.severity || null, messages: (th.messages || []).length, not_sent: th.pending || 0 }
         : { window: 'New code note', at: place?.path ? `${place.path}:${place.line}` : null };
     };
     el.addEventListener('click', (e) => {
@@ -229,7 +268,10 @@ export function initNotes(d) {
           if (!await confirmDialog('Delete this message? It was not sent.', 'Delete')) return;
           await call('note_drop', { thread_id: th.id, mid });
           await load();
-        } else if (a.dataset.a === 'resolve') await resolve(th);
+        } else if (a.dataset.a === 'st' || a.dataset.a === 'sev') {
+          const r = a.getBoundingClientRect();
+          pick(th, a.dataset.a, { x: r.left, y: r.bottom });
+        }
       };
       run().catch(fail);
     });
@@ -326,17 +368,19 @@ export function initNotes(d) {
     N.sel = Math.max(0, Math.min(N.sel, rows.length - 1));
     const pend = tab.id === 'pending' || tab.id === 'rpending';
     const svc = S.svc?.state === 'connected';
-    el.innerHTML = `<div class="cn-tabs">${TABS.map((x) => `<span class="cn-tab ${x.id === tab.id ? 'on' : ''}" data-tab="${x.id}">${esc(x.title)} <b>${x.rows().length}</b></span>`).join('')}</div>
+    const had = el.contains(document.activeElement);          // a redraw keeps the keys in the list
+    el.innerHTML = `<div class="cn-tabs">${TABS.map((x) => `<span class="cn-tab ${x.id === tab.id ? 'on' : ''}" data-tab="${x.id}">${esc(x.title)} <b>${x.rows().length}</b></span>`).join('')}
+        <span class="cn-tab cn-active ${N.active ? 'on' : ''}" data-a="active" title="Only the active notes: not fixed, removed, outdated or withdrawn · A">Active only</span></div>
       <div class="cn-list" tabindex="0">${rows.map((t, i) => row(t, i, pend)).join('')
-        || `<div class="empty mut">${!svc ? 'Code notes need the nspace service' : pend ? 'Nothing waits to be sent. A note: right click on the code or Ctrl+Q, W' : tab.kind === 'review' ? 'No review notes for this branch (a plugin collects them: a pull request\'s comments)' : 'No notes on this branch yet: right click on the code or Ctrl+Q, W'}</div>`}</div>
+        || `<div class="empty mut">${!svc ? 'Code notes need the nspace service' : pend ? 'Nothing waits to be sent. A note: right click on the code or Ctrl+Q, W' : N.active ? 'No active notes here (A: show all)' : tab.kind === 'review' ? 'No review notes for this branch (a plugin collects them: a pull request\'s comments)' : 'No notes on this branch yet: right click on the code or Ctrl+Q, W'}</div>`}</div>
       ${pend && rows.length ? `<div class="cn-bar"><span class="mut grow">${tab.kind === 'review' ? 'your answers to the review wait' : 'the notes wait until you send them'}</span>
         <button class="btn pri" data-a="send">Send all (${rows.length})</button></div>` : ''}
       <div class="cn-keys mut">${pend ? 'Enter / double click: open · Del or ✕: delete · G: go to the code · ←→ tabs'
-        : tab.kind === 'review' ? 'Enter / double click: open · G: go to the code · ←→ tabs'
-        : 'Enter / double click: open · R or ✓: resolve / reopen · G: go to the code · ←→ tabs'}</div>`;
+        : 'Enter / double click: open · S: status · I: severity · A: active only · G: go to the code · ←→ tabs'}</div>`;
     const list = el.querySelector('.cn-list');
     if (list) list.scrollTop = N.scroll || 0;                // a redraw keeps the list where it was
     list?.addEventListener('scroll', () => { N.scroll = list.scrollTop; });
+    if (had) list?.focus({ preventScroll: true });
     reveal();
   }
   // the chosen row: only the marks move (no redraw: the list stays put), and it is brought into sight only if it is
@@ -359,29 +403,19 @@ export function initNotes(d) {
   function row(t, i, pend) {
     const f = first(t);
     const last = (t.messages || []).filter((m) => !m.draft).slice(-1)[0];
-    const mark = t.pending ? '✎' : t.status === 'resolved' ? '✓' : '●';
+    const mark = t.pending ? '✎' : !isActive(t) ? '✓' : '●';
     const text = pend ? (t.messages || []).filter((m) => m.draft).map((m) => m.text).join(' · ') : (f.text || '');
-    const x = pend ? '<button class="cn-x" data-a="x" title="Delete (asked first) · Del">✕</button>'
-      : t.sent && t.kind !== 'review' ? `<button class="cn-x ok" data-a="x" title="${t.status === 'resolved' ? 'Reopen' : 'Resolve'} · R">✓</button>` : '';
-    return `<div class="cn-row ${i === N.sel ? 'sel' : ''} ${t.status === 'resolved' ? 'resolved' : ''}" data-i="${i}">
-      <div class="cn-l1"><span class="cn-mark ${t.pending ? 'draft' : ''}">${mark}</span><a href="#" class="cn-where" data-a="go" title="${esc(t.anchor?.path || '')}">${esc(where(t))}</a>
+    const x = pend ? '<button class="cn-x" data-a="x" title="Delete (asked first) · Del">✕</button>' : '';
+    return `<div class="cn-row ${i === N.sel ? 'sel' : ''} ${!isActive(t) ? 'resolved' : ''}" data-i="${i}">
+      <div class="cn-l1"><span class="cn-mark ${t.pending ? 'draft' : ''}">${mark}</span>${badges(t)}<a href="#" class="cn-where" data-a="go" title="${esc(t.anchor?.path || '')}">${esc(where(t))}</a>
         <span class="mut">${(t.messages || []).length} msg${(t.messages || []).length === 1 ? '' : 's'}${t.pending ? ` · ${t.pending} not sent` : ''}${last?.role === 'agent' ? ' · agent answered' : ''}</span><span class="grow"></span>${x}</div>
       <div class="cn-l2 ${pend ? '' : 'md-body nw-md'}">${t.kind === 'review' && f.author ? `<b>${esc(f.author)}:</b> ` : ''}${pend ? esc(text.slice(0, 2000)) : renderMarkdown(text.slice(0, 2000))}</div></div>`;
   }
   function current() { return tabOf(N.tab).rows()[N.sel]; }
-  // resolving is the user's own code notes' (a mark here, nothing leaves the IDE); a review thread is resolved on the
-  // pull request's side - not from here
-  async function resolve(t) {
-    if (!t || !t.sent || t.kind === 'review') return;
-    const on = t.status !== 'resolved';
-    await call('note_resolve', { thread_id: t.id, resolved: on });
-    status(`${where(t)}: ${on ? 'resolved' : 'open again'}`);
-    await load();
-  }
   async function del(t) {
     if (!t) return;
     const pend = N.tab === 'pending' || N.tab === 'rpending';
-    if (!pend) return status(t.kind === 'review' ? 'A review thread is not deleted here' : 'A thread that was sent is not deleted: R resolves it (or opens it again)');
+    if (!pend) return status('A note that was sent is not deleted: S sets its status (withdrawn, fixed, …)');
     if (t.sent) {                  // a thread that was sent: only its answers not sent go
       const drafts = (t.messages || []).filter((m) => m.draft);
       if (!await confirmDialog(`Delete ${drafts.length} answer${drafts.length === 1 ? '' : 's'} not sent at ${where(t)}? The thread stays.`, 'Delete')) return;
@@ -411,7 +445,7 @@ export function initNotes(d) {
       el.classList.add('cn');
       el.nsContext = () => {
         const t = current();
-        return { panel: 'Code Notes', tab: tabOf(N.tab).title, ...(t ? { selected_note: t.id, at: where(t), kind: t.kind, not_sent: t.pending || 0 } : {}) };
+        return { panel: 'Code Notes', tab: tabOf(N.tab).title, active_only: N.active, ...(t ? { selected_note: t.id, number: t.number, status: t.status, severity: t.severity || null, at: where(t), kind: t.kind, not_sent: t.pending || 0 } : {}) };
       };
       el.addEventListener('click', (e) => {
         const tb = e.target.closest('[data-tab]');
@@ -419,8 +453,10 @@ export function initNotes(d) {
         const r = e.target.closest('.cn-row');
         const a = e.target.closest('[data-a]');
         if (a?.dataset.a === 'send') { e.preventDefault(); send().catch(fail); return; }
+        if (a?.dataset.a === 'active') { e.preventDefault(); toggleActive(); return; }
         if (r) { select(+r.dataset.i); el.querySelector('.cn-list')?.focus({ preventScroll: true }); }
-        if (a?.dataset.a === 'x') { e.preventDefault(); const t = current(); (N.tab === 'pending' || N.tab === 'rpending' ? del(t) : resolve(t)).catch(fail); return; }
+        if (a?.dataset.a === 'x') { e.preventDefault(); del(current()).catch(fail); return; }
+        if (a?.dataset.a === 'st' || a?.dataset.a === 'sev') { e.preventDefault(); const q = a.getBoundingClientRect(); pick(current(), a.dataset.a, { x: q.left, y: q.bottom }); return; }
         if (a?.dataset.a === 'go') { e.preventDefault(); goTo(current()).catch(fail); return; }
         if (r && e.detail >= 2) openWin(current(), null, { modal: true });
       });
@@ -431,7 +467,9 @@ export function initNotes(d) {
         else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') setTab(TABS[(i + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length].id);
         else if (e.key === 'Enter' || e.key === 'e' || e.key === 'E') { const t = current(); if (t) openWin(t, null, { modal: true }); }
         else if (e.key === 'Delete') del(current()).catch(fail);
-        else if (e.key === 'r' || e.key === 'R') resolve(current()).catch(fail);
+        else if ((e.key === 's' || e.key === 'S') && current()) pick(current(), 'st', atRow());
+        else if ((e.key === 'i' || e.key === 'I') && current()) pick(current(), 'sev', atRow());
+        else if (e.key === 'a' || e.key === 'A') toggleActive();
         else if (e.key === 'g' || e.key === 'G') goTo(current()).catch(fail);
         else return;
         e.preventDefault(); e.stopPropagation();

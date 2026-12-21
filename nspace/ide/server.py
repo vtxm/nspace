@@ -32,7 +32,7 @@ METHODS = {
     "voice_status", "recent_projects", "forget_recent", "browse", "stop_service",
     "plugin_ui", "plugin_rpc", "tool_call", "plugin_log", "agent_send",
     "big_open", "big_lines", "big_search", "big_find", "big_close",
-    "notes", "note_new", "note_message", "note_edit", "note_drop", "note_delete", "note_resolve", "notes_send", "note_voice_start", "note_voice_stop",
+    "notes", "note_new", "note_message", "note_edit", "note_drop", "note_delete", "note_status", "note_severity", "notes_send", "note_voice_start", "note_voice_stop",
 }
 
 

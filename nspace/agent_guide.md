@@ -36,7 +36,20 @@ Handle each message as its header says:
   Review notes (a pull request's review comments a plugin collected): `review_notes()` lists the worktree's; draft
   answers with `review_reply_draft(thread_id, text)` - they wait (pending) in the user's IDE until the user sends
   them; `review_draft_edit` / `review_draft_delete` change a pending one.
-  Text may be markdown (it is shown in the editor). `status: "resolved"` closes a thread when the question is done.
+  Text may be markdown (it is shown in the editor).
+  Every note has a number (#N) running through its list (the branch's code notes; the branch's review notes): given
+  when the note is made - the next one, or `code_note_add(number=N)` if N is free - and kept for good, also when the
+  note is withdrawn, removed or deleted; it never changes. Refer to notes by it.
+  Status (`reply_threads` / `thread_message` status, `notes_set(items=[{thread_id, status?, severity?}])`): `new`;
+  `fixed`; `removed` (was in the pull request, is not there now); `outdated` (its code was removed or reworked);
+  `withdrawn`; `replied` (not fixed, the author answered); `ignored` (not fixed, no reaction). Active ones - still to
+  deal with - are new, replied, ignored (`code_notes(active_only)`, `review_notes(active_only)`). The user changes
+  them too.
+  Severity: `critical` (irreversible harm: data corruption, broken transaction consistency, nodes going down, the
+  failure handler firing where it should not); `blocker` (a potential significant bug, major and above by ILW);
+  `major` (a bug, an architectural flaw); `minor` (comments, javadocs, cosmetics, a TODO - architecture is never
+  minor; a commit suggestion fits); `question` (a clarifying question about an ambiguity the code, ticket or design
+  does not answer - not a serious note phrased as a question, not one already asked in another note).
 - `kind=voice reply_with=speak`: the user talks to you and listens through TTS. Answer briefly in plain text, no
   markdown/lists/code/links, in the user's language, via `speak(text)`. The message says where the user is looking
   (file, line, symbol, selection). For long work: `speak` a short "on it" first, then the result.

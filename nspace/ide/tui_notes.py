@@ -3,7 +3,9 @@ the editor or in a diff (its rows have a cursor here: Up/Down, Shift for a range
 on the code. The user's notes and answers gather (pending) in the CodeNotes panel on the left (Ctrl+E, 5) and go to
 the agent session all together with Send. The panel's tabs: Pending, Notes (the worktree's threads), Review pending,
 Review (review notes a plugin collected). A note shows as ● left of its line; a click on it (or Enter in the panel)
-opens its window: the whole thread, the messages not sent marked, an answer added, a draft changed or removed."""
+opens its window: the whole thread, the messages not sent marked, an answer added, a draft changed or removed.
+Every note has a number (#N, kept for good), a status and a severity: the agent sets them, the user too (S, I in the
+panel, the note window's buttons); A shows only the active ones (not fixed, removed, outdated or withdrawn)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -29,11 +31,38 @@ BUTTON = {"open": MARK, "draft": DRAFT, "resolved": RESOLVED}
 HINT = "Ctrl+S: add · Ctrl+R: say it · Ctrl+G: the code · Ctrl+E: edit · Ctrl+D: delete · Esc: close"
 
 
+def is_active(t: dict) -> bool:
+    """Still to deal with: not fixed, removed, outdated or withdrawn."""
+    from nspace.threads import ACTIVE, ALIASES
+    st = t.get("status") or "new"
+    return ALIASES.get(st, st) in ACTIVE
+
+
 def mark_of(notes: list[dict]) -> str:
-    """The button of a line's notes: one not sent wins, then one open, then resolved."""
+    """The button of a line's notes: one not sent wins, then an active one, then the settled ones."""
     if any(n.get("pending") for n in notes):
         return "draft"
-    return "resolved" if all(n.get("status") == "resolved" for n in notes) else "open"
+    return "open" if any(is_active(n) for n in notes) else "resolved"
+
+
+# the colours of the statuses and severities (the window's: the git status colours of app.css)
+ST_COLOR = {"new": "#6c9ef8", "fixed": "#5f9e5f", "replied": "#e0a85a", "ignored": "#cd635f"}
+SEV_COLOR = {"critical": "bold #cd635f", "blocker": "#cd635f", "major": "#e0a85a", "question": "#6c9ef8"}
+
+
+def badges(t: dict) -> Text:
+    """#N, the severity and the status of a note."""
+    from nspace.threads import SEVERITIES, STATUSES
+    out = Text()
+    if t.get("number"):
+        out.append(f"#{t['number']} ", "bold")
+    sev = t.get("severity")
+    if sev in SEVERITIES:
+        out.append(f"[{SEVERITIES[sev][0]}]", SEV_COLOR.get(sev, "dim"))
+        out.append(" ")
+    st = t.get("status") or "new"
+    out.append(f"[{STATUSES.get(st, (st,))[0]}]", ST_COLOR.get(st, "dim"))
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- the diff with a cursor
@@ -249,7 +278,8 @@ class NoteBox(Vertical):
             yield Button("Add (Ctrl+S)", id="nw-add", variant="primary", compact=True)
             yield Button("Edit (Ctrl+E)", id="nw-edit", compact=True)
             yield Button("Delete… (Ctrl+D)", id="nw-drop", compact=True)
-            yield Button("Resolve", id="nw-resolve", compact=True)
+            yield Button("Status…", id="nw-status", compact=True)
+            yield Button("Severity…", id="nw-sev", compact=True)
             yield Button("Go to code (Ctrl+G)", id="nw-go", compact=True)
             yield Button("Close (Esc)", id="nw-close", compact=True)
 
@@ -302,8 +332,7 @@ class NoteBox(Vertical):
         ol.clear_options()
         if t:
             kind = f"Review · {t.get('source') or ''}" if t.get("kind") == "review" else "Code note"
-            head.update(Text.assemble((kind, "bold"), "  ", (where(t), "underline #6c9ef8"), "  ",
-                                      ("✓ resolved" if t.get("status") == "resolved" else "open", "dim"),
+            head.update(Text.assemble((kind, "bold"), "  ", badges(t), "  ", (where(t), "underline #6c9ef8"),
                                       (f" · {t['pending']} not sent" if t.get("pending") else "", "#e0a85a")))
             snip = (t.get("anchor") or {}).get("snippet") or (t.get("anchor") or {}).get("selection") or ""
             msgs = t.get("messages") or []
@@ -327,9 +356,8 @@ class NoteBox(Vertical):
         ol.display = bool(t and t.get("messages"))
         for b in ("#nw-edit", "#nw-drop", "#nw-go"):
             self.query_one(b).display = bool(t)
-        res = self.query_one("#nw-resolve", Button)
-        res.display = bool(t and t.get("sent") and t.get("kind") != "review")    # a code note: resolved, not deleted
-        res.label = "Reopen" if t and t.get("status") == "resolved" else "Resolve"
+        for b in ("#nw-status", "#nw-sev"):
+            self.query_one(b).display = bool(t)
         if self.editing is None:
             self.query_one("#nw-add", Button).label = self.add_label()
 
@@ -435,12 +463,15 @@ class NoteBox(Vertical):
                                           lambda: self.app.core.note_delete(t["id"]), after=self.close)
             return self.app.notes_ask("Delete this message? It was not sent.",
                                       lambda: self.app.core.note_drop(t["id"], m["id"]), after=self.redraw)
-        if b == "nw-resolve" and t:
-            return self.app.note_resolve(t)
+        if b == "nw-status" and t:
+            return self.app.note_pick(t, "status")
+        if b == "nw-sev" and t:
+            return self.app.note_pick(t, "severity")
 
     def ns_context(self) -> dict:
         t = self.thread()
-        return ({"window": "Code note", "note": t["id"], "kind": t.get("kind"), "at": where(t), "not_sent": t.get("pending", 0)}
+        return ({"window": "Code note", "note": t["id"], "number": t.get("number"), "status": t.get("status"),
+                 "severity": t.get("severity"), "kind": t.get("kind"), "at": where(t), "not_sent": t.get("pending", 0)}
                 if t else {"window": "New code note", "at": f"{(self.place or {}).get('path')}:{(self.place or {}).get('line')}"})
 
 
@@ -478,25 +509,33 @@ TABS = [("pending", "Pending", "code"), ("notes", "Notes", "code"), ("rpending",
         ("review", "Review", "review")]
 
 
-def tab_rows(data: dict, tab: str) -> list[dict]:
+ACTIVE_CHIP = " Active only "
+
+
+def tab_rows(data: dict, tab: str, active: bool = False) -> list[dict]:
+    """A tab's notes; active: of Notes and Review only the active ones."""
     code, review = data.get("code") or [], data.get("review") or []
-    return {"pending": [t for t in code if t.get("pending")], "notes": [t for t in code if t.get("sent")],
+    rows = {"pending": [t for t in code if t.get("pending")], "notes": [t for t in code if t.get("sent")],
             "rpending": [t for t in review if t.get("pending")], "review": review}[tab]
+    return [t for t in rows if is_active(t)] if active and tab in ("notes", "review") else rows
 
 
 class TabBar(Static):
     def on_click(self, ev: events.Click):
         x = 0
+        view = self.parent
         for tid, title, _ in TABS:
-            w = len(title) + 4 + len(str(len(tab_rows(self.parent.app_.notes_data, tid))))
+            w = len(title) + 4 + len(str(len(tab_rows(view.app_.notes_data, tid, view.active))))
             if x <= ev.x < x + w:
-                return self.parent.set_tab(tid)
+                return view.set_tab(tid)
             x += w
+        if x <= ev.x < x + len(ACTIVE_CHIP):
+            view.action_active()
 
 
 class NotesList(OptionList):
     """The notes: a click picks one, a double click opens it; the ✕ at the right of its first line deletes a pending
-    one (asked first), the ✓ resolves / reopens a thread that was sent."""
+    one (asked first)."""
 
     async def _on_click(self, ev: events.Click) -> None:
         ev.prevent_default()                            # OptionList's own click would open the note at once
@@ -507,10 +546,8 @@ class NotesList(OptionList):
         y = ev.y + int(self.scroll_offset.y)
         first_line = 0 <= y < len(self._lines) and self._lines[y][1] == 0
         view = self.parent
-        if first_line and ev.x >= self.scrollable_content_region.width - 3:
-            if view.tab == "review":                    # a review thread: no ✓ (resolved on the pull request's side)
-                return
-            return view.action_resolve() if view.tab == "notes" else view.action_delete()
+        if first_line and ev.x >= self.scrollable_content_region.width - 3 and view.tab in ("pending", "rpending"):
+            return view.action_delete()
         if ev.chain >= 2:
             view.action_open()
 
@@ -526,7 +563,8 @@ class NotesView(Vertical):
     """
     BINDINGS = [Binding("left", "tab(-1)", show=False), Binding("right", "tab(1)", show=False),
                 Binding("delete", "delete", show=False), Binding("e", "open", show=False),
-                Binding("g", "go", show=False), Binding("s", "send", show=False), Binding("r", "resolve", show=False),
+                Binding("g", "go", show=False), Binding("s", "send_or_status", show=False),
+                Binding("i", "severity", show=False), Binding("a", "active", show=False),
                 Binding("escape", "leave", show=False)]
 
     def __init__(self, app_):
@@ -535,6 +573,7 @@ class NotesView(Vertical):
         self.tab: str | None = None
         self.picked = False
         self.rows: list[dict] = []
+        self.active = False                     # only the active notes (A)
 
     def compose(self) -> ComposeResult:
         yield TabBar("", id="cn-tabs")
@@ -578,18 +617,18 @@ class NotesView(Vertical):
             self.tab = self.default_tab()
         bar = Text()
         for tid, title, _ in TABS:
-            n = len(tab_rows(d, tid))
+            n = len(tab_rows(d, tid, self.active))
             bar.append(f" {title} {n} ", "bold reverse" if tid == self.tab else ("" if n else "dim"))
             bar.append(" ")
+        bar.append(ACTIVE_CHIP, "bold reverse" if self.active else "dim")
         self.query_one("#cn-tabs", Static).update(bar)
-        self.rows = tab_rows(d, self.tab)
+        self.rows = tab_rows(d, self.tab, self.active)
         pend = self.tab in ("pending", "rpending")
         self.query_one("#cn-bottom").display = pend and bool(self.rows)
         self.query_one("#cn-send", Button).label = f"Send all ({len(self.rows)})"
         self.query_one("#cn-keys", Static).update(
             "Enter / double click: open · Del or ✕: delete · G: go to the code · S: send · ←→ tabs" if pend
-            else "Enter / double click: open · G: go to the code · ←→ tabs" if self.tab == "review"
-            else "Enter / double click: open · R or ✓: resolve / reopen · G: go to the code · ←→ tabs")
+            else "Enter / double click: open · S: status · I: severity · A: active only · G: go to the code · ←→ tabs")
         ol = self.query_one("#cn-list", OptionList)
         keep = ol.highlighted
         ol.clear_options()
@@ -597,6 +636,7 @@ class NotesView(Vertical):
             svc = self.app_.core.service and self.app_.core.service.connected
             msg = ("Code notes need the nspace service" if not svc else
                    "Nothing waits to be sent. A note: Ctrl+Q, W or a right click on the code" if pend else
+                   "No active notes here (A: show all)" if self.active else
                    "No review notes for this branch (a plugin collects them)" if self.tab == "review" else
                    "No notes on this branch yet: Ctrl+Q, W or a right click on the code")
             ol.add_option(Option(Text(msg, style="dim"), disabled=True))
@@ -605,16 +645,16 @@ class NotesView(Vertical):
             msgs = t.get("messages") or []
             first = next((m for m in msgs if (m.get("text") or "").strip()), {})
             text = " · ".join(m["text"] for m in msgs if m.get("draft")) if pend else first.get("text") or ""
-            mark = ("✎", "#e0a85a") if t.get("pending") else ("✓", "dim") if t.get("status") == "resolved" else ("●", "#3574f0")
+            mark = ("✎", "#e0a85a") if t.get("pending") else ("●", "#3574f0") if is_active(t) else ("✓", "dim")
             last = [m for m in msgs if not m.get("draft")][-1:]
             w = max(20, ol.scrollable_content_region.width or 40)
-            l1 = Text.assemble(mark, " ", (where(t), "underline #6c9ef8"), "  ",
+            l1 = Text.assemble(mark, " ", badges(t), " ", (where(t), "underline #6c9ef8"), "  ",
                                (f"{len(msgs)} msg{'' if len(msgs) == 1 else 's'}"
                                 + (f" · {t['pending']} not sent" if t.get("pending") else "")
                                 + (" · agent answered" if last and last[0].get("role") == "agent" else ""), "dim"))
             l1.truncate(w - 3, overflow="ellipsis")
             l1.pad_right(w - 3 - l1.cell_len)
-            x = (" ✕", "bold #e06c75") if pend else ("  ", "") if self.tab == "review" else (" ✓", "bold #59a869")
+            x = (" ✕", "bold #e06c75") if pend else ("  ", "")
             who_ = f"{first.get('author')}: " if t.get("kind") == "review" and first.get("author") else ""
             if pend:                            # not sent: as typed
                 body = Text.assemble((who_, "bold"), text.strip())
@@ -646,10 +686,23 @@ class NotesView(Vertical):
         if t:
             self.app_.note_go(t)
 
-    def action_resolve(self):
+    def action_send_or_status(self):
+        """S: in the pending tabs - send them; in the others - the note's status."""
+        if self.tab in ("pending", "rpending"):
+            return self.action_send()
         t = self.current()
-        if t and t.get("sent") and t.get("kind") != "review":       # a review thread is resolved on the PR's side
-            self.app_.note_resolve(t)
+        if t:
+            self.app_.note_pick(t, "status")
+
+    def action_severity(self):
+        t = self.current()
+        if t:
+            self.app_.note_pick(t, "severity")
+
+    def action_active(self):
+        self.active = not self.active
+        self.draw()
+        self.app_.notify("CodeNotes: only the active ones (new, replied, ignored)" if self.active else "CodeNotes: all")
 
     def action_delete(self):
         t = self.current()
@@ -657,7 +710,7 @@ class NotesView(Vertical):
             return
         core = self.app_.core
         if self.tab not in ("pending", "rpending"):
-            return self.app_.notify("A thread that was sent is not deleted: R resolves it (or opens it again)")
+            return self.app_.notify("A note that was sent is not deleted: S sets its status (withdrawn, fixed, …)")
         if t.get("sent"):
             drafts = [m for m in t.get("messages") or [] if m.get("draft")]
 
@@ -695,8 +748,10 @@ class NotesView(Vertical):
 
     def ns_context(self) -> dict:
         t = self.current()
-        return {"panel": "CodeNotes", "tab": dict((x[0], x[1]) for x in TABS)[self.tab or "notes"],
-                **({"selected_note": t["id"], "at": where(t), "kind": t.get("kind"), "not_sent": t.get("pending", 0)} if t else {})}
+        return {"panel": "CodeNotes", "tab": dict((x[0], x[1]) for x in TABS)[self.tab or "notes"], "active_only": self.active,
+                **({"selected_note": t["id"], "number": t.get("number"), "status": t.get("status"),
+                    "severity": t.get("severity"), "at": where(t), "kind": t.get("kind"),
+                    "not_sent": t.get("pending", 0)} if t else {})}
 
 
 # ---------------------------------------------------------------------------------------------- the app's side
@@ -855,18 +910,33 @@ class NotesMixin:
             if getattr(b, "tab_key", None) != self.active:
                 self.note_close_inline()
 
-    def note_resolve(self, t: dict):
-        """A thread that was sent: resolved (closed as settled), or opened again."""
-        on = t.get("status") != "resolved"
+    def note_pick(self, t: dict, what: str):
+        """The note's status or severity, chosen from a list (the note's own ticked)."""
+        from nspace.threads import SEVERITIES, STATUSES
+        if what == "status":
+            items, cur = [{"id": k, "label": v[0], "title": v[1]} for k, v in STATUSES.items()], t.get("status") or "new"
+        else:
+            items = [{"id": k, "label": v[0], "title": v[1]} for k, v in SEVERITIES.items()] + \
+                    [{"id": "", "label": "None", "title": "no severity"}]
+            cur = t.get("severity") or ""
 
-        async def go():
+        async def src(q):
+            return [x for x in items if not q or q.lower() in (x["label"] + " " + x["title"]).lower()]
+
+        def render(x, q):
+            return Text.assemble(("✓ " if x["id"] == cur else "  ", "bold"), (x["label"], "bold"), ("  " + x["title"], "dim"))
+
+        async def take(x):
             try:
-                await self.core.note_resolve(t["id"], on)
+                if what == "status":
+                    await self.core.note_status(t["id"], x["id"])
+                else:
+                    await self.core.note_severity(t["id"], x["id"] or None)
                 await self.notes_load()
-                self.notify(f"{where(t)}: {'resolved' if on else 'open again'}")
+                self.notify(f"#{t.get('number') or ''} {where(t)}: {x['label']}")
             except Exception as e:  # noqa: BLE001
                 self.notify(str(e), severity="error")
-        self.run_worker(go(), group="notes-do")
+        self._pick(f"#{t.get('number') or ''} {'Status' if what == 'status' else 'Severity'}", src, render, take)
 
     def note_go(self, t: dict):
         a = t.get("anchor") or {}

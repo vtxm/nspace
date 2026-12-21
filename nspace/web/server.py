@@ -760,13 +760,15 @@ def make_app(service) -> web.Application:
         repos = q.get("repos")
         return _json(await s.threads.list(q.get("session"), q.get("file"), q.get("status"), int(q.get("limit", 200)),
                                           q.get("workspace"), q.get("branch"), q.get("messages") in ("1", "true"),
-                                          q.get("kind"), repos.split(",") if repos is not None else None))
+                                          q.get("kind"), repos.split(",") if repos is not None else None,
+                                          active=q.get("active") in ("1", "true")))
 
     async def thread_create(req):
         b = await _body(req)
         review = b.get("kind") == "review"     # a review note the user starts: a new comment for the pull request
         return _json(await s.threads.create(anchor=b.get("anchor"), session=b.get("session"), frontend_id=b.get("frontend"),
                                             title=b.get("title"), meta=b.get("meta"), thread_id=b.get("id"),
+                                            severity=b.get("severity"),
                                             workspace=b.get("workspace"), branch=b.get("branch"),
                                             kind="review" if review else "code",
                                             extra={"source": b.get("source") or "user", "external_id": None,
@@ -805,8 +807,17 @@ def make_app(service) -> web.Application:
         b = await _body(req)
         if req.match_info["id"] not in s.threads.index:
             raise KeyError("no such thread")
-        await s.threads.set_status(req.match_info["id"], b["status"])
+        await s.threads.set_status(req.match_info["id"], b["status"], b.get("by") or "user")
         return _json({"ok": True})
+
+    async def thread_severity(req):
+        b = await _body(req)
+        await s.threads.set_severity(req.match_info["id"], b.get("severity"), b.get("by") or "user")
+        return _json({"ok": True})
+
+    async def thread_kinds(req):
+        from nspace.threads import severities, statuses
+        return _json({"statuses": statuses(), "severities": severities()})
 
     async def thread_anchor(req):
         b = await _body(req)
@@ -827,6 +838,7 @@ def make_app(service) -> web.Application:
     r.add_post("/api/frontends/{id}/heartbeat", fe_heartbeat)
     r.add_post("/api/frontends/{id}/result", fe_result)
     r.add_get("/api/threads", threads_list)
+    r.add_get("/api/threads/kinds", thread_kinds)
     r.add_post("/api/threads", thread_create)
     r.add_post("/api/threads/reply", threads_reply)
     r.add_post("/api/threads/send_drafts", drafts_send)
@@ -836,6 +848,7 @@ def make_app(service) -> web.Application:
     r.add_get("/api/threads/{id}", thread_get)
     r.add_post("/api/threads/{id}/messages", thread_message)
     r.add_post("/api/threads/{id}/status", thread_status)
+    r.add_post("/api/threads/{id}/severity", thread_severity)
     r.add_post("/api/threads/{id}/anchor", thread_anchor)
     r.add_post("/api/batches", batch_send)
     return app

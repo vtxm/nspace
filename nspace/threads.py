@@ -8,7 +8,9 @@ repository sees the threads of its branch and none of other branches. Lines are 
 
     {"type": "thread", "id", "created_at", "anchor", "title", "session_id", "frontend_id", "workspace", "branch", "meta"}
     {"type": "message", "id", "role": "user|agent", "text", "meta", "batch_id", "created_at"}
-    {"type": "status", "status": "open|resolved", "at"}
+    {"type": "status", "status": <one of STATUSES | deleted>, "by", "at"}
+    {"type": "number", "number", "by", "at"}    (a number given to a note from before the numbers)
+    {"type": "severity", "severity", "by", "at"}
     {"type": "anchor", "anchor", "at"}           (the code moved: the frontend re-anchored the thread)
     {"type": "session", "session_id", "at"}
     {"type": "edit", "msg", "text", "at"}        (a draft changed)
@@ -23,6 +25,11 @@ yet is a pending note; status "deleted" hides a thread. The agent adds notes and
 Review notes ("kind": "review"): threads a plugin collects (a pull request's review comments), stored under
 _review/<plugin>/, matched to a worktree by the repository ("owner/name" or a remote URL) and the branch; the
 plugin writes them with ctx.review_notes.put(...) and the user's answers to them gather as drafts the same way.
+
+Every note has a number (#1, #2, ...) running through its list - the code notes of a repository's branch, the review
+notes of a repository's branch - given when it is made (the next one, or the one the agent asks for if it is free) and
+kept for good: a note withdrawn, removed or deleted keeps it, and no other note gets it. A status (STATUSES) and a
+severity (SEVERITIES) are set by the agent or the user; ACTIVE statuses are the ones still to deal with.
 
 For the frontend a thread is a conversation at a place in the code. For the agent everything happens in one session:
 the frontend sends a *batch* (new messages of several threads), the agent gets one structured message and answers
@@ -43,6 +50,55 @@ import threading
 import time
 import uuid
 from pathlib import Path
+
+
+# a note's status: id -> (short label, what it means); the old open / resolved read as new / fixed
+STATUSES = {
+    "new": ("New", "new: nothing done about it yet"),
+    "fixed": ("Fixed", "fixed in the code"),
+    "removed": ("Removed", "was in the pull request, is not there any more"),
+    "outdated": ("Outdated", "its code was removed or reworked: it does not apply any more"),
+    "withdrawn": ("Withdrawn", "withdrawn: no longer asked for"),
+    "replied": ("Replied", "not fixed, but the author answered or reacted"),
+    "ignored": ("Ignored", "not fixed, and no reaction from the author"),
+}
+ALIASES = {"open": "new", "resolved": "fixed"}
+ACTIVE = ("new", "replied", "ignored")      # still to deal with: not fixed, removed, outdated or withdrawn
+
+
+# a note's severity: id -> (short label, what it means)
+SEVERITIES = {
+    "critical": ("Critical", "critical blocker: irreversible harm - data corruption, broken transaction consistency, "
+                             "nodes going down, the failure handler firing where it should not"),
+    "blocker": ("Blocker", "a potential significant bug: major and above by Impact-Likelihood-Workaround (ILW)"),
+    "major": ("Major", "a significant note: a bug, an architectural flaw and the like"),
+    "minor": ("Minor", "small: comments or javadocs, cosmetics of the code, a TODO (architecture is never minor); "
+                       "a commit suggestion fits these"),
+    "question": ("Question", "a clarifying question to the author about an ambiguity the code, the ticket or the design "
+                             "does not answer; never a serious note phrased as a question"),
+}
+
+
+def norm_severity(s: str | None) -> str | None:
+    s = (s or "").strip().lower().rstrip("s") or None      # "majors" / "blockers" as the user writes them
+    if s is not None and s not in SEVERITIES:
+        raise ValueError(f"severity {s!r}: one of {', '.join(SEVERITIES)}")
+    return s
+
+
+def severities() -> list[dict]:
+    return [{"id": k, "label": v[0], "title": v[1]} for k, v in SEVERITIES.items()]
+
+
+def norm_status(s: str | None) -> str:
+    s = ALIASES.get(s or "new", s or "new")
+    if s not in STATUSES and s != "deleted":
+        raise ValueError(f"status {s!r}: one of {', '.join(STATUSES)}")
+    return s
+
+
+def statuses() -> list[dict]:
+    return [{"id": k, "label": v[0], "title": v[1], "active": k in ACTIVE} for k, v in STATUSES.items()]
 
 
 def _id(prefix: str) -> str:
@@ -126,7 +182,7 @@ class Threads:
             t = r.get("type")
             if t == "thread":
                 head = {k: v for k, v in r.items() if k != "type"}
-                head.setdefault("status", "open")
+                head["status"] = ALIASES.get(head.get("status") or "new", head.get("status") or "new")
                 head.setdefault("kind", "code")
                 head["updated_at"] = head.get("created_at")
             elif head is None:
@@ -146,8 +202,13 @@ class Threads:
                     if m["id"] in ids:
                         m.update(draft=False, batch_id=r.get("batch_id"), sent_at=r.get("at"))
             elif t == "status":
-                head["status"] = r["status"]
+                head["status"] = ALIASES.get(r["status"], r["status"])
+                head["status_by"] = r.get("by")
                 head["updated_at"] = r.get("at")
+            elif t == "number":
+                head["number"] = r["number"]
+            elif t == "severity":
+                head["severity"] = r.get("severity")
             elif t == "anchor":
                 head["anchor"] = r["anchor"]
             elif t == "session":
@@ -176,6 +237,10 @@ class Threads:
             return index, batches
         self.index, self.batches = await asyncio.to_thread(scan)
         self.loaded = True
+        # notes from before the numbers: numbered in their lists by the time they were made
+        for head in sorted(self.index.values(), key=lambda h: h.get("created_at") or 0):
+            if head.get("number") is None:
+                await self._number(head, self._next_number(head), "nspace")
 
     async def repo_key(self, workspace: str | None) -> str:
         """`<repo name>-<hash of the shared git dir>`: the same for all worktrees of a repository."""
@@ -198,11 +263,42 @@ class Threads:
     def _path(self, head: dict) -> Path:
         return Path(head["file_path"])
 
+    # ------------------------------------------------------------------ numbers and statuses
+    @staticmethod
+    def _scope(head: dict) -> tuple:
+        """The list a note is numbered in: code notes of a repository's branch; review notes of a repository's branch."""
+        if head.get("kind") == "review":
+            return "review", _repo_name(head.get("repo") or ""), head.get("branch")
+        return "code", Path(head["file_path"]).parent.parent.name, head.get("branch")
+
+    def _taken(self, head: dict) -> set:
+        """The numbers of the notes numbered together with this one: all of them, deleted ones too (kept for good)."""
+        sc = self._scope(head)
+        return {h.get("number") for h in self.index.values() if h is not head and self._scope(h) == sc} - {None}
+
+    def _next_number(self, head: dict) -> int:
+        return max(self._taken(head) | {0}) + 1
+
+    async def _number(self, head: dict, n: int, by: str | None) -> None:
+        await self._append(self._path(head), {"type": "number", "number": n, "by": by, "at": time.time()})
+        head["number"] = n
+
+    async def set_severity(self, thread_id: str, severity: str | None, by: str | None = None) -> None:
+        """severity: one of SEVERITIES, or none (empty)."""
+        head = self.index.get(thread_id)
+        if not head:
+            raise KeyError(f"no thread {thread_id}")
+        sev = norm_severity(severity)
+        await self._append(self._path(head), {"type": "severity", "severity": sev, "by": by, "at": time.time()})
+        head["severity"] = sev
+        await self.s.bus.emit("thread.changed", {"id": thread_id}, source=by or "threads")
+
     # ------------------------------------------------------------------ threads
     async def create(self, *, anchor: dict | None, session: str | None = None, frontend_id: str | None = None,
                      title: str | None = None, meta: dict | None = None, thread_id: str | None = None,
                      workspace: str | None = None, branch: str | None = None, kind: str = "code",
-                     extra: dict | None = None, path: Path | None = None) -> dict:
+                     extra: dict | None = None, path: Path | None = None, number: int | None = None,
+                     severity: str | None = None) -> dict:
         if thread_id and thread_id in self.index:
             return await self.get(thread_id)
         sid = None
@@ -215,8 +311,17 @@ class Threads:
         head = {"id": tid, "created_at": time.time(), "anchor": anchor or {}, "title": title, "session_id": sid,
                 "frontend_id": frontend_id, "workspace": workspace, "branch": branch, "meta": meta or {}, "kind": kind,
                 **(extra or {})}
+        probe = {**head, "file_path": str(path)}
+        if number is not None:
+            number = int(number)
+            if number < 1 or number in self._taken(probe):
+                raise ValueError(f"#{number} is taken in this list (numbers stay with their notes for good): "
+                                 f"the next free one is #{self._next_number(probe)}")
+        head["number"] = number or self._next_number(probe)
+        if severity:
+            head["severity"] = norm_severity(severity)
         await self._append(path, {"type": "thread", **head})
-        self.index[tid] = {**head, "status": "open", "updated_at": head["created_at"], "file_path": str(path),
+        self.index[tid] = {**head, "status": "new", "updated_at": head["created_at"], "file_path": str(path),
                            "messages_count": 0, "last_msg": 0, "pending": 0, "sent": 0}
         await self.s.bus.emit("thread.created", {"id": tid, "session_id": sid, "anchor": anchor, "branch": branch},
                               source=frontend_id or "threads")
@@ -234,8 +339,10 @@ class Threads:
     async def list(self, session: str | None = None, file: str | None = None, status: str | None = None,
                    limit: int = 200, workspace: str | None = None, branch: str | None = None,
                    messages: bool = False, kind: str | None = None, repos: list[str] | None = None,
-                   deleted: bool = False) -> list[dict]:
+                   deleted: bool = False, active: bool = False) -> list[dict]:
         rows = [r for r in self.index.values() if deleted or r.get("status") != "deleted"]
+        if active:
+            rows = [r for r in rows if r.get("status") in ACTIVE]
         if kind:
             rows = [r for r in rows if r.get("kind", "code") == kind]
         if repos is not None:                       # review notes: of this repository (its remotes)
@@ -251,7 +358,8 @@ class Threads:
         if branch:
             rows = [r for r in rows if r.get("branch") == branch]
         if status:
-            rows = [r for r in rows if r.get("status") == status]
+            want = {ALIASES.get(x, x) for x in status.split(",")}
+            rows = [r for r in rows if r.get("status") in want]
         if file:
             rows = [r for r in rows if (r.get("anchor") or {}).get("file") == file]
         rows.sort(key=lambda r: r.get("updated_at") or 0, reverse=True)
@@ -260,11 +368,15 @@ class Threads:
             out.append(await self.get(r["id"]) if messages else {k: v for k, v in r.items() if k != "file_path"})
         return out
 
-    async def set_status(self, thread_id: str, status: str) -> None:
-        head = self.index[thread_id]
-        await self._append(self._path(head), {"type": "status", "status": status, "at": time.time()})
-        head.update(status=status, updated_at=time.time())
-        await self.s.bus.emit("thread.status", {"id": thread_id, "status": status}, source="threads")
+    async def set_status(self, thread_id: str, status: str, by: str | None = None) -> None:
+        """status: one of STATUSES (open / resolved: new / fixed) or deleted; by: who set it (agent, user, a plugin)."""
+        head = self.index.get(thread_id)
+        if not head:
+            raise KeyError(f"no thread {thread_id}")
+        status = norm_status(status)
+        await self._append(self._path(head), {"type": "status", "status": status, "by": by, "at": time.time()})
+        head.update(status=status, status_by=by, updated_at=time.time())
+        await self.s.bus.emit("thread.status", {"id": thread_id, "status": status, "by": by}, source=by or "threads")
 
     async def set_anchor(self, thread_id: str, anchor: dict) -> None:
         head = self.index[thread_id]
@@ -285,7 +397,7 @@ class Threads:
         await self._append(self._path(head), {"type": "message", **msg})
         head["pending" if draft else "sent"] = head.get("pending" if draft else "sent", 0) + 1
         if head.get("status") == "deleted" and not draft:
-            head["status"] = "open"
+            await self.set_status(thread_id, "new", role)
         head["updated_at"] = max(now, head.get("updated_at") or 0)
         msg["thread_id"] = thread_id
         await self.s.bus.emit("thread.message", msg, source="threads")
@@ -354,8 +466,8 @@ class Threads:
             await self._append(self._path(head), *recs)
             head["pending"] = 0
             head["sent"] = head.get("messages_count", 0)
-            if head.get("status") == "resolved":
-                await self.set_status(tid, "open")
+            if head.get("kind") != "review" and head.get("status") not in ACTIVE:   # asked again: a new question
+                await self.set_status(tid, "new", "user")
             entries.append(tid)
         if not entries:
             return {"id": None, "threads": [], "sent": 0}
@@ -394,15 +506,22 @@ class Threads:
             await self.add_message(tid, "reviewer", m.get("text") or "", {"external_id": str(m.get("id")),
                                                                           "url": m.get("url")},
                                    author=m.get("author"), created_at=m.get("created_at"))
-        if status and status != head.get("status"):
-            await self.set_status(tid, status)
+        # the pull request's own state: resolved there - fixed; open again there - new, if it was the plugin that
+        # closed it (a status the agent or the user set stays)
+        st = ALIASES.get(status or "", status)
+        if st == "new" and not (head.get("status") == "fixed" and head.get("status_by") == source):
+            st = None
+        if st and st != head.get("status"):
+            await self.set_status(tid, st, source)
         return await self.get(tid, with_messages=False)
 
     async def remove_review(self, source: str, external_id: str) -> bool:
+        """The comment is not in the pull request any more: the note stays, as removed."""
         tid = "r-" + hashlib.sha1(f"{source}\0{external_id}".encode()).hexdigest()[:14]
         if tid not in self.index:
             return False
-        await self.delete(tid)
+        if self.index[tid].get("status") != "removed":
+            await self.set_status(tid, "removed", source)
         return True
 
     async def gc(self, days: float) -> int:
@@ -463,7 +582,8 @@ class Threads:
 
     async def render_batch(self, bid: str, thread_ids: list[str], meta: dict | None, history: int) -> str:
         lines = [f"Code discussion batch {bid}: {len(thread_ids)} thread(s). Answer every thread with the MCP tool "
-                 f"reply_threads(batch_id=\"{bid}\", replies=[{{thread_id, text}}]). Keep answers specific to the code shown."]
+                 f"reply_threads(batch_id=\"{bid}\", replies=[{{thread_id, text, status?}}]). Keep answers specific to the code shown. "
+                 f"Statuses: {', '.join(STATUSES)}; severities: {', '.join(SEVERITIES)} (notes_set changes them)."]
         if meta:
             lines.append("Batch metadata: " + json.dumps(meta, ensure_ascii=False))
         for tid in thread_ids:
@@ -472,7 +592,10 @@ class Threads:
             lines.append("")
             kind = " (a review comment" + (f" from {t['source']}" if t.get("source") else "") + \
                    (f", {t['url']}" if t.get("url") else "") + ")" if t.get("kind") == "review" else ""
-            lines.append(f"### Thread {tid}{kind} — {describe_anchor(a)}" + (f" — {t['title']}" if t.get("title") else ""))
+            num = f" #{t['number']}" if t.get("number") else ""
+            sev = f" {t['severity']}" if t.get("severity") else ""
+            lines.append(f"### Thread {tid}{num} [{t.get('status')}{sev}]{kind} — {describe_anchor(a)}"
+                         + (f" — {t['title']}" if t.get("title") else ""))
             if a.get("snippet"):
                 lines.append(f"```{_lang(a.get('file') or '')}\n{a['snippet'].rstrip()}\n```")
             if a.get("selection") and a.get("selection") != a.get("snippet"):
@@ -503,7 +626,9 @@ class Threads:
             await self.add_message(tid, "agent", r["text"], r.get("meta"), batch_id)
             stored += 1
             if r.get("status"):
-                await self.set_status(tid, r["status"])
+                await self.set_status(tid, r["status"], "agent")
+            if "severity" in r:
+                await self.set_severity(tid, r["severity"], "agent")
             await self.s.bus.emit("thread.reply", {"thread_id": tid, "batch_id": batch_id, "text": r["text"],
                                                    "meta": r.get("meta") or {}}, source="agent", session_id=session_id)
         result: dict = {"stored": stored}

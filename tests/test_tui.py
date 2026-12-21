@@ -650,6 +650,39 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(app.screen, Confirm)
             await pilot.press("escape")
             await pilot.pause(0.1)
+            # a sent note: its number, severity and status; A - only the active ones; S - its status from a list
+            set_ = []
+
+            async def note_status(tid, st):
+                set_.append((tid, st))
+                store["code"][0]["status"] = st
+            self.core.note_status = note_status
+            store["code"][0].update(pending=0, sent=1, number=4, severity="blocker", status="fixed")
+            store["code"][0]["messages"][0]["draft"] = False
+            await app.notes_load()
+            v.set_tab("notes")
+            await pilot.pause(0.1)
+            row = v.query_one("#cn-list").get_option_at_index(0).prompt.plain
+            self.assertIn("#4 [Blocker] [Fixed]", row)
+            self.assertEqual(ta.note_marks, {2: "resolved"})                      # settled: the grey mark
+            await pilot.press("a")
+            await pilot.pause(0.1)
+            self.assertEqual((v.active, v.rows), (True, []))                       # fixed: not active
+            await pilot.press("a")
+            await pilot.pause(0.1)
+            await pilot.press("s")
+            await pilot.pause(0.3)
+            from nspace.ide.tui import Picker
+            self.assertIsInstance(app.screen, Picker)
+            await pilot.press(*"withdr", "enter")
+            for _ in range(40):
+                if set_:
+                    break
+                await pilot.pause(0.05)
+            self.assertEqual(set_, [("t0", "withdrawn")])
+            store["code"][0].update(pending=1, sent=0, status="new")          # pending again, as the rest expects
+            store["code"][0]["messages"][0]["draft"] = True
+            await app.notes_load()
             app.note_go(store["code"][0])                                    # Go to the code: no error
             await pilot.pause(0.3)
             # a diff: its cursor row is where the note goes (the new side's line)

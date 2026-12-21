@@ -735,6 +735,17 @@ body.dragging iframe { pointer-events: none; }
 .note-modal { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, .35); display: flex; align-items: center; justify-content: center; }
 .note-modal > .note-win { position: static; width: min(720px, 80vw); max-height: 80vh; }
 .cn-l1 .grow { flex: 1; }
+/* a note's number, severity and status: coloured words in a thin frame (the git status colours, checked by themecheck) */
+.cn-num { color: var(--fg2); font-variant-numeric: tabular-nums; flex: none; }
+.cn-st, .cn-sev { flex: none; border: 1px solid currentColor; border-radius: 3px; padding: 0 4px; font-size: 11px;
+  line-height: 14px; text-decoration: none; color: var(--fg2); cursor: pointer; white-space: nowrap; }
+.cn-st:hover, .cn-sev:hover { background: var(--hover, rgba(255,255,255,.08)); }
+.cn-st.st-new { color: var(--st-mod); } .cn-st.st-fixed { color: var(--st-new); }
+.cn-st.st-replied { color: var(--st-conflict); } .cn-st.st-ignored { color: var(--st-untracked); }
+.cn-sev.sev-critical { color: var(--st-untracked); font-weight: 700; } .cn-sev.sev-blocker { color: var(--st-untracked); }
+.cn-sev.sev-major { color: var(--st-conflict); } .cn-sev.sev-question { color: var(--st-mod); }
+.cn-active { margin-left: auto; }
+.nw-head .cn-st, .nw-head .cn-sev, .nw-head .cn-num { margin-left: 6px; }
 .cn-x { border: none; background: none; color: var(--fg2); cursor: pointer; padding: 0 4px; font-size: 12px; line-height: 16px; border-radius: 3px; flex: none; }
 .cn-x:hover { background: var(--hover, rgba(255,255,255,.08)); color: var(--st-deleted, #e06c75); }
 .cn-x.ok:hover { color: var(--st-added, #59a869); }

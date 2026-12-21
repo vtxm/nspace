@@ -525,11 +525,23 @@ def setup(ctx):
         return "ok"
 
     # ------------------------------------------------------------------ threads
+    from nspace.threads import ALIASES, SEVERITIES, STATUSES
+    NOTE_STATUS = {"type": "string", "enum": [*STATUSES, *ALIASES], "description": "the note's status: " + "; ".join(
+        f"{k} - {v[1]}" for k, v in STATUSES.items())}
+    NOTE_SEVERITY = {"type": "string", "enum": [*SEVERITIES, ""], "description": "the note's severity: " + "; ".join(
+        f"{k} - {v[1]}" for k, v in SEVERITIES.items()) + "; empty: none"}
+
+    def _note_row(r: dict) -> dict:
+        a = r.get("anchor") or {}
+        return {"thread_id": r["id"], "number": r.get("number"), "status": r.get("status"),
+                "severity": r.get("severity"), "kind": r.get("kind"),
+                "at": a.get("file") and f"{a['file']}:{((a.get('start') or {}).get('line') or 0) + 1}"}
+
     @ctx.tool("reply_threads", "Answer the threads of a code discussion batch: one reply per thread",
               {"batch_id": {"type": "string"},
                "replies": {"type": "array", "items": {"type": "object", "properties": {
                    "thread_id": {"type": "string"}, "text": {"type": "string"},
-                   "status": {"type": "string", "enum": ["open", "resolved"]}, "meta": {"type": "object"}},
+                   "status": NOTE_STATUS, "severity": NOTE_SEVERITY, "meta": {"type": "object"}},
                    "required": ["thread_id", "text"]}}},
               required=["replies"])
     async def reply_threads(args, call):
@@ -540,14 +552,18 @@ def setup(ctx):
                                                                                   "status": {"type": "string"}})
     async def threads_list(args, call):
         rows = await s.threads.list(_session(args, call), args.get("file"), args.get("status"))
-        return [{k: r.get(k) for k in ("id", "title", "anchor", "status", "branch", "updated_at")} for r in rows]
+        return [{k: r.get(k) for k in ("id", "number", "title", "anchor", "status", "severity", "branch", "updated_at")}
+                for r in rows]
 
     @ctx.tool("code_note_add", "Put a code note (a discussion thread) on lines of a file for the user: it shows in "
               "their IDE at those lines and in its Code Notes panel; they answer it there. file: relative to the "
               "repository (or absolute); line / end_line: 1-based", {
                   "file": {"type": "string"}, "line": {"type": "integer"}, "end_line": {"type": "integer"},
                   "text": {"type": "string"}, "title": {"type": "string"}, "workspace": {"type": "string",
-                  "description": "the worktree folder (default: your session's folder)"}},
+                  "description": "the worktree folder (default: your session's folder)"},
+                  "severity": NOTE_SEVERITY, "number": {"type": "integer", "description":
+                  "its number (#N) in the branch's code notes, if you number them yourself: it must be free - a "
+                  "number stays with its note for good, withdrawn or deleted too; default: the next one"}},
               required=["file", "line", "text"])
     async def code_note_add(args, call):
         sess = await s.sessions.resolve(call.session_id) if call.session_id else None
@@ -574,19 +590,58 @@ def setup(ctx):
         t = await s.threads.create(anchor={"file": f, "start": {"line": line - 1}, "end": {"line": end - 1},
                                            "snippet": snippet, "branch": branch},
                                    session=call.session_id, frontend_id="agent", title=args.get("title"),
-                                   workspace=str(root), branch=branch)
+                                   workspace=str(root), branch=branch, number=args.get("number"),
+                                   severity=args.get("severity"))
         await s.threads.add_message(t["id"], "agent", args["text"])
-        return {"thread_id": t["id"], "file": f, "line": line, "branch": branch}
+        return {"thread_id": t["id"], "number": t["number"], "file": f, "line": line, "branch": branch}
 
     @ctx.tool("thread_message", "Add your message to an existing code note / discussion thread (the user sees it in "
               "the IDE); to answer a batch use reply_threads", {"thread_id": {"type": "string"}, "text": {"type": "string"},
-                                                                 "status": {"type": "string", "enum": ["open", "resolved"]}},
+                                                                 "status": NOTE_STATUS},
               required=["thread_id", "text"])
     async def thread_message(args, call):
         m = await s.threads.add_message(args["thread_id"], "agent", args["text"])
         if args.get("status"):
-            await s.threads.set_status(args["thread_id"], args["status"])
+            await s.threads.set_status(args["thread_id"], args["status"], "agent")
         return {"thread_id": args["thread_id"], "message": m["id"]}
+
+    @ctx.tool("notes_set", "Set the status and/or severity of code notes and review notes (the user sees them in the "
+              "IDE's CodeNotes panel and can change them too). A note's number never changes.",
+              {"items": {"type": "array", "items": {"type": "object", "properties": {
+                  "thread_id": {"type": "string"}, "status": NOTE_STATUS, "severity": NOTE_SEVERITY},
+                  "required": ["thread_id"]}}}, required=["items"])
+    async def notes_set(args, call):
+        out = []
+        for it in args["items"]:
+            tid = it["thread_id"]
+            if tid not in s.threads.index:
+                raise ValueError(f"no note {tid}")
+            if it.get("status"):
+                await s.threads.set_status(tid, it["status"], "agent")
+            if "severity" in it:
+                await s.threads.set_severity(tid, it["severity"], "agent")
+            out.append(_note_row(s.threads.index[tid]))
+        return out
+
+    @ctx.tool("code_notes", "The code notes of a worktree's branch (its repository's), by number, with their "
+              "status, severity and messages", {
+                  "workspace": {"type": "string", "description": "the worktree folder (default: your session's folder)"},
+                  "branch": {"type": "string", "description": "default: the worktree's current branch"},
+                  "active_only": {"type": "boolean", "description": "only the ones still to deal with: new, replied, "
+                                                                     "ignored"}})
+    async def code_notes(args, call):
+        sess = await s.sessions.resolve(call.session_id) if call.session_id else None
+        ws = args.get("workspace") or (sess or {}).get("cwd")
+        if not ws:
+            raise ValueError("no workspace: pass the worktree folder")
+        from nspace.code.git import current_branch
+        branch = args.get("branch") or await current_branch(ws) or "_nobranch"
+        rows = await s.threads.list(None, None, None, 10000, ws, branch, True, "code",
+                                    active=bool(args.get("active_only")))
+        rows.sort(key=lambda r: r.get("number") or 0)
+        return [{**_note_row(r), "messages": [{"id": m["id"], "who": m.get("author") or m["role"], "text": m["text"],
+                                               **({"pending": True} if m.get("draft") else {})}
+                                              for m in r.get("messages") or []]} for r in rows]
 
     # review notes (a plugin's: a pull request's comments): the agent drafts answers - pending, as the user's are; the
     # user reads them in the IDE (CodeNotes → Review pending) and sends them; the plugin gets review.reply then
@@ -600,7 +655,9 @@ def setup(ctx):
               "repository and branch, with their messages; pending messages are answers not sent yet", {
                   "workspace": {"type": "string", "description": "the worktree folder (default: your session's folder)"},
                   "branch": {"type": "string", "description": "default: the worktree's current branch"},
-                  "pending_only": {"type": "boolean"}})
+                  "pending_only": {"type": "boolean"},
+                  "active_only": {"type": "boolean", "description": "only the ones still to deal with: new, replied, "
+                                                                     "ignored"}})
     async def review_notes(args, call):
         sess = await s.sessions.resolve(call.session_id) if call.session_id else None
         ws = args.get("workspace") or (sess or {}).get("cwd")
@@ -610,12 +667,12 @@ def setup(ctx):
         branch = args.get("branch") or await current_branch(ws) or "_nobranch"
         out = await git(ws, "remote", "-v", check=False)
         remotes = sorted({ln.split()[1] for ln in out.decode(errors="replace").splitlines() if len(ln.split()) >= 2})
-        rows = await s.threads.list(None, None, None, 1000, None, branch, True, "review", remotes) if remotes else []
+        rows = await s.threads.list(None, None, None, 1000, None, branch, True, "review", remotes,
+                                    active=bool(args.get("active_only"))) if remotes else []
         if args.get("pending_only"):
             rows = [r for r in rows if r.get("pending")]
-        return [{"thread_id": r["id"], "source": r.get("source"), "url": r.get("url"), "status": r.get("status"),
-                 "at": (r.get("anchor") or {}).get("file") and
-                 f"{r['anchor']['file']}:{((r['anchor'].get('start') or {}).get('line') or 0) + 1}",
+        rows.sort(key=lambda r: r.get("number") or 0)
+        return [{**_note_row(r), "source": r.get("source"), "url": r.get("url"),
                  "messages": [{"id": m["id"], "who": m.get("author") or m["role"], "text": m["text"],
                                **({"pending": True} if m.get("draft") else {})} for m in r.get("messages") or []]}
                 for r in rows]

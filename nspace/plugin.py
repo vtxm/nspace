@@ -316,7 +316,8 @@ class ReviewNotesBridge:
                   url: str | None = None, status: str | None = None, messages: list[dict] | None = None,
                   snippet: str | None = None) -> dict:
         """One review thread, made or updated: repo 'owner/name' (or a remote URL); line / end_line 1-based; status
-        open | resolved; messages [{id, author, text, created_at?, url?}] - the ones it has are skipped."""
+        open | resolved (the pull request's: resolved makes the note fixed, open brings back one the plugin closed);
+        messages [{id, author, text, created_at?, url?}] - the ones it has are skipped."""
         anchor = {"file": file, **({"start": {"line": line - 1}, "end": {"line": (end_line or line) - 1}} if line else {}),
                   **({"snippet": snippet} if snippet else {}), **({"branch": branch} if branch else {})} if file else None
         return await self.ctx.service.threads.put_review(self.ctx.name, str(external_id), repo=repo, branch=branch,
@@ -324,6 +325,7 @@ class ReviewNotesBridge:
                                                          messages=messages)
 
     async def remove(self, external_id: str) -> bool:
+        """The comment is gone from the pull request: the note stays, as removed (its number with it)."""
         return await self.ctx.service.threads.remove_review(self.ctx.name, str(external_id))
 
     async def list(self, repo: str | None = None, branch: str | None = None) -> list[dict]:

@@ -221,6 +221,88 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         t = await th.get(r["thread_id"])
         self.assertEqual((t["anchor"]["snippet"].strip(), t["messages"][0]["role"], t["pending"]), ("y = 2", "agent", 0))
 
+    async def test_notes_have_numbers_for_good_statuses_and_severities(self):
+        """"нумерация сквозная: каждое замечание остается под этим номером навсегда, даже если оно снято или удалено";
+        statuses and severities set by the agent and the user; the active ones; notes from before the numbers."""
+        import subprocess
+        from nspace.plugin import PluginContext, ToolCall
+        from nspace.threads import Threads
+        repo = self.tmp / "nrepo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        (repo / "a.py").write_text("x = 1\ny = 2\n")
+        await self.s.sessions.register("s6", cwd=str(repo))
+        th = self.s.threads
+        mk = lambda **kw: th.create(anchor={"file": "a.py", "start": {"line": 0}}, workspace=str(repo),  # noqa: E731
+                                    branch="main", **kw)
+        a, b = await mk(), await mk()
+        self.assertEqual((a["number"], b["number"], a["status"]), (1, 2, "new"))
+        m = await th.add_message(b["id"], "user", "x", draft=True)
+        await th.drop_draft(b["id"], m["id"])                    # deleted before it was sent: #2 stays its own
+        c = await mk()
+        self.assertEqual(c["number"], 3)
+        other = await th.create(anchor={"file": "a.py"}, workspace=str(repo), branch="feat")
+        self.assertEqual(other["number"], 1)                     # another branch: a list of its own
+        # the agent: a number of its own (a free one), a severity; a taken number is refused
+        call = ToolCall(service=self.s, session_id="s6")
+        r = await self.s.tools.call("code_note_add", {"file": "a.py", "line": 2, "text": "race", "number": 7,
+                                                      "severity": "blocker"}, call)
+        self.assertEqual(r["number"], 7)
+        with self.assertRaises(ValueError):
+            await self.s.tools.call("code_note_add", {"file": "a.py", "line": 1, "text": "dup", "number": 2}, call)
+        self.assertEqual((await self.s.tools.call("code_note_add", {"file": "a.py", "line": 1, "text": "n"}, call))["number"], 8)
+        # statuses and severities: the agent's, the user's; old names read as the new ones
+        await self.s.tools.call("notes_set", {"items": [{"thread_id": a["id"], "status": "withdrawn", "severity": "minors"},
+                                                        {"thread_id": c["id"], "status": "replied"}]}, call)
+        await th.set_status(r["thread_id"], "resolved", "user")
+        with self.assertRaises(ValueError):
+            await th.set_status(a["id"], "nope")
+        with self.assertRaises(ValueError):
+            await th.set_severity(a["id"], "huge")
+        rows = await self.s.tools.call("code_notes", {}, call)
+        self.assertEqual([(x["number"], x["status"], x["severity"]) for x in rows],
+                         [(1, "withdrawn", "minor"), (3, "replied", None), (7, "fixed", "blocker"), (8, "new", None)])
+        act = await self.s.tools.call("code_notes", {"active_only": True}, call)
+        self.assertEqual([x["number"] for x in act], [3, 8])
+        # read back from the files: the same numbers, statuses, who set them
+        again = Threads(self.s)
+        await again.load()
+        self.assertEqual((again.index[a["id"]]["number"], again.index[a["id"]]["status"], again.index[a["id"]]["severity"],
+                          again.index[a["id"]]["status_by"]), (1, "withdrawn", "minor", "agent"))
+        self.assertEqual((again.index[b["id"]]["number"], again.index[b["id"]]["status"]), (2, "deleted"))
+        # a review comment gone from the pull request stays, removed, with its number; resolved there - fixed, open
+        # again there - new; a status the agent set stays
+        ctx = PluginContext(self.s, "gh", {}, "test")
+        r1 = await ctx.review_notes.put("c1", repo="o/n", branch="main", file="a.py", line=1)
+        r2 = await ctx.review_notes.put("c2", repo="o/n", branch="main", file="a.py", line=2, status="resolved")
+        self.assertEqual((r1["number"], r2["number"], r2["status"]), (1, 2, "fixed"))
+        await ctx.review_notes.put("c2", repo="o/n", branch="main", file="a.py", line=2, status="open")
+        self.assertEqual(th.index[r2["id"]]["status"], "new")
+        await th.set_status(r1["id"], "ignored", "agent")
+        await ctx.review_notes.put("c1", repo="o/n", branch="main", file="a.py", line=1, status="open")
+        self.assertEqual(th.index[r1["id"]]["status"], "ignored")
+        await ctx.review_notes.remove("c1")
+        self.assertEqual(th.index[r1["id"]]["status"], "removed")
+        self.assertEqual([x["number"] for x in await th.list(kind="review", branch="main", repos=["o/n"], active=True)], [2])
+        # the batch shows the number, the status and the severity to the agent
+        await th.set_severity(c["id"], "major", "user")
+        await th.add_message(c["id"], "user", "and?", draft=True)
+        await th.add_message(a["id"], "user", "back?", draft=True)
+        await th.send_drafts("s6", workspace=str(repo), branch="main", kind="code")
+        text = (await self.s.sessions.take("s6", "mcp"))[-1]["text"]
+        self.assertIn(f"### Thread {c['id']} #3 [replied major]", text)   # an active one keeps its status
+        self.assertIn(f"### Thread {a['id']} #1 [new minor]", text)       # a withdrawn one asked again: new
+        # a note from before the numbers gets the next one when the service reads it
+        old = Path(th.index[c["id"]]["file_path"]).with_name("t-old.jsonl")
+        old.write_text(json.dumps({"type": "thread", "id": "t-old", "created_at": 1, "anchor": {}, "branch": "main",
+                                   "status": "open"}) + "\n", encoding="utf-8")
+        again = Threads(self.s)
+        await again.load()
+        self.assertEqual((again.index["t-old"]["number"], again.index["t-old"]["status"]), (9, "new"))
+        again2 = Threads(self.s)
+        await again2.load()
+        self.assertEqual(again2.index["t-old"]["number"], 9)                      # written: the same next time
+
     async def test_threads_are_files_per_repo_and_branch(self):
         import subprocess
         repo = self.tmp / "repo"
@@ -241,7 +323,7 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         again = Threads(self.s)
         await again.load()
         t = await again.get(b["threads"][0])
-        self.assertEqual((t["status"], [m["text"] for m in t["messages"]]), ("resolved", ["q1", "a1"]))
+        self.assertEqual((t["status"], [m["text"] for m in t["messages"]]), ("fixed", ["q1", "a1"]))   # old "resolved"
         self.assertEqual(again.batches[b["id"]]["status"], "answered")
         # listed by repository and branch: another branch sees nothing
         self.assertEqual(len(await again.list(workspace=str(repo), branch="feat/x")), 1)

@@ -48,7 +48,10 @@ class NotesMixin:
             a = t.get("anchor") or {}
             if a.get("file"):
                 a["path"] = os.path.normpath(os.path.join(root, a["file"]))
-        return {"code": code or [], "review": review or [], "branch": branch, "root": root}
+        from nspace.threads import severities, statuses
+        num = lambda t: (t.get("number") or 1 << 30, -(t.get("updated_at") or 0))    # noqa: E731
+        return {"code": sorted(code or [], key=num), "review": sorted(review or [], key=num), "branch": branch,
+                "root": root, "statuses": statuses(), "severities": severities()}
 
     async def _origin(self, root: str) -> str | None:
         from nspace.ide.core import run
@@ -105,9 +108,15 @@ class NotesMixin:
         self.emit("notes.changed", {"id": thread_id})
         return r
 
-    async def note_resolve(self, thread_id: str, resolved: bool = True) -> dict:
-        """A thread that was sent is not deleted: it is resolved (closed as settled), or opened again."""
-        r = await self._svc().post(f"/api/threads/{thread_id}/status", {"status": "resolved" if resolved else "open"})
+    async def note_status(self, thread_id: str, status: str) -> dict:
+        """The note's status, set by the user (one of nspace.threads.STATUSES)."""
+        r = await self._svc().post(f"/api/threads/{thread_id}/status", {"status": status, "by": "user"})
+        self.emit("notes.changed", {"id": thread_id})
+        return r
+
+    async def note_severity(self, thread_id: str, severity: str | None) -> dict:
+        """The note's severity, set by the user (one of nspace.threads.SEVERITIES, or none)."""
+        r = await self._svc().post(f"/api/threads/{thread_id}/severity", {"severity": severity or None, "by": "user"})
         self.emit("notes.changed", {"id": thread_id})
         return r
 

@@ -87,6 +87,9 @@ rows = await ctx.review_notes.list(repo="owner/name", branch="feature")   # this
 ```
 
 `put` is idempotent: messages it already has (by `id`) are skipped, so a schedule can put a whole review again.
+Each note gets a number (#N) in the branch's review notes, kept for good. `status` is the pull request's state:
+"resolved" makes the note fixed, "open" brings back only a note the plugin itself closed (a status the agent or the
+user set stays). `remove` keeps the note, as removed (it was in the pull request, it is not there now).
 
 ## Secrets: API tokens and passwords
 
