@@ -869,9 +869,26 @@ class IdeCore(NotesMixin):
         return None
 
     async def git_merge_base(self, pid: str, a: str, b: str) -> str | None:
-        """Where two lines of history meet: what a branch changed since `a` is merge-base(a, b)..b (a pull request)."""
+        """Where two lines of history meet: what a branch changed since `a` is merge-base(a, b)..b (a pull request).
+        `a` with its other side - a local branch's upstream (origin/main), a remote one's local branch - the newest
+        of them: a local main behind origin/main ("показывал 34 файла, а в GitHub было 12") would put into the diff
+        everything main got since, which the branch already has; GitHub compares with the newer one too."""
         p = self.project(pid)
-        code, out, _ = await run(["git", "merge-base", a, b], p.root, 20)
+        refs = [a]
+        code, out, _ = await run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{a}@{{upstream}}"], p.root, 5)
+        up = out.decode().strip() if code == 0 else ""
+        if not up:
+            local, _, _ = await run(["git", "show-ref", "--verify", "-q", f"refs/heads/{a}"], p.root, 5)
+            if local == 0:
+                up = f"origin/{a}"                   # a local branch with no upstream set: origin's of that name
+            elif a.split("/", 1)[0] == "origin":
+                up = a.split("/", 1)[1]              # a remote one: the local branch of that name
+        if up:
+            c, _, _ = await run(["git", "rev-parse", "--verify", "-q", f"{up}^{{commit}}"], p.root, 5)
+            if c == 0:
+                refs.append(up)
+        # merge-base B X Y: the best common point of B and a merge of X and Y - the newest base of the two
+        code, out, _ = await run(["git", "merge-base", b, *refs], p.root, 20)
         return out.decode().strip() or None if code == 0 else None
 
     async def git_commit_files(self, pid: str, commit: str, base: str | None = None) -> list[dict]:

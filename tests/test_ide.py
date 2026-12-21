@@ -129,6 +129,30 @@ class CoreTest(unittest.IsolatedAsyncioTestCase):
         await c.save_file(crlf, "a\nb\nc\n", f["version"], eol=f["eol"])
         self.assertEqual(Path(crlf).read_bytes(), b"a\r\nb\r\nc\r\n")    # line endings are kept
 
+    async def test_the_branch_diff_against_a_main_behind_its_origin(self):
+        """"показывал 34 файла, а в GitHub было 12; сделал pull на main - 12": a branch made from a newer origin/main
+        than the local main - the diff is what the branch changed, not what main got since."""
+        up = self.tmp / "up"
+        sh(self.tmp, "git", "clone", "-q", str(self.repo), str(up))
+        for n in ("U1", "U2"):                                    # origin's main moves on
+            (self.repo / f"src/{n}.java").write_text(f"class {n} {{}}\n")
+            sh(self.repo, "git", "add", ".")
+            sh(self.repo, "git", "commit", "-qm", n)
+        sh(up, "git", "config", "user.email", "t@t")
+        sh(up, "git", "config", "user.name", "Tess")
+        sh(up, "git", "fetch", "-q")
+        sh(up, "git", "checkout", "-q", "-b", "feat", "origin/main")    # the local main stays behind
+        (up / "src/F.java").write_text("class F {}\n")
+        sh(up, "git", "add", ".")
+        sh(up, "git", "commit", "-qm", "F")
+        c = self.core
+        await c.open_paths([str(up)])
+        pid = c.active_project
+        for other in ("main", "origin/main"):
+            base = await c.git_merge_base(pid, other, "HEAD")
+            files = await c.git_commit_files(pid, "HEAD", base)
+            self.assertEqual([f["rel"] if "rel" in f else f.get("path") for f in files], ["src/F.java"], other)
+
     async def test_tree_and_git(self):
         c = self.core
         await c.open_paths([str(self.repo)])
