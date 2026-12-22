@@ -1043,7 +1043,8 @@ class NotesMixin:
         w.set_gap((box.row, h))
         r, c = w.region, self.query_one("#center").region        # the offset counts from the note's parent
         g = w.gutter_width if isinstance(w, TextArea) else 0
-        y = r.y + box.row + 1 - int(w.scroll_offset.y)
+        row = w.view_row(box.row) if hasattr(w, "view_row") else box.row     # the agent's note above it counted
+        y = r.y + row + 1 - int(w.scroll_offset.y)
         y = max(r.y, min(y, r.bottom - h))                 # it stays in the editor when its line scrolls away
         box.styles.width = max(30, r.width - g - 1)
         box.styles.offset = (r.x + g - c.x, y - c.y)

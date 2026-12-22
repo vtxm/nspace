@@ -2005,10 +2005,14 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
                 if ta:
                     self.reveal(ta, {**a, "select": True if a.get("highlight") or a.get("select") else False,
                                      "end_line": a.get("end_line") or a.get("line")})
-                if a.get("message"):
-                    self.notify(a["message"], title="agent", timeout=8)
+                    # the note above its line, in the editor (as the window's), not a toast in a corner
+                    if hasattr(ta, "set_agent_note"):
+                        ta.set_agent_note((a.get("line") or 1) - 1 if a.get("message") else None, a.get("message") or "")
                 result = {"file": t.path, "line": a.get("line")}
         elif d["command"] == "editor.clear":
+            for tab in self.tabs.values():
+                if hasattr(tab.widget, "set_agent_note"):
+                    tab.widget.set_agent_note(None)
             result = {"cleared": True}
         self.core.view_result(d["id"], result)
 

@@ -181,6 +181,36 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.3)
             self.assertEqual((sent[-1]["kind"], sent[-1]["mask"]), ("classes", "*.kt"))
 
+    async def test_the_agents_note_is_above_its_line_in_the_editor(self):
+        """The agent's note (a walk's step): rows of its own above its line in the editor, wrapped to the width in
+        sight, the line numbers stepping over them - as the window's; it was a toast in a corner."""
+        long = "class A {\n    int x;\n    int y = " + " + ".join(["value"] * 60) + ";\n}\n"
+        (self.repo / "src/A.java").write_text(long)
+        app = await self.app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            ta = await self.open(app, pilot)
+            await pilot.pause(0.2)
+            note = "Здесь y складывается из множества значений; раньше эта заметка уезжала за правый край экрана. " * 2
+            await app._agent({"id": "t1", "command": "editor.show",
+                              "args": {"file": str(self.repo / "src/A.java"), "line": 3, "message": note}})
+            await pilot.pause(0.3)
+            rows = ["".join(sg.text for sg in ta.render_line(y)) for y in range(ta.size.height)]
+            at = next(i for i, r in enumerate(rows) if "Здесь y" in r)
+            noted = [r for r in rows if "▌" in r]
+            self.assertGreaterEqual(len(noted), 2)                                   # wrapped, not cut
+            self.assertTrue(all(len(r.rstrip()) <= ta.size.width for r in noted))
+            self.assertIn("2", rows[at - 1][:ta.gutter_width])                        # line 2 above it
+            after = rows[at + len(noted)]
+            self.assertIn("3", after[:ta.gutter_width])                               # its line under it
+            self.assertIn("int y", after)
+            self.assertFalse(app._notifications)                                      # no toast
+            ta.scroll_to(x=60, animate=False)                                         # scrolled sideways: in sight
+            await pilot.pause(0.2)
+            self.assertIn("Здесь y", "".join(sg.text for sg in ta.render_line(at)))
+            await app._agent({"id": "t2", "command": "editor.clear", "args": {}})
+            await pilot.pause(0.2)
+            self.assertFalse(any("▌" in "".join(sg.text for sg in ta.render_line(y)) for y in range(ta.size.height)))
+
     async def test_find_replace_comment_bookmarks(self):
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:

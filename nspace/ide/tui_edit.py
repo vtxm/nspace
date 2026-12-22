@@ -189,31 +189,79 @@ class CodeArea(TextArea):
 
     # a gap in the text: blank rows under a line, where a code note sits (it breaks the lines, it covers none)
     gap: tuple[int, int] | None = None       # (the row the gap goes under, its height) - rows of the wrapped text
+    # the agent's note (a walk's step, a highlight's message): rows of its own above its line, wrapped to the text
+    # area in sight and drawn in the editor itself, as the window's - the line numbers step over them
+    agent_note: tuple[int, str] | None = None     # (0-based line, text)
+    _gaps_cache = None
 
     def set_gap(self, gap: tuple[int, int] | None):
         if gap == self.gap:
             return
         self.gap = gap
+        self._relayout()
+
+    def set_agent_note(self, line0: int | None, text: str = ""):
+        note = (line0, text) if line0 is not None and text else None
+        if note == self.agent_note:
+            return
+        self.agent_note = note
+        self._relayout()
+
+    def _relayout(self):
+        self._gaps_cache = None
         self._line_cache.clear()
         self._refresh_size()
         self.refresh()
 
-    def text_row(self, row: int) -> int:
-        """A row of the view (scrolled, with the gap) -> the text's row."""
+    def gaps(self) -> list[tuple[int, int, list | None]]:
+        """The rows put between the text's: [(the text row they go under (-1: above all), how many, the agent note's
+        lines or None: a code note's blank rows)], in order."""
+        width = self.size.width - self.gutter_width - 3
+        key = (self.gap, self.agent_note, width, self._edits, self.document.line_count)
+        if self._gaps_cache and self._gaps_cache[0] == key:
+            return self._gaps_cache[1]
+        out = []
         if self.gap:
-            after, h = self.gap
-            if after < row <= after + h:
-                return after
-            if row > after + h:
-                return row - h
-        return row
+            out.append((self.gap[0], self.gap[1], None))
+        if self.agent_note and 0 <= self.agent_note[0] < self.document.line_count:
+            import textwrap
+            try:
+                row = self.wrapped_document.location_to_offset((self.agent_note[0], 0)).y
+            except Exception:  # noqa: BLE001
+                row = self.agent_note[0]
+            lines = [x for p in self.agent_note[1].split("\n") for x in (textwrap.wrap(p, max(20, width)) or [""])]
+            out.append((row - 1, len(lines), lines))
+        out.sort(key=lambda g: (g[0], g[2] is not None))
+        self._gaps_cache = (key, out)
+        return out
+
+    def _at(self, row: int):
+        """A row of the view -> ("text", the text's row) or ("gap", the text row above, the note's line or None)."""
+        shift = 0
+        for after, h, lines in self.gaps():
+            start = after + 1 + shift
+            if row < start:
+                return "text", row - shift
+            if row < start + h:
+                return "gap", max(0, after), (lines[row - start] if lines else None)
+            shift += h
+        return "text", row - shift
+
+    def text_row(self, row: int) -> int:
+        """A row of the view (scrolled, with the gaps) -> the text's row."""
+        return self._at(row)[1]
+
+    def view_row(self, row: int) -> int:
+        """A text row -> its row in the view (the rows put above it counted)."""
+        return row + sum(h for after, h, _ in self.gaps() if after < row)
 
     def _refresh_size(self) -> None:
         super()._refresh_size()
-        if self.gap:
+        extra = sum(h for _, h, _ in self.gaps()) if (self.gap or self.agent_note) else 0
+        if extra:
             from textual.geometry import Size
             vs = self.virtual_size
-            self.virtual_size = Size(vs.width, vs.height + self.gap[1])
+            self.virtual_size = Size(vs.width, vs.height + extra)
 
     def watch_scroll_y(self, old, new) -> None:
         super().watch_scroll_y(old, new)
@@ -223,7 +271,7 @@ class CodeArea(TextArea):
                 self.call_later(lay)
 
     def get_target_document_location(self, event) -> tuple[int, int]:
-        if not self.gap:
+        if not (self.gap or self.agent_note):
             return super().get_target_document_location(event)
         from textual.geometry import Offset
         sx, sy = self.scroll_offset
@@ -231,13 +279,11 @@ class CodeArea(TextArea):
         return self.wrapped_document.offset_to_location(Offset(event.x - self.gutter_width + sx - self.gutter.left, row))
 
     def render_line(self, y: int):
-        if self.gap:
-            after, h = self.gap
-            a = self.scroll_offset.y + y
-            if after < a <= after + h:
-                return Strip.blank(self.size.width, self.rich_style)
-            if a > after + h:
-                y -= h
+        if self.gap or self.agent_note:
+            at = self._at(self.scroll_offset.y + y)
+            if at[0] == "gap":
+                return self._note_row(at[2]) if at[2] is not None else Strip.blank(self.size.width, self.rich_style)
+            y = at[1] - self.scroll_offset.y
         strip = self._occurrences(super().render_line(y), y)
         if not self.note_marks or not self.show_line_numbers:
             return strip
@@ -255,6 +301,19 @@ class CodeArea(TextArea):
         bg = "#b3ae60" if m == "draft" else "#6f737a" if m == "resolved" else "#3574f0"
         mark = Strip([Segment("● ", Style(color="#ffffff", bgcolor=bg, bold=True))])
         return Strip.join([strip.crop(0, w - 2), mark, strip.crop(w, strip.cell_length)])
+
+    def _note_row(self, text: str) -> Strip:
+        """A row of the agent's note: the gutter left empty, a bar, the text - in sight whatever the text's scroll."""
+        accent = getattr(getattr(self.app, "current_theme", None), "accent", None) or "#b46cff"
+        base = self.rich_style
+        bar = Style(color=accent, bgcolor=base.bgcolor if base else None)
+        txt = Style(color=accent, italic=True, bgcolor=base.bgcolor if base else None)
+        g = self.gutter_width
+        segs = [Segment(" " * g, base), Segment("▌ ", bar), Segment(text, txt)]
+        used = g + 2 + cell_len(text)
+        if used < self.size.width:
+            segs.append(Segment(" " * (self.size.width - used), base))
+        return Strip(segs).crop(0, self.size.width)
 
     async def _on_mouse_down(self, event: events.MouseDown) -> None:
         if self.show_line_numbers and event.x < self.gutter_width and self._on_note:

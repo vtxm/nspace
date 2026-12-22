@@ -132,18 +132,32 @@ export function loadLanguage(name) {
 // ------------------------------------------------------------------------------------------- highlights (agent, visualizer)
 const setHighlight = StateEffect.define();      // {id, from, to, message, kind, whole} | {id, clear: true} | {clearAll: true}
 
+// the agent's note (a walk's step, a highlight's message): a block above its line, as wide as the text area in sight
+// and wrapped there - after a line it went past the right edge with a long line, and a long note was cut
 class NoteWidget extends WidgetType {
   constructor(text, kind) { super(); this.text = text; this.kind = kind; }
   eq(o) { return o.text === this.text && o.kind === this.kind; }
   toDOM() {
-    const s = document.createElement('span');
+    const w = document.createElement('div');
+    w.className = 'cm-note-block';
+    const s = document.createElement('div');
     s.className = `cm-note cm-note-${this.kind}`;
-    s.textContent = `◀ ${this.text}`;
-    s.title = this.text;
-    return s;
+    s.textContent = this.text;
+    w.appendChild(s);
+    return w;
   }
   ignoreEvent() { return false; }
 }
+// the text area in sight (its width, the gutters' width) for the notes above lines: they stay in it scrolled sideways
+const noteFit = ViewPlugin.fromClass(class {
+  constructor(v) { this.fit(v); }
+  update(u) { if (u.geometryChanged) this.fit(u.view); }
+  fit(v) {
+    const g = v.dom.querySelector('.cm-gutters')?.offsetWidth || 0;
+    v.dom.style.setProperty('--cm-gutter-w', `${g}px`);
+    v.dom.style.setProperty('--cm-text-w', `${Math.max(200, v.scrollDOM.clientWidth - g - 24)}px`);
+  }
+});
 
 const highlightField = StateField.define({
   create() { return { items: new Map(), deco: Decoration.none }; },
@@ -168,11 +182,11 @@ const highlightField = StateField.define({
       const l1 = doc.lineAt(Math.min(h.from, doc.length)), l2 = doc.lineAt(Math.min(h.to, doc.length));
       if (h.whole) for (let n = l1.number; n <= l2.number; n++) ranges.push(Decoration.line({ class: `cm-hl cm-hl-${h.kind}` }).range(doc.line(n).from));
       else if (h.to > h.from) ranges.push(Decoration.mark({ class: `cm-hlm cm-hl-${h.kind}` }).range(h.from, h.to));
-      if (h.message) ranges.push(Decoration.widget({ widget: new NoteWidget(h.message, h.kind), side: 1 }).range(l1.to));
+      if (h.message) ranges.push(Decoration.widget({ widget: new NoteWidget(h.message, h.kind), block: true, side: -1 }).range(l1.from));
     }
     return { items, deco: Decoration.set(ranges, true) };
   },
-  provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+  provide: (f) => [EditorView.decorations.from(f, (v) => v.deco), noteFit],
 });
 
 // ------------------------------------------------------------------------------------------- changes against git (gutter)

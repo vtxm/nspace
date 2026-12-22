@@ -266,7 +266,10 @@ body.dragging iframe { pointer-events: none; }
 .cm-editor.agent-sel .cm-selectionBackground { background: rgba(80, 140, 255, .5) !important; }
 .tab-ring { position: fixed; z-index: 1000; pointer-events: none; box-sizing: border-box; border: 2px solid #ffd666; border-radius: 4px;
   transform-origin: 0 0; box-shadow: 0 0 12px 2px rgba(255, 214, 102, .55); }
-.cm-note { margin-left: 18px; font-style: italic; color: var(--a); font-family: var(--ui-font); font-size: calc(var(--ed-size) - 1px); }
+.cm-note-block { padding: 3px 0 2px; }
+.cm-note { position: sticky; left: var(--cm-gutter-w, 0px); box-sizing: border-box; width: var(--cm-text-w, 600px); white-space: pre-wrap;
+  overflow-wrap: anywhere; font-style: italic; color: var(--a); font-family: var(--ui-font); font-size: calc(var(--ed-size) - 1px);
+  line-height: 1.4; padding: 2px 8px; border-left: 2px solid var(--a); background: color-mix(in srgb, var(--a) 8%, transparent); border-radius: 0 4px 4px 0; }
 /* a code note's button: the whole width of the strip right of the line numbers, its line's height; the change bar stays
    at its left edge. A diff side has a strip of the same width for them */
 .cm-threads-gutter { min-width: 14px; }
