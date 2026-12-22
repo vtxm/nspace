@@ -96,3 +96,50 @@ def migrate_legacy(log=print) -> list[str]:
         log("nspace: moved from ~/.nspace:\n  " + "\n  ".join(done) +
             "\n  (logs, caches and the transcript scan state are rebuilt; ~/.nspace can be deleted)")
     return done
+
+
+_TOOLS: dict[str, str | None] = {}
+
+
+def tool(name: str) -> str | None:
+    """A program's full path, also when this process's PATH does not have it yet: a package manager (winget, scoop)
+    puts its folder on the user's PATH in the registry, and a process started before that (the desktop, a shortcut)
+    keeps the old PATH until the next login - the program is installed but `which` does not find it. Remembered
+    once found; a miss is looked up again (it may be installed meanwhile)."""
+    if p := _TOOLS.get(name):
+        return p
+    p = shutil.which(name) or _tool_elsewhere(name)
+    if p:
+        _TOOLS[name] = p
+    return p
+
+
+def _tool_elsewhere(name: str) -> str | None:
+    if os.name != "nt":
+        for d in (Path.home() / ".cargo" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
+            if (d / name).is_file():
+                return str(d / name)
+        return None
+    dirs: list[str] = []
+    try:
+        import winreg
+        for root, key in ((winreg.HKEY_CURRENT_USER, "Environment"),
+                          (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+            try:
+                with winreg.OpenKey(root, key) as k:
+                    dirs += os.path.expandvars(winreg.QueryValueEx(k, "Path")[0]).split(";")
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    local = _env("LOCALAPPDATA", Path.home() / "AppData" / "Local")
+    dirs += [str(local / "Microsoft" / "WinGet" / "Links"), str(Path.home() / "scoop" / "shims"),
+             os.path.expandvars(r"%ProgramData%\chocolatey\bin"), str(Path.home() / ".cargo" / "bin")]
+    for d in dirs:
+        if d.strip() and (p := shutil.which(name, path=d.strip())):
+            return p
+    pk = local / "Microsoft" / "WinGet" / "Packages"         # winget's portable packages, when Links is not there
+    if pk.is_dir():
+        for p in sorted(pk.glob(f"*/*/{name}.exe")) + sorted(pk.glob(f"*/{name}.exe")):
+            return str(p)
+    return None

@@ -40,7 +40,9 @@ VOICE_PROMPT = {
            "На каждом шаге редактор переходит к месту в коде, выделяет нужный текст (text) или строки, а в открытой "
            "визуализации обводит колечками названные части (viz.ids), и только потом звучит фраза шага. В чате такой "
            "ответ виден списком шагов с кнопкой у каждого. Сказанное через speak и editor_show чат показывает сам: не "
-           "пересказывай его текстом и не описывай, что ответил голосом."),
+           "пересказывай его текстом и не описывай, что ответил голосом. Если же пользователь просит отчёт, который "
+           "читают глазами (таблица, список, план, сводка, код, команды), напиши его в чат как обычно, с "
+           "форматированием, а голосом коротко скажи главное и что подробности в чате."),
     "en": ("Voice message. The user listens to your answer through text-to-speech. Say at most 50-70 words, in plain "
            "text: no markdown, lists, code or links; say identifiers the way people say them. Pass the answer to the "
            "tool speak(text): the user hears only that. For longer work, first say briefly via speak what you are "
@@ -48,7 +50,9 @@ VOICE_PROMPT = {
            "long: show it - editor_show with a few steps, 30-40 words each. At each step the editor goes to the place, "
            "selects the text (text) or lines, rings the parts of the open visualization you name (viz.ids), then the "
            "step is spoken. The chat shows such an answer as a list of steps, each with a button. The chat shows what "
-           "you say via speak and editor_show: do not repeat it in text or describe that you answered aloud."),
+           "you say via speak and editor_show: do not repeat it in text or describe that you answered aloud. But when "
+           "the user asks for a report to be read (a table, a list, a plan, a summary, code, commands), write it in "
+           "the chat as usual, formatted, and say aloud briefly the gist and that the details are in the chat."),
 }
 
 

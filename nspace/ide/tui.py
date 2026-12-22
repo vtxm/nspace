@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import difflib
 import os
 import re
 import sys
@@ -32,6 +31,7 @@ from textual.widgets import Button, ContentSwitcher, Input, OptionList, Static, 
 from textual.widgets.option_list import Option
 from textual.widgets.text_area import Selection
 
+from nspace import linediff
 from nspace.ide.core import IdeCore
 from nspace.ide.tui_host import TuiPlugins
 from nspace.ide.tui_edit import CodeArea, use_editor_theme
@@ -174,26 +174,103 @@ class Picker(ModalScreen):
     Picker.wide OptionList { height: 40%; max-height: 40%; }
     Picker #preview { height: 1fr; border-top: solid $panel-lighten-2; }
     Picker #info { color: auto 75%; padding: 0 1; height: 1; }
+    Picker #query-row { height: auto; }
+    Picker #query-row #query { width: 1fr; }
+    Picker #query-row #mask { width: 32; margin: 0 0 0 1; }
+    Picker #mask-btn { width: 3; min-width: 3; height: 3; border: none; background: $panel; margin-right: 1; }
+    Picker #mask-hist { display: none; height: auto; max-height: 10; margin: 0 1; border: round $accent; }
+    Picker #mask-hist.open { display: block; }
     """
 
-    def __init__(self, title, source, render, value="", preview=None, initial=0, allow_empty=False):
+    def __init__(self, title, source, render, value="", preview=None, initial=0, allow_empty=False, mask_key=None):
         super().__init__(classes="wide" if preview else "")
         self.title_, self.source, self.render_row, self.value = title, source, render, value
         self.preview, self.initial, self.allow_empty = preview, initial, allow_empty
+        # a file mask beside the query (Find in Files, Go to Class / File), as the window's: kept in the settings under
+        # mask_key, the masks used before under mask_key_history - Alt+Down or ▾ lists them, the field stays editable
+        self.mask_key = mask_key
         self.rows: list = []
         self.gen = 0
+
+    def _settings(self) -> dict:
+        return self.app.core.state.setdefault("settings", {})
 
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Static(self.title_, id="title")
-            yield Input(value=self.value, placeholder="type to search")
+            if self.mask_key:
+                with Horizontal(id="query-row"):
+                    yield Input(value=self.value, placeholder="type to search", id="query")
+                    yield Input(value=self._settings().get(self.mask_key, ""), placeholder="file mask: *.java, !*Test*",
+                                id="mask", tooltip="Globs split by commas, ! excludes; Alt+Down: the masks used before")
+                    yield Button("▾", id="mask-btn", tooltip="The masks used before (Alt+Down)")
+                yield OptionList(id="mask-hist")
+            else:
+                yield Input(value=self.value, placeholder="type to search", id="query")
             yield PickList()
             if self.preview:
                 yield TextArea("", read_only=True, id="preview", show_line_numbers=True)
             yield Static("", id="info")
 
+    @property
+    def mask(self) -> str:
+        return self.query_one("#mask", Input).value.strip() if self.mask_key else ""
+
+    def history(self) -> list:
+        return list(self._settings().get(f"{self.mask_key}_history") or [])
+
+    def remember(self):
+        v = self.mask if self.mask_key and self.is_attached else ""
+        if v:
+            self._settings()[f"{self.mask_key}_history"] = [v, *[x for x in self.history() if x != v]][:20]
+            self.app.core.save_soon()
+
+    def dismiss(self, result=None):
+        self.remember()
+        return super().dismiss(result)
+
+    def action_mask_history(self):
+        hl = self.query_one("#mask-hist", OptionList)
+        if hl.has_class("open"):
+            return self.close_history()
+        past = self.history()
+        if not past:
+            return self.app.notify("No masks used before")
+        hl.clear_options()
+        hl.add_options(past)
+        hl.highlighted = 0
+        hl.add_class("open")
+        hl.focus()
+
+    def close_history(self):
+        self.query_one("#mask-hist", OptionList).remove_class("open")
+        self.query_one("#mask", Input).focus()
+
+    @on(Button.Pressed, "#mask-btn")
+    def mask_btn(self, ev):
+        ev.stop()
+        self.action_mask_history()
+
+    @on(OptionList.OptionSelected, "#mask-hist")
+    def mask_picked(self, ev):
+        ev.stop()
+        self.query_one("#mask", Input).value = str(ev.option.prompt)
+        self.close_history()
+
+    def on_key(self, ev):
+        if not self.mask_key:
+            return
+        if ev.key == "alt+down" and self.focused is not None and self.focused.id in ("mask", "query"):
+            ev.stop()
+            ev.prevent_default()
+            self.action_mask_history()
+        elif ev.key == "escape" and self.query_one("#mask-hist", OptionList).has_class("open"):
+            ev.stop()
+            ev.prevent_default()
+            self.close_history()
+
     def on_mount(self):
-        self.query_one(Input).focus()
+        self.query_one("#query", Input).focus()
         if self.preview:
             use_editor_theme(self.query_one("#preview", TextArea))
         if self.value or self.allow_empty:
@@ -201,6 +278,10 @@ class Picker(ModalScreen):
 
     @on(Input.Changed)
     def changed(self, ev):
+        if ev.input.id == "mask":
+            self._settings()[self.mask_key] = ev.value
+            self.app.core.save_soon()
+            return self.reload()
         self.filtered(ev.value)
 
     def filtered(self, value: str):
@@ -213,12 +294,12 @@ class Picker(ModalScreen):
         await asyncio.sleep(0.08)
         if not self.is_attached:          # dismissed meanwhile
             return
-        q = self.query_one(Input).value
+        q = self.query_one("#query", Input).value
         if not q and not self.allow_empty:
             self.rows = []
         else:
             try:
-                res = await self.source(q)
+                res = await (self.source(q, self.mask) if self.mask_key else self.source(q))
             except Exception as e:  # noqa: BLE001
                 if self.is_attached:
                     self.query_one("#info", Static).update(str(e))
@@ -233,9 +314,9 @@ class Picker(ModalScreen):
             if not infos:                       # closed while it searched: its widgets are gone
                 return
             infos.first(Static).update(info or f"{len(self.rows)}")
-        if not self.query(OptionList):
+        if not self.query(PickList):
             return
-        ol = self.query_one(OptionList)
+        ol = self.query_one(PickList)
         ol.clear_options()
         ol.add_options([Option(self.render_row(r, q)) for r in self.rows])
         if self.rows:
@@ -244,7 +325,12 @@ class Picker(ModalScreen):
             self.show_preview()
 
     def action_move(self, d: int):
-        ol = self.query_one(OptionList)
+        hl = self.query("#mask-hist")
+        if hl and hl.first().has_class("open"):          # the mask's history open: the keys move in it
+            h = hl.first(OptionList)
+            h.highlighted = max(0, min(h.option_count - 1, (h.highlighted or 0) + (1 if d > 0 else -1)))
+            return
+        ol = self.query_one(PickList)
         if not self.rows:
             return
         ol.highlighted = max(0, min(len(self.rows) - 1, (ol.highlighted or 0) + d))
@@ -258,7 +344,7 @@ class Picker(ModalScreen):
     async def show_preview(self):
         if not self.preview:
             return
-        ol = self.query_one(OptionList)
+        ol = self.query_one(PickList)
         if ol.highlighted is None or ol.highlighted >= len(self.rows):
             return
         p = self.preview(self.rows[ol.highlighted])
@@ -274,9 +360,9 @@ class Picker(ModalScreen):
         ta.scroll_cursor_visible(center=True)
 
     @on(Input.Submitted)
-    @on(OptionList.OptionSelected)
+    @on(OptionList.OptionSelected, "PickList")
     def accept(self, ev=None):
-        ol = self.query_one(OptionList)
+        ol = self.query_one(PickList)
         # a click: the option clicked, as the message says (the highlight may be another by now - a click on the
         # second filter took the first one)
         i = ev.option_index if isinstance(ev, OptionList.OptionSelected) else ol.highlighted
@@ -287,7 +373,7 @@ class Picker(ModalScreen):
                 if callable(r.get("act")):
                     r["act"]()
                 self.initial = ol.highlighted
-                self.query_one(Input).focus()
+                self.query_one("#query", Input).focus()
                 return self.reload()
             self.dismiss(r)
 
@@ -663,6 +749,7 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
                 self.render_status()
         elif ev == "tree.changed":
             self.call_later(self.render_left)
+            self.run_worker(self.refresh_diffs((data or {}).get("project")), group="diff-refresh", exit_on_error=False)
         elif ev == "notes.changed":
             self.call_later(self.notes_reload)
         elif ev == "note_dictated":
@@ -718,6 +805,7 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
             self.call_later(self.autosave, prev)
         sw.current = t.widget.id
         self.active = path
+        self.mru = [path, *(x for x in getattr(self, "mru", []) if x != path)]   # as last shown: Ctrl+E
         p = self.core.project_for(path) if t.kind == "file" else None
         if p and p.id != self.project:
             self.project = p.id
@@ -1234,15 +1322,16 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         self.push_screen(Picker(title, source, render, **kw), done)
 
     def action_classes(self, kind="classes", title="Class"):
-        async def src(q):
-            r = await self.core.code({"kind": kind, "query": q, "project": self.project, "limit": 200})
+        async def src(q, mask=""):
+            r = await self.core.code({"kind": kind, "query": q, "project": self.project, "limit": 200, "mask": mask or None})
             return {"rows": r.get("rows", []), "info": f"{len(r.get('rows', []))} · {r.get('source', '')}"}
 
         def render(r, q):
             if r.get("name"):
                 return Text.assemble((r["name"], "bold"), ("  " + (r.get("container") or "") + "  " + r["path"], "dim"))
             return Text.assemble((os.path.basename(r["path"]), "bold"), ("  " + r["path"], "dim"))
-        self._pick(title, src, render, self._goto, preview=lambda r: {"path": r.get("abs_path"), "line": r.get("line"), "col": r.get("col")})
+        self._pick(title, src, render, self._goto, preview=lambda r: {"path": r.get("abs_path"), "line": r.get("line"), "col": r.get("col")},
+                   mask_key=None if kind == "symbols" else "goto_mask")
 
     def action_files(self):
         self.action_classes("files", "File")
@@ -1251,15 +1340,15 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         self.action_classes("symbols", "Symbol")
 
     def action_find_text(self):
-        async def src(q):
-            r = await self.core.code({"kind": "text", "query": q, "project": self.project, "limit": 1000})
+        async def src(q, mask=""):
+            r = await self.core.code({"kind": "text", "query": q, "project": self.project, "limit": 1000, "mask": mask or None})
             return {"rows": r.get("rows", []), "info": f"{len(r.get('rows', []))}{'+' if r.get('limited') else ''} · {r.get('source', '')}"}
         ta = self.active_editor()
         sel = ta.selected_text if ta else ""
         self._pick("Find in Files", src, lambda r, q: Text.assemble((r.get("text", ""), ""), (f"  {os.path.basename(r['path'])}:{r['line']}", "dim")),
                    lambda r: self.call_later(self.core.open_tab, r["abs_path"], r["line"], r["col"], end_line=r["line"],
                                              end_col=r.get("end_col"), select=True),
-                   value=sel if sel and "\n" not in sel else "",
+                   value=sel if sel and "\n" not in sel else "", mask_key="find_mask",
                    preview=lambda r: {"path": r.get("abs_path"), "line": r.get("line"), "col": r.get("col"), "end_col": r.get("end_col")})
 
     def own_key(self, key: str):
@@ -1286,11 +1375,31 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
     def action_recent(self):
         if self._own("ctrl_e"):
             return
+        def key(p):
+            return os.path.normcase(os.path.normpath(p))
+
         async def src(q):
-            # only the files open in a tab, most recent first: a closed tab is gone from here
-            opened = {os.path.normcase(os.path.normpath(t.path)) for t in self.tabs.values() if getattr(t, "kind", "file") == "file"}
-            return [r for r in self.core.recent(self.project) if os.path.normcase(os.path.normpath(r["path"])) in opened
-                    and (not q or q.lower() in r["rel"].lower())]
+            # this project's tabs (files, loose ones, diffs), most recent first - only the open ones: a closed tab is
+            # gone from here. The order: as they were shown, then (after a restart) the files as the IDE remembers them
+            known = self.core.recent(self.project)
+            rows_of = {key(r["path"]): r for r in known}
+            mru = getattr(self, "mru", [])
+            out = []
+            for path, t in self.tabs.items():
+                kind = getattr(t, "kind", "file")
+                if kind == "diff":
+                    if self._tab_project(path) not in (None, self.project):
+                        continue
+                    r = {"path": path, "name": f"{t.name} (diff)", "rel": path.split(":", 2)[-1], "project": None,
+                         "diff": True}
+                elif kind == "file" and key(path) in rows_of:
+                    r = rows_of[key(path)]
+                else:
+                    continue
+                i = mru.index(path) if path in mru else 10_000 + next((j for j, x in enumerate(known)
+                                                                         if key(x["path"]) == key(path)), 10_000)
+                out.append((0 if path == self.active else 1, i, r))
+            return [r for *_, r in sorted(out, key=lambda x: x[:2]) if not q or q.lower() in r["rel"].lower()]
         panels = self.panels()
         legend = " · ".join(f"{k} {t}" for k, t, _ in panels)
 
@@ -1299,6 +1408,8 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
                 return
             if "panel" in r:
                 return self.call_later(self.run_action, r["panel"])
+            if r.get("diff"):
+                return self.call_later(self.show_tab, r["path"])
             self.call_later(self.core.open_tab, r["path"])
         self.push_screen(Switcher(panels, f"Recent Files — a key with the filter empty opens a panel: {legend}", src,
                                   lambda r, q: Text.assemble((r["name"], "bold"), (f"  {r['project'] or ''} {r['rel']}", "dim")),
@@ -1411,7 +1522,9 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
     async def usages_popup(self):
         """The usages of the symbol at the caret in a list (Ctrl+B on a declaration): one usage - straight there."""
         r, rows = await self._code("usages")
-        rows = [x for x in rows if x.get("category") != "Declaration" and not self._at_itself(x)]
+        # the resolved ones only: a reference whose receiver's type is not known stays in Find Usages (Alt+F7)
+        rows = [x for x in rows if x.get("category") != "Declaration" and not self._at_itself(x)
+                and not (x.get("category") or "").startswith("Not resolved")]
         if not rows:
             return self.notify(f"No usages of {(r or {}).get('query', '')}")
         if len(rows) == 1:
@@ -1463,6 +1576,13 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         self._pick("Structure", src, lambda x, q: Text.assemble(("  " * x.get("depth", 0) + icon.get(x.get("kind"), "· "), "dim"),
                                                                 (x["name"], "bold"), (f"  {x['line']}", "dim")),
                    lambda x: self.call_later(self.core.open_tab, self.active, x["line"], x.get("col")), allow_empty=True, initial=near)
+
+    def check_action(self, action: str, parameters) -> bool | None:
+        # Alt+Up / Alt+Down move between the editor's methods; over a dialog the keys are the dialog's (the file mask's
+        # Alt+Down: the masks used before)
+        if action == "adjacent" and isinstance(self.screen, ModalScreen):
+            return False
+        return True
 
     async def action_adjacent(self, kind):
         r, rows = await self._code(kind)
@@ -1655,6 +1775,11 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
         t.diff_commit, t.diff_base = commit, base
         if files is not None:
             t.diff_files, t.diff_on_file, t.diff_rel, t.diff_pid = list(files), on_file, rel, pid
+        if t.widget is not None and commit is None:     # open again: what the file is now
+            from nspace.ide.tui_notes import diff_rows
+            rows, hunks = diff_rows(d["left"], d["right"], d["left_title"], d["right_title"])
+            if t.widget.set_rows(rows, hunks):
+                t.hunks = hunks
         if t.widget is None:
             from nspace.ide.tui_notes import DiffView, diff_rows
             rows, hunks = diff_rows(d["left"], d["right"], d["left_title"], d["right_title"])
@@ -1669,6 +1794,26 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
             t.widget.scroll_to(y=max(0, h - 3), animate=False)
             t.widget.cur = t.widget.anchor = h
             t.widget.draw()
+
+    async def refresh_diffs(self, pid: str | None = None):
+        """The working tree's diffs shown again as the files are now (as the window's): after a save, a commit, a
+        checkout (tree.changed), a change by another program (the terminal's focus back). A commit's diff does not
+        change."""
+        from nspace.ide.tui_notes import diff_rows
+        for key, t in list(self.tabs.items()):
+            if t.kind != "diff" or t.diff_commit or t.widget is None or (pid and t.project != pid):
+                continue
+            rel = key.split(":", 2)[2]
+            try:
+                d = await self.core.git_diff(t.project, rel, None, t.diff_base)
+            except Exception:  # noqa: BLE001 - the file or the project gone: the tab stays as it was
+                continue
+            rows, hunks = diff_rows(d["left"], d["right"], d["left_title"], d["right_title"])
+            if self.tabs.get(key) is t and t.widget.set_rows(rows, hunks):
+                t.hunks = hunks
+
+    def on_app_focus(self, _ev):
+        self.run_worker(self.refresh_diffs(), group="diff-refresh", exit_on_error=False)
 
     def _diff_tab(self):
         t = self.tabs.get(self.active or "")
@@ -1885,8 +2030,7 @@ def render_diff(left: str, right: str, lt: str, rt: str) -> tuple[Text, list[int
     out = Text()
     out.append(f"--- {lt}\n+++ {rt}\n", style="dim")
     hunks, row = [], 2
-    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+    for tag, i1, i2, j1, j2 in linediff.opcodes(a, b):       # by lines, as the window's diff
         if tag == "equal":
             lines = list(range(i1, i2))
             keep = lines if len(lines) <= 8 else lines[:3] + [None] + lines[-3:]

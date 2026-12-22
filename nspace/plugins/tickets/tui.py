@@ -25,6 +25,15 @@ PRIO = {"critical": "bold red", "blocker": "bold red", "highest": "bold red", "h
         "low": "green", "lowest": "green"}
 
 
+CI_STYLE = {"failed": "bold #ef4444", "running": "bold #f59e0b", "passed": "bold #22c55e"}
+CI_MARK = {"failed": "✕", "running": "◷", "passed": "✓"}
+
+
+def ci_text(ci: dict) -> Text:
+    """The CI of a ticket's pull requests (failed / running / passed; another word: dim), as the window's tag."""
+    return Text(f"{CI_MARK.get(ci.get('kind'), '●')} CI {ci.get('state')}", style=CI_STYLE.get(ci.get("kind"), "dim"))
+
+
 def _style(color: str | None) -> str:
     """A configured color (a CSS name or #hex, as the window takes it) as a rich style."""
     if not color:
@@ -103,6 +112,10 @@ class Card(Static):
             s = subs.get(t.get("substatus") or "")
             if s:
                 line.append(f"● {s.get('title') or s['id']}", style=_style(s.get("color")) or "magenta")
+            if t.get("ci"):                                   # the CI of its pull requests, as the window's tag
+                if line.plain:
+                    line.append(" ")
+                line.append_text(ci_text(t["ci"]))
             if line.plain:
                 body.append("\n")
                 body.append_text(line)
@@ -933,9 +946,16 @@ class TicketWindow(ModalScreen):
             prs = Text()
             for p in t.get("prs") or []:
                 prs.append(f"{p.get('id')}", style="bold")
-                prs.append("  " + " · ".join(x for x in (p.get("state"), p.get("ci_state") and f"CI {p['ci_state']}",
-                                                         p.get("review_state")) if x) + "\n", style="dim")
+                prs.append("  " + " · ".join(x for x in (p.get("state"), p.get("review_state")) if x) + "\n", style="dim")
             w.append(kv("Pull requests", Static(prs if t.get("prs") else Text("none", style="dim"))))
+            ci = Text()
+            with_ci = [p for p in t.get("prs") or [] if p.get("ci_state")]
+            for p in with_ci:
+                ci.append_text(ci_text({"state": p["ci_state"], "kind": p.get("ci_kind")}))
+                if len(t.get("prs") or []) > 1:
+                    ci.append(f"  {p['id']}", style="dim")
+                ci.append("\n")
+            w.append(kv("CI", Static(ci if with_ci else Text("no CI yet", style="dim"))))
             src = Text()
             for r in t.get("reasons") or []:
                 src.append(r.get("source") or "")

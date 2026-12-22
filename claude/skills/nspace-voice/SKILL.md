@@ -23,5 +23,8 @@ The user hears only what you pass to `speak(text)`; they may not be looking at t
   (rings around those actors / objects in the open visualization; `step` to go to a step of it first). The editor
   goes there, then the step is spoken; the chat shows the walk as a list with a button per step. Do not repeat it
   in text afterwards. `editor_state` tells what the user is looking at now.
+- The user asks for a report to read (a table, a list, a plan, a summary, code, commands): write it in the chat as
+  usual, formatted; aloud, only the gist and that the details are in the chat. So three sizes: short - `speak`;
+  longer, about code or a visualization - `editor_show`; a report - the chat (and a short `speak`).
 - To show an execution, make a visualization (skill `nspace-visualize`) and say so.
 - `speech_stop` stops the current speech when the user interrupts.

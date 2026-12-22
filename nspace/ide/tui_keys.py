@@ -241,8 +241,9 @@ def bookmark_window() -> KeyWindow:
     return KeyWindow("Set a bookmark: press its digit", _rows([("1…9", "the bookmark on the caret's line (the same digit again: removed)")]))
 
 
-def help_window() -> KeyWindow:
-    t = _rows(HELP)
+def help_window(version: str = "") -> KeyWindow:
+    t = Text(f" {version}\n\n", style="dim") if version else Text()
+    t.append_text(_rows(HELP))
     t.append("\n Ctrl+Q, then:\n", style="bold")
     t.append_text(_rows(LEADER))
     return KeyWindow("Keys", t, "Esc close · Ctrl+Shift+A every action")

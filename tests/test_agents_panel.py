@@ -172,6 +172,12 @@ class ChatEntriesTest(unittest.TestCase):
         v = "[nspace message #51 kind=voice reply_with=speak]\nПользователь сказал: а что дальше?\nОтветь голосом."
         self.assertEqual([(x["text"], x.get("inbox_id")) for x in chat_of({"type": "attachment", "attachment": {"type": "queued_command", "prompt": v}})],
                          [("а что дальше?", 51)])
+        # given by a hook while the agent worked (PostToolUse): the same - not left below everything as "delivered"
+        h = {"type": "attachment", "timestamp": "2026-12-22T10:00:00Z", "attachment": {
+            "type": "hook_additional_context", "hookEvent": "PostToolUse", "content": [
+                "New messages from nspace (sent while you work):\n" + v + "\n\n[nspace message #52 kind=message]\nи ещё"]}}
+        self.assertEqual([(x["text"], x.get("inbox_id"), x["ts"] is not None) for x in chat_of(h)],
+                         [("а что дальше?", 51, True), ("и ещё", 52, True)])
 
     def test_what_the_agent_said_aloud_is_its_message(self):
         m = chat_of({"type": "assistant", "message": {"content": [

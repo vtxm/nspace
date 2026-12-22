@@ -535,7 +535,8 @@ def setup(ctx):
         a = r.get("anchor") or {}
         return {"thread_id": r["id"], "number": r.get("number"), "status": r.get("status"),
                 "severity": r.get("severity"), "kind": r.get("kind"),
-                "at": a.get("file") and f"{a['file']}:{((a.get('start') or {}).get('line') or 0) + 1}"}
+                "at": a.get("file") and f"{a['file']}:{((a.get('start') or {}).get('line') or 0) + 1}",
+                **({"review_note": r["review_of"]} if r.get("review_of") else {})}
 
     @ctx.tool("reply_threads", "Answer the threads of a code discussion batch: one reply per thread",
               {"batch_id": {"type": "string"},
@@ -557,15 +558,26 @@ def setup(ctx):
 
     @ctx.tool("code_note_add", "Put a code note (a discussion thread) on lines of a file for the user: it shows in "
               "their IDE at those lines and in its Code Notes panel; they answer it there. file: relative to the "
-              "repository (or absolute); line / end_line: 1-based", {
+              "repository (or absolute); line / end_line: 1-based. review_note: the review note (a pull request's "
+              "comment, review_notes lists them) this note talks over with the user - its place is the comment's "
+              "when file / line are left out", {
+                  "review_note": {"type": "string", "description": "a review note's thread id"},
                   "file": {"type": "string"}, "line": {"type": "integer"}, "end_line": {"type": "integer"},
                   "text": {"type": "string"}, "title": {"type": "string"}, "workspace": {"type": "string",
                   "description": "the worktree folder (default: your session's folder)"},
                   "severity": NOTE_SEVERITY, "number": {"type": "integer", "description":
                   "its number (#N) in the branch's code notes, if you number them yourself: it must be free - a "
                   "number stays with its note for good, withdrawn or deleted too; default: the next one"}},
-              required=["file", "line", "text"])
+              required=["text"])
     async def code_note_add(args, call):
+        rid = args.get("review_note")
+        if rid:
+            ra = (await _review_thread(rid)).get("anchor") or {}
+            if not args.get("file") and ra.get("file"):
+                args = {**args, "file": ra["file"], "line": (ra.get("start") or {}).get("line", 0) + 1,
+                        "end_line": (ra.get("end") or ra.get("start") or {}).get("line", 0) + 1}
+        if not args.get("file") or not args.get("line"):
+            raise ValueError("file and line: where the note goes" + (" (the review note has no place in the code)" if rid else ""))
         sess = await s.sessions.resolve(call.session_id) if call.session_id else None
         ws = args.get("workspace") or (sess or {}).get("cwd")
         if not ws:
@@ -591,9 +603,10 @@ def setup(ctx):
                                            "snippet": snippet, "branch": branch},
                                    session=call.session_id, frontend_id="agent", title=args.get("title"),
                                    workspace=str(root), branch=branch, number=args.get("number"),
-                                   severity=args.get("severity"))
+                                   severity=args.get("severity"), extra={"review_of": rid} if rid else None)
         await s.threads.add_message(t["id"], "agent", args["text"])
-        return {"thread_id": t["id"], "number": t["number"], "file": f, "line": line, "branch": branch}
+        return {"thread_id": t["id"], "number": t["number"], "file": f, "line": line, "branch": branch,
+                **({"review_note": rid} if rid else {})}
 
     @ctx.tool("thread_message", "Add your message to an existing code note / discussion thread (the user sees it in "
               "the IDE); to answer a batch use reply_threads", {"thread_id": {"type": "string"}, "text": {"type": "string"},
@@ -608,7 +621,9 @@ def setup(ctx):
     @ctx.tool("notes_set", "Set the status and/or severity of code notes and review notes (the user sees them in the "
               "IDE's CodeNotes panel and can change them too). A note's number never changes.",
               {"items": {"type": "array", "items": {"type": "object", "properties": {
-                  "thread_id": {"type": "string"}, "status": NOTE_STATUS, "severity": NOTE_SEVERITY},
+                  "thread_id": {"type": "string"}, "status": NOTE_STATUS, "severity": NOTE_SEVERITY,
+                  "review_note": {"type": ["string", "null"], "description": "a code note: the review note it talks "
+                                  "over (its thread id); null: none"}},
                   "required": ["thread_id"]}}}, required=["items"])
     async def notes_set(args, call):
         out = []
@@ -620,6 +635,8 @@ def setup(ctx):
                 await s.threads.set_status(tid, it["status"], "agent")
             if "severity" in it:
                 await s.threads.set_severity(tid, it["severity"], "agent")
+            if "review_note" in it:
+                await s.threads.set_review_of(tid, it["review_note"] or None)
             out.append(_note_row(s.threads.index[tid]))
         return out
 
@@ -672,7 +689,12 @@ def setup(ctx):
         if args.get("pending_only"):
             rows = [r for r in rows if r.get("pending")]
         rows.sort(key=lambda r: r.get("number") or 0)
+        about = {}                                  # the code notes that talk each one over with the user
+        for h in s.threads.index.values():
+            if h.get("review_of") and h.get("status") != "deleted":
+                about.setdefault(h["review_of"], []).append(h["id"])
         return [{**_note_row(r), "source": r.get("source"), "url": r.get("url"),
+                 **({"code_notes": about[r["id"]]} if r["id"] in about else {}),
                  "messages": [{"id": m["id"], "who": m.get("author") or m["role"], "text": m["text"],
                                **({"pending": True} if m.get("draft") else {})} for m in r.get("messages") or []]}
                 for r in rows]

@@ -352,6 +352,13 @@ class TicketsBoardTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session_link("", "sess-1", "local_ab-12", ""), "claude://code/continue?session=local_ab-12")
         self.assertEqual(session_link("x://{id}/{app_id}", "s", "local_a", ""), "x://s/local_a")
         self.assertEqual([p["id"] for p in t["prs"]], ["o/r#5"])
+        # the CI on the card (a tag next to the sub-status) and in the window (a row of its own)
+        self.assertEqual((t["ci"]["state"], t["ci"]["kind"], t["prs"][0]["ci_kind"]), ("running", "running", "running"))
+        await self.s.store.upsert("prs", {"id": "o/r#6", "repo": "o/r", "number": 6, "ticket_key": "A-1", "ci_state": "failure"})
+        card = next(c for ln in (await self.call("board"))["lanes"] for c in ln["tickets"] if c["key"] == "A-1")
+        self.assertEqual((card["ci"]["state"], card["ci"]["kind"]), ("failure", "failed"))    # the worst of them
+        self.assertEqual({p["id"]: p["kind"] for p in card["ci"]["prs"]}, {"o/r#5": "running", "o/r#6": "failed"})
+        await self.s.store.upsert("prs", {"id": "o/r#6", "repo": "o/r", "number": 6, "ticket_key": "A-1", "ci_state": None})
         self.assertEqual([(a["id"], a["color"]) for a in t["actions"]], [("ask", "#8b5cf6")])    # agent: violet
         self.assertIn("session", t["sources"])
         r = await self.call("run_action", id="ask", key="A-1")

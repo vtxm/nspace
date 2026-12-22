@@ -73,6 +73,7 @@ class LspClient:
         self._stderr: asyncio.Task | None = None
         self.docs: OrderedDict[str, tuple[int, str]] = OrderedDict()     # uri -> (version, text hash)
         self.last_used = time.time()
+        self.write_timeout = 10.0                  # seconds a message may wait for the server to read it
         self.started_at = 0.0
         self._ready = asyncio.Event()
         self.service_ready = False
@@ -175,7 +176,10 @@ class LspClient:
             raise LspError("server is not running")
         body = json.dumps(msg, ensure_ascii=False).encode("utf-8")
         self.proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
-        await self.proc.stdin.drain()
+        try:            # a server busy importing a big project may not read: the query falls back, never hangs
+            await asyncio.wait_for(self.proc.stdin.drain(), float(self.write_timeout))
+        except asyncio.TimeoutError:
+            raise LspError("the server does not read its input (busy)") from None
 
     async def request(self, method: str, params: Any, timeout: float = 30) -> Any:
         self._id += 1

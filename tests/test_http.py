@@ -26,6 +26,10 @@ class HttpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, 401)
         r = await self.client.get("/api/health")
         self.assertEqual(r.status, 200)
+        from nspace import __version__
+        v = (await r.json())["version"]                                     # which code runs: a bug report says it
+        self.assertEqual(v["version"], __version__)
+        self.assertRegex(v.get("commit", "abc1234"), r"^[0-9a-f]{7,}$")
         r = await self.client.get("/api/status", headers=self.h)
         j = await r.json()
         import nspace.db.patches as patches                              # the last patch's version, not a number

@@ -62,6 +62,19 @@ export function initNotes(d) {
   const find = (id) => all().find((t) => t.id === id);
   const lineOf = (t) => ((t.anchor?.start?.line ?? -1) + 1);
   const endOf = (t) => ((t.anchor?.end?.line ?? t.anchor?.start?.line ?? -1) + 1);
+  // a code note about a review note (review_of): the user talks the comment over with the agent there
+  const reviewOf = (t) => (t?.review_of ? N.data.review.find((r) => r.id === t.review_of) : null);
+  const aboutIt = (r) => N.data.code.filter((c) => c.review_of === r.id);
+  const reviewLink = (t) => { const r = reviewOf(t); return t?.review_of ? `<a href="#" class="cn-rev" data-a="review" data-id="${esc(t.review_of)}" title="The review comment this note talks over${r ? `: ${esc((first(r).text || '').slice(0, 200))}` : ''}">↳ review${r?.number ? ` #${r.number}` : ''}</a>` : ''; };
+  // the review note's code note: the newest one about it, or a new one at its place
+  function discuss(r) {
+    const c = aboutIt(r).sort((x, y) => (y.updated_at || 0) - (x.updated_at || 0))[0];
+    if (c) return openWin(c, null, { modal: true });
+    const a = r.anchor || {};
+    if (!a.path) return toast('This review comment has no place in the code');
+    const l = (a.start?.line ?? 0) + 1, e = (a.end?.line ?? a.start?.line ?? 0) + 1;
+    openWin(null, { path: a.path, line: l, end_line: e, kind: 'code', review_of: r.id }, { modal: true });
+  }
   const where = (t) => { const a = t.anchor || {}; if (!a.file) return '(no place in the code)'; const l = lineOf(t), e = endOf(t); return `${a.file}${l ? `:${l}${e > l ? `-${e}` : ''}` : ''}`; };
   const who = (m) => (m.role === 'user' ? 'You' : m.role === 'agent' ? 'Agent' : (m.author || m.role));
   const when = (t) => { if (!t) return ''; const x = new Date(t * 1000); return x.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
@@ -213,11 +226,13 @@ export function initNotes(d) {
       const keep = ta ? ta.value : '';
       const head = th ? `<span class="nw-kind">${th.kind === 'review' ? `Review${th.source ? ` · ${esc(th.source)}` : ''}` : 'Code note'}</span>
           <a href="#" data-a="go" title="${esc(th.anchor?.path || '')}">${esc(where(th))}</a>
-          ${badges(th)}<span class="mut">${th.pending ? `${th.pending} not sent` : ''}</span>
+          ${badges(th)}${reviewLink(th)}${th.kind === 'review' ? aboutIt(th).map((c) => `<a href="#" class="cn-rev" data-a="note" data-id="${esc(c.id)}" title="A code note about this comment: you and the agent talk it over there">✎ note${c.number ? ` #${c.number}` : ''}</a>`).join('') : ''}<span class="mut">${th.pending ? `${th.pending} not sent` : ''}</span>
           ${th.url ? `<a href="#" data-a="url" title="${esc(th.url)}">↗</a>` : ''}`
-        : `<span class="nw-kind">${place.kind === 'review' ? 'New review note' : 'New code note'}</span><span>${esc(place.path ? `${base(place.path)}:${place.line}${place.end_line > place.line ? `-${place.end_line}` : ''}` : '')}</span>
+        : `<span class="nw-kind">${place.kind === 'review' ? 'New review note' : place.review_of ? 'New code note about a review comment' : 'New code note'}</span>${reviewLink({ review_of: place.review_of })}<span>${esc(place.path ? `${base(place.path)}:${place.line}${place.end_line > place.line ? `-${place.end_line}` : ''}` : '')}</span>
           ${place.side === 'a' ? '<span class="mut">(the old side of the diff)</span>' : ''}`;
-      const snippet = th ? th.anchor?.snippet || th.anchor?.selection : place.selection;
+      const snippet = th ? th.anchor?.snippet || th.anchor?.selection : place.selection || reviewOf(place)?.anchor?.snippet;
+      const rv = !th && reviewOf(place);
+      const quote = rv ? `<div class="nw-msg reviewer"><div class="nw-who"><b>${esc(first(rv).author || 'reviewer')}</b> <span class="mut">the review comment</span></div><div class="nw-text md-body nw-md">${renderMarkdown(first(rv).text || '')}</div></div>` : '';
       const msgs = th ? (th.messages || []).map((m) => `<div class="nw-msg ${m.role} ${m.draft ? 'draft' : ''}" data-m="${m.id}">
           <div class="nw-who"><b>${esc(who(m))}</b> <span class="mut">${esc(when(m.created_at))}</span>
             ${m.draft ? `<span class="nw-unsent" title="waits for Send in the Code Notes panel">not sent</span>
@@ -227,9 +242,9 @@ export function initNotes(d) {
             : m.draft ? `<div class="nw-text">${esc(m.text)}</div>` : `<div class="nw-text md-body nw-md">${renderMarkdown(m.text || '')}</div>`}</div>`).join('') : '';
       el.innerHTML = `<div class="nw-head">${head}<span class="grow"></span><button class="tb" data-a="close" title="Close (Esc)">✕</button></div>
         ${snippet ? `<pre class="nw-code">${esc(String(snippet).replace(/\s+$/, ''))}</pre>` : ''}
-        <div class="nw-msgs">${msgs || ''}</div>
+        <div class="nw-msgs">${msgs || quote}</div>
         <div class="nw-foot"><textarea class="nw-new" placeholder="${th ? 'An answer… it waits with the other notes until you send them' : place.kind === 'review' ? 'Your review comment… it waits in Review pending until you send them' : 'Your note… it waits with the other notes until you send them'} (Ctrl+R: say it)"></textarea>
-          <div class="btns">${th ? '<button class="btn" data-a="st" title="Status">Status…</button><button class="btn" data-a="sev" title="Severity">Severity…</button>' : ''}<span class="grow mut nw-hint">${HINT}</span>
+          <div class="btns">${th ? '<button class="btn" data-a="st" title="Status">Status…</button><button class="btn" data-a="sev" title="Severity">Severity…</button>' : ''}${th?.kind === 'review' ? `<button class="btn" data-a="discuss" title="A code note about this comment: talk it over with the agent before anything goes to the pull request (Ctrl+Shift+D)">${aboutIt(th).length ? 'Its code note' : 'Discuss with agent'}</button>` : ''}<span class="grow mut nw-hint">${HINT}</span>
           <button class="btn pri" data-a="add">${th ? 'Add answer' : 'Add note'}</button></div></div>`;
       const nt = el.querySelector('textarea.nw-new');
       nt.value = keep;
@@ -253,6 +268,8 @@ export function initNotes(d) {
         else if (a.dataset.a === 'url') call('open_url', { url: th.url });
         else if (a.dataset.a === 'murl') call('open_url', { url: th.messages.find((m) => m.id === mid)?.meta?.url });
         else if (a.dataset.a === 'add') await addText();
+        else if (a.dataset.a === 'discuss') discuss(th);
+        else if (a.dataset.a === 'review' || a.dataset.a === 'note') { const x = find(a.dataset.id); if (x) openWin(x, null, { modal: true }); else toast('That note is not in this worktree\'s list'); }
         else if (a.dataset.a === 'edit') { w.editing = mid; w.redraw(); }
         else if (a.dataset.a === 'cancel') { w.editing = null; w.redraw(); }
         else if (a.dataset.a === 'save') {
@@ -291,7 +308,7 @@ export function initNotes(d) {
       }
       w.rec = false;
       const p = w.place ? { path: w.place.path, line: w.place.line, end_line: w.place.end_line, selection: w.place.selection,
-        rev: w.place.rev, side: w.place.side, kind: w.place.kind } : null;
+        rev: w.place.rev, side: w.place.side, kind: w.place.kind, review_of: w.place.review_of } : null;
       await call('note_voice_stop', { thread_id: w.id, place: p, pid: S.project });
       status('The note is being recognized: it goes into Code Notes by itself');
       closeWin();
@@ -315,6 +332,10 @@ export function initNotes(d) {
       else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault(); e.stopPropagation();
         if (e.target.classList.contains('nw-edit')) el.querySelector('[data-a=save]')?.click(); else addText().catch(fail);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === 'KeyD' && cur()) {
+        e.preventDefault(); e.stopPropagation();   // a review note: its code note; a code note about one: that review note
+        const th = cur();
+        if (th.kind === 'review') discuss(th); else if (reviewOf(th)) openWin(reviewOf(th), null, { modal: true });
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && ['KeyG', 'KeyE', 'KeyD'].includes(e.code)) {
         // the note's own keys while it has the focus: Ctrl+G its code, Ctrl+E edit / Ctrl+D delete the last message
         // not sent (the IDE's Ctrl+G / Ctrl+E / Ctrl+D wait)
@@ -334,7 +355,7 @@ export function initNotes(d) {
       if (w.id) { await call('note_message', { thread_id: w.id, text }); N.selId = w.id; }
       else {
         const p = w.place;
-        const r = await call('note_new', { pid: S.project, path: p.path, line: p.line, end_line: p.end_line, text, selection: p.selection, rev: p.rev, side: p.side, kind: p.kind || 'code' });
+        const r = await call('note_new', { pid: S.project, path: p.path, line: p.line, end_line: p.end_line, text, selection: p.selection, rev: p.rev, side: p.side, kind: p.kind || 'code', review_of: p.review_of || null });
         w.id = r.id; w.place = null;
       }
       ta.value = '';
@@ -380,8 +401,7 @@ export function initNotes(d) {
         <span class="cn-tab cn-active ${N.active ? 'on' : ''}" data-a="active" title="Only the active notes: not fixed, removed, outdated or withdrawn · A">Active only</span></div>
       <div class="cn-list" tabindex="0">${rows.map((t, i) => row(t, i, pend)).join('')
         || `<div class="empty mut">${!svc ? 'Code notes need the nspace service' : pend ? 'Nothing waits to be sent. A note: right click on the code or Ctrl+Q, W' : N.active ? 'No active notes here (A: show all)' : tab.kind === 'review' ? 'No review notes for this branch (a plugin collects them: a pull request\'s comments)' : 'No notes on this branch yet: right click on the code or Ctrl+Q, W'}</div>`}</div>
-      ${pend && rows.length ? `<div class="cn-bar"><span class="mut grow">${tab.kind === 'review' ? 'your answers to the review wait' : 'the notes wait until you send them'}</span>
-        <button class="btn pri" data-a="send">Send all (${rows.length})</button></div>` : ''}
+      ${sendBar()}
       <div class="cn-keys mut">${pend ? 'Enter / double click: open · Del or ✕: delete · G: go to the code · ←→ tabs'
         : 'Enter / double click: open · S: status · I: severity · A: active only · G: go to the code · ←→ tabs'}</div>`;
     const list = el.querySelector('.cn-list');
@@ -415,9 +435,20 @@ export function initNotes(d) {
     const text = pend ? (t.messages || []).filter((m) => m.draft).map((m) => m.text).join(' · ') : (f.text || '');
     const x = pend ? '<button class="cn-x" data-a="x" title="Delete (asked first) · Del">✕</button>' : '';
     return `<div class="cn-row ${i === N.sel ? 'sel' : ''} ${!isActive(t) ? 'resolved' : ''}" data-i="${i}">
-      <div class="cn-l1"><span class="cn-mark ${t.pending ? 'draft' : ''}">${mark}</span>${badges(t)}<a href="#" class="cn-where" data-a="go" title="${esc(t.anchor?.path || '')}">${esc(where(t))}</a>
+      <div class="cn-l1"><span class="cn-mark ${t.pending ? 'draft' : ''}">${mark}</span>${badges(t)}${reviewLink(t)}${t.kind === 'review' && aboutIt(t).length ? `<span class="cn-rev" title="${aboutIt(t).length} code note(s) about it">✎${aboutIt(t).length}</span>` : ''}<a href="#" class="cn-where" data-a="go" title="${esc(t.anchor?.path || '')}">${esc(where(t))}</a>
         <span class="mut">${(t.messages || []).length} msg${(t.messages || []).length === 1 ? '' : 's'}${t.pending ? ` · ${t.pending} not sent` : ''}${last?.role === 'agent' ? ' · agent answered' : ''}</span><span class="grow"></span>${x}</div>
       <div class="cn-l2 ${pend ? '' : 'md-body nw-md'}">${t.kind === 'review' && f.author ? `<b>${esc(f.author)}:</b> ` : ''}${pend ? esc(text.slice(0, 2000)) : renderMarkdown(text.slice(0, 2000))}</div></div>`;
+  }
+  // what waits to be sent, on every tab (not only on Pending): a button for each kind, saying what goes where - the
+  // code notes, or the answers to the review notes (both to the project's agent session)
+  function sendBar() {
+    const code = TABS[0].rows().length, review = TABS[2].rows().length;
+    if (!code && !review) return '';
+    const b = (k, n, what, title) => `<button class="btn ${k === tabOf(N.tab).kind || !(code && review) ? 'pri' : ''}" data-a="send" data-k="${k}" title="${title}">Send ${what} (${n}) → agent</button>`;
+    return `<div class="cn-bar"><span class="mut grow">not sent yet</span>`
+      + (code ? b('code', code, 'code notes', 'Your code notes not sent yet (Pending), to the project\'s agent session') : '')
+      + (review ? b('review', review, 'review answers', 'Your answers to the review notes not sent yet (Review pending), to the project\'s agent session') : '')
+      + '</div>';
   }
   function current() { return tabOf(N.tab).rows()[N.sel]; }
   async function del(t) {
@@ -434,14 +465,16 @@ export function initNotes(d) {
     }
     await load();
   }
-  async function send() {
-    const tab = tabOf(N.tab);
-    const n = tab.rows().length;
+  async function send(kind) {
+    kind = kind || tabOf(N.tab).kind;
+    const n = (kind === 'review' ? TABS[2] : TABS[0]).rows().length;
     if (!n) return;
-    const r = await call('notes_send', { pid: S.project, kind: tab.kind });
-    toast(`${r.sent} note${r.sent === 1 ? '' : 's'} sent to ${r.session}`);
-    N.picked = false;
-    N.tab = null;                       // sent: the tab with what is left (Pending is empty now)
+    const r = await call('notes_send', { pid: S.project, kind });
+    toast(`${r.sent} ${kind === 'review' ? 'review answer' : 'code note'}${r.sent === 1 ? '' : 's'} sent to ${r.session}`);
+    if (N.tab === (kind === 'review' ? 'rpending' : 'pending')) {   // its tab is empty now: the tab with what is left
+      N.picked = false;
+      N.tab = null;
+    }                                                               // sent from another tab: the user stays there
     await load();
   }
   function setTab(id) { N.tab = id; N.picked = true; N.sel = 0; N.selId = null; N.scroll = 0; draw(); }
@@ -461,12 +494,13 @@ export function initNotes(d) {
         if (tb) { setTab(tb.dataset.tab); el.querySelector('.cn-list')?.focus(); return; }
         const r = e.target.closest('.cn-row');
         const a = e.target.closest('[data-a]');
-        if (a?.dataset.a === 'send') { e.preventDefault(); send().catch(fail); return; }
+        if (a?.dataset.a === 'send') { e.preventDefault(); send(a.dataset.k).catch(fail); return; }
         if (a?.dataset.a === 'active') { e.preventDefault(); toggleActive(); return; }
         if (r) { select(+r.dataset.i); el.querySelector('.cn-list')?.focus({ preventScroll: true }); }
         if (a?.dataset.a === 'x') { e.preventDefault(); del(current()).catch(fail); return; }
         if (a?.dataset.a === 'st' || a?.dataset.a === 'sev') { e.preventDefault(); const q = a.getBoundingClientRect(); pick(current(), a.dataset.a, { x: q.left, y: q.bottom }); return; }
         if (a?.dataset.a === 'go') { e.preventDefault(); goTo(current()).catch(fail); return; }
+        if (a?.dataset.a === 'review') { e.preventDefault(); const x = find(a.dataset.id); if (x) openWin(x, null, { modal: true }); return; }
         if (r && e.detail >= 2) openWin(current(), null, { modal: true });
       });
       el.addEventListener('keydown', (e) => {
@@ -478,6 +512,10 @@ export function initNotes(d) {
         else if (e.key === 'Delete') del(current()).catch(fail);
         else if ((e.key === 's' || e.key === 'S') && current()) pick(current(), 'st', atRow());
         else if ((e.key === 'i' || e.key === 'I') && current()) pick(current(), 'sev', atRow());
+        else if ((e.key === 'd' || e.key === 'D') && !e.ctrlKey && !e.metaKey && current()) {
+          const t = current();                  // D: a review note's code note (talk it over with the agent); a code note's review note
+          if (t.kind === 'review') discuss(t); else if (reviewOf(t)) openWin(reviewOf(t), null, { modal: true }); else return;
+        }
         else if (e.key === 'a' || e.key === 'A') toggleActive();
         else if (e.key === 'g' || e.key === 'G') goTo(current()).catch(fail);
         else return;

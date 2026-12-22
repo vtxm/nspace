@@ -211,6 +211,8 @@ class Threads:
                 head["severity"] = r.get("severity")
             elif t == "anchor":
                 head["anchor"] = r["anchor"]
+            elif t == "link":
+                head["review_of"] = r.get("review_of")
             elif t == "session":
                 head["session_id"] = r["session_id"]
         if head:
@@ -377,6 +379,22 @@ class Threads:
         await self._append(self._path(head), {"type": "status", "status": status, "by": by, "at": time.time()})
         head.update(status=status, status_by=by, updated_at=time.time())
         await self.s.bus.emit("thread.status", {"id": thread_id, "status": status, "by": by}, source=by or "threads")
+
+    async def set_review_of(self, thread_id: str, review_id: str | None) -> None:
+        """A code note about a review note (a pull request's comment): the user and the agent talk it over there, the
+        agent then answers the comment (review_reply_draft) or changes the code. None: no longer linked."""
+        h = self.index.get(thread_id)
+        if not h:
+            raise KeyError("no such thread")
+        if h.get("kind") == "review":
+            raise ValueError("a review note itself is not linked: a code note is, to a review note")
+        if review_id is not None:
+            r = self.index.get(review_id)
+            if not r or r.get("kind") != "review":
+                raise ValueError(f"{review_id} is not a review note")
+        await self._append(self._path(h), {"type": "link", "review_of": review_id, "at": time.time()})
+        h["review_of"] = review_id
+        await self.s.bus.emit("thread.updated", {"id": thread_id, "review_of": review_id}, source="threads")
 
     async def set_anchor(self, thread_id: str, anchor: dict) -> None:
         head = self.index[thread_id]
@@ -600,6 +618,7 @@ class Threads:
                 lines.append(f"```{_lang(a.get('file') or '')}\n{a['snippet'].rstrip()}\n```")
             if a.get("selection") and a.get("selection") != a.get("snippet"):
                 lines.append(f"Selected: `{a['selection'][:300]}`")
+            lines.extend(await self._review_context(t))
             msgs = t["messages"]
             earlier = [m for m in msgs if m.get("batch_id") != bid][-history:]
             if earlier:
@@ -615,6 +634,23 @@ class Threads:
                 if m.get("meta"):
                     lines.append("Meta: " + json.dumps(m["meta"], ensure_ascii=False))
         return "\n".join(lines)
+
+    async def _review_context(self, t: dict) -> list[str]:
+        """A code note about a review note: the comment it is about, for the agent - the user's thoughts in the note
+        are about that comment; the answer to it goes there (review_reply_draft), or a change in the code."""
+        rid = t.get("review_of")
+        r = await self.get(rid) if rid and t.get("kind") != "review" else None
+        if not r:
+            return []
+        num = f" #{r['number']}" if r.get("number") else ""
+        out = [f"This note is about review comment {rid}{num} [{r.get('status')}]"
+               + (f" from {r['source']}" if r.get("source") else "") + (f", {r['url']}" if r.get("url") else "")
+               + f" — {describe_anchor(r.get('anchor'))}. The user talks it over with you here; when they ask, answer the "
+               f"comment with review_reply_draft(thread_id=\"{rid}\") (it waits for them to send it) or change the code:"]
+        for m in r.get("messages") or []:
+            who = m.get("author") or m["role"]
+            out.append(f"> {who}{' (not sent yet)' if m.get('draft') else ''}: {m['text'].strip()[:1500]}")
+        return out
 
     async def reply(self, replies: list[dict], batch_id: str | None = None, session_id: str | None = None) -> dict:
         """The agent's answers: [{thread_id, text, meta?, status?}]."""

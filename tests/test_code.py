@@ -140,6 +140,26 @@ class CodeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([Path(w["root"]).name for w in st["workspaces"]], ["repo"])
         self.assertEqual(st["workspaces"][0]["blobs"], 3)
 
+    async def test_a_declaration_and_a_private_members_usages_need_no_server(self):
+        """"no definition for" on a constructor's own declaration, Find Usages of a private field in seconds: the caret on
+        a declaration - the declaration itself (the IDE shows its usages); a private member - its file only."""
+        (self.repo / "src/Box.java").write_text(
+            "class Box {\n  private int size;\n  Box(int s) { size = s; }\n  int get() { return this.size + size; }\n}\n"
+            "class Other { int size; int f(Box b) { return size; } }\n")
+        await self.code.open(str(self.repo))
+        await self.ready(self.repo)
+        f = str(self.repo / "src/Box.java")
+        d = await self.q(file=f, kind="definition", line=3, col=4)              # on the constructor's name
+        self.assertEqual([(r["line"], r["col"], r["kind"]) for r in d["rows"]], [(3, 3, "method")])
+        self.assertEqual(d["source"], "index")
+        u = await self.q(file=f, kind="usages", line=2, col=16)                 # the private field's declaration
+        self.assertEqual(u["source"], "refs")                                    # our index of references
+        self.assertEqual([r["line"] for r in u["rows"]], [2, 3, 4, 4])           # not Other.size on line 6
+        self.assertEqual(u["rows"][0]["category"], "Declaration")
+        # a member others see (Other.size is not private): not the file-local shortcut
+        o = await self.q(file=f, kind="usages", line=6, col=21, lsp=False)
+        self.assertNotIn("private", str(o.get("timing")))
+
     async def test_rg_fallback_before_the_index(self):
         # a workspace that is registered but not synced yet: text search goes to rg / git grep
         await self.code.open(str(self.repo), sync=False)
@@ -159,8 +179,8 @@ class CodeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(d["source"], "lsp")
         self.assertEqual((d["rows"][0]["path"], d["rows"][0]["line"], d["rows"][0]["text"]), ("src/Base.java", 1, "class Base {"))
         u = await self.q(file=f, kind="usages", line=3, col=9)
-        self.assertEqual(u["source"], "lsp")
-        self.assertEqual({g["category"] for g in u["groups"]}, {"Declaration", "Calls"})    # categories from the index
+        self.assertEqual(u["source"], "refs")            # Java's usages: our index of references, not the server
+        self.assertEqual({g["category"] for g in u["groups"]}, {"Declaration", "Calls"})
         h = await self.q(file=f, kind="hierarchy", line=1, col=8)
         self.assertEqual(h["source"], "lsp")
         self.assertEqual([(r["name"], r["direction"]) for r in h["rows"]], [("Base", "Parents")])

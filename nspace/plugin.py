@@ -67,6 +67,21 @@ from nspace.core.store import PluginStore
 log = logging.getLogger("nspace.plugins")
 
 
+def files_version(d) -> str:
+    """A plugin's version: a fingerprint of its files (names, sizes, times). The same files - the same version from
+    one start of the service to the next, so a window that kept the plugin's parts from the last start (to show them
+    at once) does not load them again when the service comes; a changed file - a new version."""
+    import hashlib
+    if not d:
+        return f"{int(time.time() * 1000):x}"
+    h = hashlib.sha1()
+    for p in sorted(Path(d).rglob("*")):
+        if p.is_file() and "__pycache__" not in p.parts and "node_modules" not in p.parts:
+            st = p.stat()
+            h.update(f"{p.relative_to(d).as_posix()}:{st.st_size}:{st.st_mtime_ns}".encode())
+    return h.hexdigest()[:12]
+
+
 # ---------------------------------------------------------------------------------------------- tools
 @dataclass
 class ToolCall:
@@ -540,7 +555,7 @@ class PluginManager:
             self.logs.add(name, "error", f"secrets: {e}", "load")
             return None
         self._contexts[name] = ctx
-        lp = LoadedPlugin(name, mod, ctx, ref, dir=d, manifest=manifest, version=f"{int(time.time() * 1000):x}")
+        lp = LoadedPlugin(name, mod, ctx, ref, dir=d, manifest=manifest, version=files_version(d))
         try:
             r = mod.setup(ctx)
             if inspect.isawaitable(r):
@@ -622,8 +637,8 @@ class PluginManager:
     async def ui_changed(self, name: str) -> None:
         """Only window files changed (ui.js, assets): a new version, no backend reload."""
         lp = self.loaded.get(name)
-        if lp:
-            lp.version = f"{int(time.time() * 1000):x}"
+        if lp and (v := files_version(lp.dir)) != lp.version:     # the same files (a late event of the load): nothing
+            lp.version = v
             await self._announce(name)
 
     def ui_list(self) -> list[dict]:

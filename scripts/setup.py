@@ -62,7 +62,8 @@ def missing_packages() -> list[str]:
 
 
 def setup_ripgrep(check: bool, say) -> None:
-    if shutil.which("rg"):
+    from nspace import paths
+    if paths.tool("rg"):          # also when installed but not on this process's PATH yet (winget, before a login)
         return
     if check:
         return say("missing: ripgrep (Find in Files falls back to git grep)")
@@ -105,6 +106,9 @@ def main(argv: list[str] | None = None) -> int:
             say(ln.strip())
     else:
         setup_lsp.main(["--check"] if a.check else [])
+    if not a.check:                  # done for this code: the IDE's starts do not run it again until an update
+        from nspace.ide.launch import mark_setup_done
+        mark_setup_done()
     return 0
 
 

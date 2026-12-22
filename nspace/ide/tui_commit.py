@@ -239,8 +239,14 @@ class CommitMixin:
         if c:
             _, ctrl, shift, chain = c
             self.commit_pick(node, "toggle" if ctrl else "range" if shift else "one")
-            if chain >= 2 and d and not d["dir"] and not ctrl and not shift:
-                await self.commit_open_diff(d["rel"])
+            if d and not d["dir"] and not ctrl and not shift:
+                t = self._diff_tab()
+                # a double click opens the diff; a click while a diff of the working tree is shown: that file's
+                if chain >= 2 or (t is not None and t.diff_commit is None and t.diff_base is None
+                                  and not t.path.endswith(f":{d['rel']}")):
+                    await self.commit_open_diff(d["rel"])
+                    if chain < 2:
+                        self.query_one("#tree", Tree).focus()          # the next click, the arrows: still here
             return True
         if d and not d["dir"]:
             await self.commit_open_diff(d["rel"])

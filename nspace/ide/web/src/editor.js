@@ -1,7 +1,7 @@
 // The editor component of the nspace IDE window: CodeMirror 6 behind a small API the app uses.
 // Built with esbuild into dist/ (npm run build); languages are separate chunks, loaded when a file needs them.
 // Syntax colors are CSS classes (tok-*), so a color scheme is only CSS variables (app.css).
-import { EditorState, Compartment, StateEffect, StateField, EditorSelection, RangeSet, Facet } from '@codemirror/state';
+import { EditorState, Compartment, StateEffect, StateField, EditorSelection, RangeSet, Facet, Annotation } from '@codemirror/state';
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, Decoration,
   WidgetType, gutter, GutterMarker, highlightSpecialChars, rectangularSelection, crosshairCursor, dropCursor, ViewPlugin,
@@ -16,7 +16,7 @@ import {
 import { searchKeymap, highlightSelectionMatches, search, openSearchPanel } from '@codemirror/search';
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, completeAnyWord, startCompletion } from '@codemirror/autocomplete';
 import { setDiagnostics, lintGutter, nextDiagnostic } from '@codemirror/lint';
-import { hoverTooltip, showTooltip } from '@codemirror/view';
+import { hoverTooltip, showTooltip, layer, RectangleMarker } from '@codemirror/view';
 
 // Ctrl+Q: documentation at the caret in a tooltip that stays until the caret moves or Esc
 const setDoc = StateEffect.define();
@@ -235,8 +235,17 @@ const changeGutter = gutter({
 });
 let chunkBuild = null;
 async function loadChunks() {
-  if (!chunkBuild) chunkBuild = (await import('@codemirror/merge')).Chunk.build;
+  if (!chunkBuild) { const m = await import('@codemirror/merge'); const conf = await diffConfig(); chunkBuild = (a, b) => m.Chunk.build(a, b, conf); }
   return chunkBuild;
+}
+// the diff by lines (linediff.js) for the change bars and the merge view, not the package's own by characters
+let diffConf = null;
+async function diffConfig() {
+  if (!diffConf) {
+    const [{ Change, diff }, { makeDiff }] = await Promise.all([import('@codemirror/merge'), import('./linediff.js')]);
+    diffConf = { override: makeDiff(Change, diff) };
+  }
+  return diffConf;
 }
 // the changed line ranges of `doc` against `base`: [{from, to, kind}] (1-based lines of doc; del: the line after)
 function lineChanges(build, base, doc) {
@@ -555,14 +564,15 @@ export class Editor {
           indentUnit.of('    '), EditorState.tabSize.of(4),
           keymap.of([...(opts.keys || []), ...ideKeys, ...closeBracketsKeymap, ...base, ...searchKeymap, ...historyKeymap,
             ...foldKeymap, ...completionKeymap, indentWithTab]),
-          this.lang.of([]), this.ro.of(EditorState.readOnly.of(!!opts.readOnly)),
+          this.lang.of(opts.languageExt || []), this.ro.of(EditorState.readOnly.of(!!opts.readOnly)),
           this.wrap.of(opts.wrap ? EditorView.lineWrapping : []),
           highlightField, marksField, inlineField, linkField, updates, clicks, changesField,
           EditorView.updateListener.of((u) => { if (u.docChanged && this._base) this._recalc(); }),
         ],
       }),
     });
-    if (opts.language) this.setLanguage(opts.language);
+    if (opts.languageExt) this.language = opts.language;    // loaded before: the first paint is the final one
+    else if (opts.language) this.setLanguage(opts.language);
   }
 
   async setLanguage(name) {
@@ -858,6 +868,44 @@ function chunkKinds(getChunks, side) {
   });
 }
 
+// the changes' colors drawn in a layer under the text, as IDEA's: the selection's layer lies over it (the lines' own
+// backgrounds covered the selection - nothing showed selected on a changed line). Each changed line full width, the
+// changed words of a modified block brighter.
+function changeLayer(getChunks, side) {
+  return layer({
+    above: false,
+    class: 'cm-diffLayer',
+    update: (u) => u.docChanged || u.viewportChanged || u.geometryChanged || getChunks(u.state) !== getChunks(u.startState),
+    markers(view) {
+      const r = getChunks(view.state);
+      if (!r) return [];
+      const doc = view.state.doc, out = [];
+      const sr = view.scrollDOM.getBoundingClientRect(), cr = view.contentDOM.getBoundingClientRect();
+      const sx = view.scaleX || 1, sy = view.scaleY || 1;
+      const left = (cr.left - sr.left) / sx + view.scrollDOM.scrollLeft, width = cr.width / sx;
+      const top0 = (view.documentTop - sr.top) / sy + view.scrollDOM.scrollTop;
+      const { from: vf, to: vt } = view.viewport;
+      for (const c of r.chunks) {
+        const kind = c.fromA === c.toA ? 'add' : c.fromB === c.toB ? 'del' : 'mod';
+        const from = side === 'a' ? c.fromA : c.fromB, to = side === 'a' ? c.toA : c.toB;
+        if (to <= from || to < vf || from > vt) continue;
+        const l1 = doc.lineAt(Math.min(from, doc.length)).number, l2 = doc.lineAt(Math.max(from, Math.min(to, doc.length) - 1)).number;
+        for (let l = l1; l <= l2; l++) {
+          const b = view.lineBlockAt(doc.line(l).from);
+          out.push(new RectangleMarker(`cm-dl cm-dl-${kind}`, left, top0 + b.top, width, b.height));
+        }
+        if (kind !== 'mod') continue;
+        const base = side === 'a' ? c.fromA : c.fromB;
+        for (const ch of c.changes) {
+          const f = base + (side === 'a' ? ch.fromA : ch.fromB), t = base + (side === 'a' ? ch.toA : ch.toB);
+          if (t > f) out.push(...RectangleMarker.forRange(view, 'cm-dl cm-dl-word', EditorSelection.range(f, Math.min(t, doc.length))));
+        }
+      }
+      return out;
+    },
+  });
+}
+
 // the element that scrolls a view: its own scroller, or (a merge view: both sides scroll together) an ancestor
 function scrollerOf(v) {
   for (let e = v.scrollDOM; e && e !== document.body; e = e.parentElement) {
@@ -909,8 +957,11 @@ function slide(v, pos, ms = 350) {
   sc._slide = requestAnimationFrame(step);
 }
 
+// a diff's texts replaced from the disk (setTexts): not the user's edit
+const fromDisk = Annotation.define();
 export async function createMerge(parent, { left, right, language, editable = false, onChange, onMarkClick }) {
   const { MergeView, goToNextChunk, goToPreviousChunk, getChunks } = await import('@codemirror/merge');
+  const diffConf = await diffConfig();
   const ext = await loadLanguage(language);
   // the side the caret was in last: Find, Go to Line, the structure and Alt+Up/Down act on it (focus may be in its search bar)
   let last = 'b';
@@ -920,13 +971,16 @@ export async function createMerge(parent, { left, right, language, editable = fa
   const common = [lineNumbers(), highlightSpecialChars(), drawSelection(), syntaxHighlighting(classHighlighter), ext, highlightActiveLine(), selClass,
     occurrences, search({ top: true }), highlightField, marksField, inlineField];
   const mv = new MergeView({
+    diffConfig: diffConf,
     parent,
-    a: { doc: left, extensions: [...common, threadsGutter((l, e) => onMarkClick && onMarkClick('a', l, e)), focusOf('a'), chunkKinds(getChunks, 'a'), EditorState.readOnly.of(true), keymap.of([...searchKeymap, ...keys])] },
-    b: { doc: right, extensions: [...common, threadsGutter((l, e) => onMarkClick && onMarkClick('b', l, e)), focusOf('b'), chunkKinds(getChunks, 'b'), EditorState.readOnly.of(!editable), history(),
+    a: { doc: left, extensions: [...common, threadsGutter((l, e) => onMarkClick && onMarkClick('a', l, e)), focusOf('a'), chunkKinds(getChunks, 'a'), changeLayer(getChunks, 'a'), EditorState.readOnly.of(true), keymap.of([...searchKeymap, ...keys])] },
+    b: { doc: right, extensions: [...common, threadsGutter((l, e) => onMarkClick && onMarkClick('b', l, e)), focusOf('b'), chunkKinds(getChunks, 'b'), changeLayer(getChunks, 'b'), EditorState.readOnly.of(!editable), history(),
       keymap.of([...searchKeymap, ...keys, ...historyKeymap]),
-      EditorView.updateListener.of((u) => { if (u.docChanged && onChange) onChange(u.state.doc.toString()); })] },
+      EditorView.updateListener.of((u) => { if (u.docChanged && onChange && !u.transactions.some((tr) => tr.annotation(fromDisk))) onChange(u.state.doc.toString()); })] },
     highlightChanges: true, gutter: true,          // unchanged lines stay expanded, as in IDEA
   });
+  const hbars = stickyHBars(parent, mv);
+  const ruler = changeRuler(parent, mv, getChunks);
   const side = () => (last === 'a' ? mv.a : mv.b);
   const cursor = () => {
     const v = side(), head = v.state.selection.main.head, l = v.state.doc.lineAt(head);
@@ -987,6 +1041,18 @@ export async function createMerge(parent, { left, right, language, editable = fa
     last: () => edge(true),
     count: () => getChunks(mv.b.state)?.chunks.length || 0,
     rightText: () => mv.b.state.doc.toString(),
+    /** New texts (the file changed, a commit, a checkout): each side replaced only where it differs, the view stays */
+    setTexts: (left, right) => {
+      for (const [v, text] of [[mv.a, left], [mv.b, right]]) {
+        const cur = v.state.doc.toString();
+        if (text == null || cur === text) continue;
+        let p = 0;                          // the common start and end: only the middle changes (the view keeps its place)
+        while (p < cur.length && p < text.length && cur[p] === text[p]) p++;
+        let e = 0;
+        while (e < cur.length - p && e < text.length - p && cur[cur.length - 1 - e] === text[text.length - 1 - e]) e++;
+        v.dispatch({ changes: { from: p, to: cur.length - e, insert: text.slice(p, text.length - e) }, annotations: fromDisk.of(true) });
+      }
+    },
     /** Code notes in the gutter of a side ('a' / 'b'): [{line, count, status, draft, title}] */
     setMarks: (s, marks) => viewOf(s).dispatch({ effects: setMarks.of(marks || []) }),
     /** A DOM block under a line of a side (a code note); null removes it */
@@ -1002,8 +1068,103 @@ export async function createMerge(parent, { left, right, language, editable = fa
     find: (replace) => { const v = side(); v.focus(); openSearchPanel(v);
       if (replace) setTimeout(() => v.dom.querySelector('.cm-search [name=replace]')?.focus(), 0); },
     focus: () => side().focus(),
-    destroy: () => mv.destroy(),
+    destroy: () => { hbars.destroy(); ruler.destroy(); mv.destroy(); },
   };
+}
+
+// The merge view is as tall as its text and the pane scrolls it, so each side's own horizontal scrollbar is under its
+// last line, out of sight: a bar of each side always at the bottom of the pane, in step with that side's text.
+// the changes on the vertical scrollbar, as IDEA's: a mark per change at its place in the file (changed blue, added
+// green, deleted grey - the colors of the editor's change bars). Over the track, the clicks go through to it.
+function changeRuler(parent, mv, getChunks) {
+  if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+  const el = document.createElement('div');
+  el.className = 'mv-ruler';
+  parent.appendChild(el);
+  const sc = mv.dom;                                  // the merge view scrolls up and down as one
+  const draw = () => {
+    const r = getChunks(mv.b.state);
+    const track = sc.offsetWidth - sc.clientWidth;
+    const pr = parent.getBoundingClientRect(), sr = sc.getBoundingClientRect();
+    if (!r || !r.chunks.length || sc.scrollHeight <= 0) { el.style.display = 'none'; return; }
+    el.style.display = '';
+    el.style.top = `${sr.top - pr.top}px`;
+    el.style.left = `${sr.right - pr.left - Math.max(track, 8)}px`;
+    el.style.width = `${Math.max(track, 8)}px`;
+    el.style.height = `${sc.clientHeight}px`;
+    const v = mv.b, doc = v.state.doc, top0 = v.documentTop - sr.top + sc.scrollTop;   // the document's top in the scrolled content
+    const k = sc.clientHeight / Math.max(sc.scrollHeight, 1);
+    el.innerHTML = r.chunks.map((c) => {
+      const kind = c.fromA === c.toA ? 'add' : c.fromB === c.toB ? 'del' : 'mod';
+      const from = Math.min(c.fromB, doc.length), to = Math.max(from, Math.min(c.toB, doc.length) - 1);
+      const a = v.lineBlockAt(from), b = kind === 'del' ? a : v.lineBlockAt(to);
+      const y = (top0 + a.top) * k, h = Math.max(3, (b.bottom - a.top) * k);
+      return `<i class="mv-r-${kind}" style="top:${y.toFixed(1)}px;height:${(kind === 'del' ? 3 : h).toFixed(1)}px"></i>`;
+    }).join('');
+  };
+  let raf = 0;
+  const later = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); };
+  const ro = new ResizeObserver(later);
+  ro.observe(parent); ro.observe(sc);
+  for (const v of [mv.a, mv.b]) ro.observe(v.contentDOM);
+  const mo = new MutationObserver(later);            // an edit on the right side: the changes move
+  mo.observe(mv.b.contentDOM, { childList: true, subtree: true, characterData: true });
+  later();
+  return { destroy: () => { ro.disconnect(); mo.disconnect(); cancelAnimationFrame(raf); el.remove(); } };
+}
+
+function stickyHBars(parent, mv) {
+  if (getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+  const bars = [mv.a, mv.b].map((v) => {
+    const bar = document.createElement('div');
+    bar.className = 'mv-hbar';
+    const inner = document.createElement('div');
+    bar.appendChild(inner);
+    parent.appendChild(bar);
+    return { v, bar, inner, sc: v.scrollDOM };
+  });
+  // both halves go sideways together, as in IDEA: a bar or either side's text scrolled, the other three follow (a
+  // shorter side stops at its end). What we set comes back as a scroll event: known by its value, not passed on.
+  const all = bars.flatMap(({ bar, sc }) => [bar, sc]);
+  const want = new Map();
+  const follow = (from) => {
+    if (want.has(from)) {
+      const w = want.get(from); want.delete(from);
+      if (Math.abs(from.scrollLeft - w) < 1) return;
+    }
+    const x = from.scrollLeft;
+    for (const el of all) {
+      if (el === from || Math.abs(el.scrollLeft - x) < 1) continue;
+      const was = el.scrollLeft;
+      el.scrollLeft = x;
+      if (el.scrollLeft !== was) want.set(el, el.scrollLeft);   // a shorter side already at its end: no event comes
+    }
+  };
+  for (const el of all) el.addEventListener('scroll', () => follow(el), { passive: true });
+  const place = () => {
+    const pr = parent.getBoundingClientRect();
+    for (const { bar, inner, sc } of bars) {
+      const over = sc.scrollWidth > sc.clientWidth + 1;
+      bar.style.display = over ? '' : 'none';
+      if (!over) continue;
+      const r = sc.getBoundingClientRect();
+      bar.style.left = `${r.left - pr.left}px`;
+      bar.style.width = `${sc.clientWidth}px`;
+      inner.style.width = `${sc.scrollWidth}px`;
+      const was = bar.scrollLeft;
+      bar.scrollLeft = sc.scrollLeft;
+      if (bar.scrollLeft !== was) want.set(bar, bar.scrollLeft);
+    }
+  };
+  let raf = 0;
+  const later = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(place); };
+  const ro = new ResizeObserver(later);
+  ro.observe(parent);
+  for (const { sc } of bars) { ro.observe(sc); if (sc.firstElementChild) ro.observe(sc.firstElementChild); }
+  const mo = new MutationObserver(later);           // a longer line typed, folded text: the width changes
+  for (const { v } of bars) mo.observe(v.contentDOM, { childList: true, subtree: true, characterData: true });
+  later();
+  return { destroy: () => { ro.disconnect(); mo.disconnect(); cancelAnimationFrame(raf); for (const { bar } of bars) bar.remove(); } };
 }
 
 // ------------------------------------------------------------------------------------------- read-only preview (search results)

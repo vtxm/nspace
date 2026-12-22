@@ -30,7 +30,7 @@ from pathlib import Path
 from nspace.code import camel
 from typing import Callable
 
-from nspace.code import git as G
+from nspace.code import git as G, refs as R
 from nspace.code.treesitter import hierarchy as ts_hierarchy, usage_kind
 from nspace.db import Database
 from nspace.db.migrate import migrate
@@ -111,6 +111,8 @@ class RepoIndex:
         self.cat: G.CatFile | None = None
         self.fresh: dict[str, bytes] = {}       # content of working-tree files hashed during a sync, until indexed
         self.overlays: dict[tuple[int, str], tuple[str, list[dict]]] = {}
+        self.overlay_refs: dict[tuple[int, str], dict | None] = {}     # an unsaved buffer's references
+        self._ref_views: dict[int, tuple] = {}  # wt -> (signature, qnames, oid -> path)
         self.object_format = "sha1"
         self._index_task: asyncio.Task | None = None
         self._index_again = False
@@ -424,6 +426,9 @@ class RepoIndex:
                 if not todo:
                     if self._index_again:
                         continue
+                    await self._refs_backfill()
+                    if self._index_again:
+                        continue
                     await self.on_event("code.index.idle", {"repo": self.common_dir, "indexed": self.indexed_total})
                     return
                 for i in range(0, len(todo), SCAN_BATCH):
@@ -462,9 +467,19 @@ class RepoIndex:
             if text is not None:
                 texts.append((oid, text))
                 items.append((oid, path, text))
-        parsed = {oid: (syms, err) for oid, syms, err in (await self.parse(items) if items else [])}
+        parsed, ref_out = {}, {}
+        for oid, syms, err, *more in (await self.parse(items) if items else []):
+            parsed[oid] = (syms, err)
+            ref_out[oid] = more[0] if more else None
         sym_rows = []
         final = []
+        rf, rq, rr = [], [], []
+        for oid, path, text in items:
+            if R.module_for(path):
+                a, b, c_ = R.rows(oid, path, ref_out.get(oid))
+                rf += a
+                rq += b
+                rr += c_
         for r in rows:
             oid = r[0]
             syms, err = parsed.get(oid, ([], None))
@@ -480,8 +495,50 @@ class RepoIndex:
             c.executemany("INSERT OR IGNORE INTO blob_text (oid, text) VALUES (?,?)", texts)
             c.executemany("INSERT INTO symbols (oid, name, qualified, kind, line, col, begin_line, end_line, depth, owner,"
                           " container, bases, types) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", sym_rows)
+            if rf:
+                R.write(c, rf, rq, rr)
         await self.db.awrite(w)
         self.indexed_total += len(batch)
+
+    # ------------------------------------------------------------------ references of files parsed before
+    async def check_refs(self) -> None:
+        """A language's reader of references changed (its VERSION): its rows go, its files are read again."""
+        for lang, ver in R.versions().items():
+            def w(c, lang=lang, ver=ver):
+                old = [r[0] for r in c.execute("SELECT oid FROM facts WHERE lang = ? AND version != ?", (lang, ver))]
+                for i in range(0, len(old), 500):
+                    part = old[i:i + 500]
+                    for t in ("facts", "qnames", "refs"):
+                        c.execute(f"DELETE FROM {t} WHERE oid IN ({','.join('?' * len(part))})", part)
+                return len(old)
+            n = await self.db.awrite(w)
+            if n:
+                log.info("%s: %d %s files: references read again", self.common_dir, n, lang)
+
+    def _refs_missing(self, c, limit: int) -> list[tuple[str, str, str]]:
+        """Files parsed (their text kept) whose references are not read yet: those of the views first."""
+        likes = " OR ".join("b.path_hint LIKE ?" for _ in R.LANGS)
+        args = [f"%{e}" for e in R.LANGS]
+        return [(r[0], r[1], r[2]) for r in c.execute(
+            "SELECT b.oid, b.path_hint, t.text FROM blobs b JOIN blob_text t ON t.oid = b.oid"
+            " LEFT JOIN facts f ON f.oid = b.oid WHERE f.oid IS NULL AND (" + likes + ") LIMIT ?", (*args, limit))]
+
+    async def _refs_backfill(self) -> None:
+        while True:
+            todo = await self.db.aread(lambda c: self._refs_missing(c, 512))
+            if not todo:
+                return
+            parts = [todo[i:i + 32] for i in range(0, len(todo), 32)]      # all the workers at once
+            done = await asyncio.gather(*(self.parse(part) for part in parts))
+            out = {oid: (more[0] if more else None) for res in done for oid, _s, _e, *more in res}
+            rf, rq, rr = [], [], []
+            for oid, path, _t in todo:
+                a, b, c_ = R.rows(oid, path, out.get(oid))
+                rf += a
+                rq += b
+                rr += c_
+            await self.db.awrite(lambda c, rf=rf, rq=rq, rr=rr: R.write(c, rf, rq, rr))
+            await self.on_event("code.index.progress", {"repo": self.common_dir, "indexed": self.indexed_total})
 
     def _from_disk(self, items: list[tuple[str, str]]) -> dict[str, bytes]:
         out = {}
@@ -518,6 +575,8 @@ class RepoIndex:
                     " AND NOT EXISTS (SELECT 1 FROM base_files f WHERE f.oid = b.oid AND f.commit_id = ?)"
                     " AND NOT EXISTS (SELECT 1 FROM delta d WHERE d.oid = b.oid) LIMIT 300", (cutoff, base))]
                 for o in oids:
+                    for t in ("facts", "qnames", "refs"):
+                        c.execute(f"DELETE FROM {t} WHERE oid = ?", (o,))
                     c.execute("DELETE FROM symbols WHERE oid = ?", (o,))
                     c.execute("DELETE FROM blob_text WHERE oid = ?", (o,))
                     c.execute("DELETE FROM blobs WHERE oid = ?", (o,))
@@ -556,11 +615,14 @@ class RepoIndex:
         return await self.db.aread(q)
 
     # ------------------------------------------------------------------ overlays (unsaved editor buffers)
-    def set_overlay(self, wt: int, path: str, text: str | None, symbols: list[dict] | None = None) -> None:
+    def set_overlay(self, wt: int, path: str, text: str | None, symbols: list[dict] | None = None,
+                    refs: dict | None = None) -> None:
         if text is None:
             self.overlays.pop((wt, path), None)
+            self.overlay_refs.pop((wt, path), None)
         else:
             self.overlays[(wt, path)] = (text.replace("\r\n", "\n"), symbols or [])
+            self.overlay_refs[(wt, path)] = refs
 
     def _overlays(self, wt: int) -> dict[str, tuple[str, list[dict]]]:
         return {p: v for (w, p), v in self.overlays.items() if w == wt}
@@ -661,11 +723,28 @@ class RepoIndex:
         def q(c):
             va = self._vargs(c, wt)
             if len(query) >= 3:
-                cond = "t.id IN (SELECT rowid FROM blob_fts WHERE text GLOB ?)" if case_sensitive else \
-                       "t.id IN (SELECT rowid FROM blob_fts WHERE text LIKE ? ESCAPE '\\')"
+                # from the full-text index's matches to their paths in the worktree, then their texts - not every file
+                # of the worktree checked against the matches (a big repository: 1.2 s -> 90 ms)
+                cond = "text GLOB ?" if case_sensitive else "text LIKE ? ESCAPE '\\'"
                 arg = f"*{_glob(query)}*" if case_sensitive else f"%{_q(query)}%"
-                cur = c.execute(self.view_cte() + "SELECT v.path, t.text, t.oid FROM view v JOIN blob_text t ON t.oid = v.oid"
-                                " WHERE " + cond + " ORDER BY v.path", (*va, arg))
+                hits = sorted((r[0], r[1]) for r in c.execute(
+                    "WITH hit(oid) AS MATERIALIZED (SELECT t.oid FROM blob_text t WHERE t.id IN"
+                    " (SELECT rowid FROM blob_fts WHERE " + cond + "))"
+                    " SELECT d.path, d.oid FROM delta d JOIN hit h ON h.oid = d.oid WHERE d.worktree_id = ?"
+                    " UNION ALL"
+                    " SELECT f.path, f.oid FROM base_files f JOIN hit h ON h.oid = f.oid WHERE f.commit_id = ?"
+                    " AND NOT EXISTS (SELECT 1 FROM delta x WHERE x.worktree_id = ? AND x.path = f.path)", (arg, *va)))
+
+                def texts():
+                    for i in range(0, len(hits), 200):
+                        part = hits[i:i + 200]
+                        want = sorted({o for _, o in part})
+                        got = {r[0]: r[1] for r in c.execute(
+                            f"SELECT oid, text FROM blob_text WHERE oid IN ({','.join('?' * len(want))})", want)}
+                        for path, oid in part:
+                            if oid in got:
+                                yield path, got[oid], oid
+                cur = texts()
             else:
                 cur = c.execute(self.view_cte() + "SELECT v.path, t.text, t.oid FROM view v JOIN blob_text t ON t.oid = v.oid"
                                 " ORDER BY v.path", va)
@@ -706,6 +785,141 @@ class RepoIndex:
                 r["category"] = "Declaration" if (r["line"], r["col"]) in decl else usage_kind(line, start, start + len(word))
                 r.pop("text_full", None)
         return rows
+
+    # ------------------------------------------------------------------ references (nspace.code.refs)
+    def _ref_view(self, c, wt: int):
+        """The files of worktree wt with a reader of references: (path -> oid, oid -> path, qname -> [(oid, idx)],
+        pending: how many are not read yet) - rebuilt when the worktree's files or the index change."""
+        va = self._vargs(c, wt)
+        sig = (va[1], *c.execute("SELECT COUNT(*), MAX(rowid), TOTAL(LENGTH(oid)) FROM delta WHERE worktree_id = ?", (wt,)).fetchone(),
+               c.execute("SELECT MAX(rowid) FROM facts").fetchone()[0])
+        hit = self._ref_views.get(wt)
+        if hit and hit[0] == sig:
+            return hit[1]
+        likes = " OR ".join("path LIKE ?" for _ in R.LANGS)
+        by_path = {p: o for p, o in c.execute(self.view_cte() + f"SELECT path, oid FROM view WHERE {likes}",
+                                              (*va, *[f"%{e}" for e in R.LANGS]))}
+        by_oid = {o: p for p, o in by_path.items()}
+        read = set()
+        oids = list(by_oid)
+        for i in range(0, len(oids), 900):
+            part = oids[i:i + 900]
+            read.update(r[0] for r in c.execute(f"SELECT oid FROM facts WHERE oid IN ({','.join('?' * len(part))})", part))
+        qn: dict[str, list] = {}
+        for name, oid, idx in c.execute("SELECT qname, oid, idx FROM qnames"):
+            if oid in by_oid:
+                qn.setdefault(name, []).append((oid, idx))
+        view = (by_path, by_oid, qn, len(by_oid) - len(read))
+        self._ref_views[wt] = (sig, view)
+        return view
+
+    async def ref_usages(self, wt: int, path: str, line: int, col: int, word: str, limit: int = LIMIT) -> dict | None:
+        """Find Usages from our index of references: the declaration at (line, col) or the one the name there refers
+        to, and every reference to it in the worktree's code - resolved, no text matches. None: not for this file's
+        language, the index not ready, or a declaration not of the project (a library's: the language server)."""
+        mod = R.module_for(path)
+        if mod is None:
+            return None
+        overlays = {p: (self.overlays[(w, p)][0], self.overlay_refs.get((w, p)))
+                    for (w, p) in self.overlays if w == wt and R.module_for(p)}
+
+        def q(c):
+            by_path, by_oid, qn, pending = self._ref_view(c, wt)
+            if pending:
+                return None
+            ov_oid = {p: "ov:" + p for p, (_, r) in overlays.items() if r is not None}
+            ov_facts = {ov_oid[p]: {"ctx": r["ctx"], "types": r["types"], "d": r.get("d", [])} for p, (_, r) in overlays.items() if r is not None}
+            types = qn
+            if ov_oid:                                  # an unsaved buffer's types instead of the file's
+                gone = {by_path.get(p) for p in ov_oid}
+                types = {k: [x for x in v if x[0] not in gone] for k, v in qn.items()}
+                for p, o in ov_oid.items():
+                    for name, i in mod.qnames(overlays[p][1]):
+                        types.setdefault(name, []).insert(0, (o, i))
+
+            def load(oids):
+                out = {o: ov_facts[o] for o in oids if o in ov_facts}
+                rest = [o for o in oids if o not in ov_facts]
+                for i in range(0, len(rest), 900):
+                    part = rest[i:i + 900]
+                    for o, data in c.execute(f"SELECT oid, data FROM facts WHERE oid IN ({','.join('?' * len(part))})", part):
+                        out[o] = json.loads(data)
+                return out
+            res = mod.Resolver(types, load)
+            oid = ov_oid.get(path) or by_path.get(path)
+            if oid is None:
+                return None
+
+            def refs_named(o, name):
+                if o.startswith("ov:"):
+                    return overlays[o[3:]][1]["refs"].get(name, [])
+                r = c.execute("SELECT refs FROM refs WHERE oid = ? AND name = ?", (o, name)).fetchone()
+                return json.loads(r[0]) if r else []
+            decl = mod.declaration_at(res.f(oid), line, col, word)
+            if decl:
+                target = (decl[0], (oid, decl[1]), decl[2])
+            else:
+                ref = next((r for r in refs_named(oid, word) if r[0] == line and r[1] <= col <= r[1] + len(word)), None)
+                if ref is None:
+                    return None
+                got = res.target_of(oid, ref, word)
+                if not (isinstance(got, tuple) and len(got) == 3) or (got[0] != "t" and not got[2]):
+                    return None
+                target = (got[0], got[1], got[2][0] if got[2] else None)
+            kind, ttype, tentry = target
+            tt = res.f(ttype[0])["types"][ttype[1]]
+            name = tt["k"].rsplit(".", 1)[-1] if kind in ("t", "c") else word
+            cands = []
+            for o, data in c.execute("SELECT oid, refs FROM refs WHERE name = ?", (name,)):
+                if o in by_oid and by_oid[o] not in ov_oid:
+                    cands.append((o, json.loads(data)))
+            for p, o in ov_oid.items():
+                cands.append((o, overlays[p][1]["refs"].get(name, [])))
+            res.need([o for o, _ in cands])
+            found = []
+            for o, rs in cands:
+                for r in rs:
+                    cat = mod.match(res, target, o, name, r)
+                    if cat:
+                        found.append((o, r, cat))
+            # the declaration itself
+            dl, dc = (tt["line"], tt["col"]) if kind == "t" else (tentry[-2], tentry[-1])
+            rows = [(ttype[0], [dl, dc], "Declaration")] + [(o, r, cat) for o, r, cat in found]
+            texts = {}
+            need = list({o for o, _, _ in rows if not o.startswith("ov:")})
+            for i in range(0, len(need), 900):
+                part = need[i:i + 900]
+                for o, text in c.execute(f"SELECT oid, text FROM blob_text WHERE oid IN ({','.join('?' * len(part))})", part):
+                    texts[o] = text.split("\n")
+            for p, o in ov_oid.items():
+                texts[o] = overlays[p][0].split("\n")
+            out = []
+            nm = name if kind != "c" or True else name
+            for o, r, cat in rows:
+                lines = texts.get(o) or []
+                text = lines[r[0] - 1] if 0 < r[0] <= len(lines) else ""
+                p = o[3:] if o.startswith("ov:") else by_oid.get(o, "")
+                out.append({"path": p, "line": r[0], "col": r[1], "end_col": r[1] + len(nm), "text": text.strip(),
+                            "category": cat})
+            out.sort(key=lambda x: (x["category"] != "Declaration", x["path"], x["line"], x["col"]))
+            shown = out[:limit]
+            # the type or method each one is in (the tree groups by it): the files' symbols, one query
+            p2o = {o[3:] if o.startswith("ov:") else by_oid.get(o, ""): o for o, _, _ in rows}
+            scopes: dict[str, list] = {}
+            need = list({p2o[x["path"]] for x in shown if not p2o.get(x["path"], "ov:").startswith("ov:")})
+            for i in range(0, len(need), 900):
+                part = need[i:i + 900]
+                for o, q_, b, e in c.execute(f"SELECT oid, qualified, begin_line, end_line FROM symbols WHERE oid IN"
+                                             f" ({','.join('?' * len(part))}) AND kind IN ('type', 'method')", part):
+                    scopes.setdefault(o, []).append((b, e, q_))
+            for p in ov_oid:
+                scopes["ov:" + p] = [(x["begin"], x["end"], x["qualified"]) for x in self.overlays[(wt, p)][1]
+                                     if x["kind"] in ("type", "method")]
+            for x in shown:
+                inside = [sc for sc in scopes.get(p2o.get(x["path"], ""), ()) if sc[0] <= x["line"] <= sc[1]]
+                x["container"] = max(inside, key=lambda sc: sc[0])[2] if inside else ""
+            return {"rows": shown, "limited": len(out) > limit, "total": len(out), "name": name, "kind": kind}
+        return await self.db.aread(q)
 
     async def hierarchy(self, wt: int, kind: str, path: str, line: int, word: str) -> list[dict]:
         local = await self.file_symbols(wt, path) or []

@@ -2,6 +2,7 @@
 :root {
   --ic-folder: #8b98a8; --ic-folder-line: #a9b6c6;
   --d-mod: #385570; --d-mod-word: #4a6f94; --d-add: #294436; --d-del: #484a4a;
+  --sel-diff: #4b2306;   /* the selection in a diff: a color of its own, it shows on the changes' colors (themecheck) */
   --vcs-mod: #43698d; --vcs-add: #447152; --vcs-del: #8c8c8c;
   /* appearance: two font sizes. --ed-* for text windows (editors, diffs), --ui-* for everything else; the settings set them */
   --ed-font: "JetBrains Mono", Consolas, "Cascadia Mono", Menlo, monospace; --ed-size: 13.5px; --ed-lh: 1.55;
@@ -28,6 +29,7 @@
   /* contrast (themecheck --fix) */ --d-mod: #2b3f56; --d-mod-word: #344c68; --d-add: #284234; --d-del: #3c3e3e; --st-untracked: #cd635f;
   /* contrast (themecheck --fix) */ --hl-focus: rgba(255, 200, 70, .18); --hl-info: rgba(90, 160, 255, .16); --hl-warn: rgba(255, 110, 80, .18);
   /* the occurrences of the name at the caret: quiet (themecheck) */ --occ: #204226; --occ-w: #452822;
+  /* contrast (themecheck --fix) */ --sel-diff: #423a05;
 }
 [data-theme="monokai"] {
   --bg: #272822; --bg2: #1e1f1c; --bg3: #3e3d32; --panel: #1e1f1c; --edit: #272822; --line: #38372f; --border: #414339;
@@ -36,6 +38,7 @@
   /* contrast (themecheck --fix) */ --d-mod: #2b3f56; --d-mod-word: #354e6a; --d-del: #3c3e3e; --st-new: #69a469; --st-untracked: #d4817e; --hl-focus: #463d24;
   /* contrast (themecheck --fix) */ --d-add: #294436; --hl-info: rgba(90, 160, 255, .16); --hl-warn: rgba(255, 110, 80, .18);
   /* the occurrences of the name at the caret: quiet (themecheck) */ --occ: #254b2b; --occ-w: #4f2d27;
+  /* contrast (themecheck --fix) */ --sel-diff: #55320c;
 }
 [data-theme="nord"] {
   --bg: #2e3440; --bg2: #3b4252; --bg3: #434c5e; --panel: #3b4252; --edit: #2e3440; --line: #3b4252; --border: #4c566a;
@@ -44,6 +47,7 @@
   /* contrast (themecheck --fix) */ --d-mod: #2f455e; --d-mod-word: #385270; --d-del: #424444; --st-new: #72aa72; --st-untracked: #d68986; --hl-focus: #48433b; --hl-info: #34445d;
   /* contrast (themecheck --fix) */ --d-add: #294436; --hl-warn: rgba(255, 110, 80, .18);
   /* the occurrences of the name at the caret: quiet (themecheck) */ --occ: #254e2b; --occ-w: #4d2d26;
+  /* contrast (themecheck --fix) */ --sel-diff: #4c3e10;
 }
 [data-theme="light"] {
   --ic-folder: #a7b5c7; --ic-folder-line: #7d8b9d;
@@ -57,6 +61,7 @@
   /* contrast (themecheck --fix) */ --st-conflict: #96713d;
   /* contrast (themecheck --fix) */ --hl-info: rgba(90, 160, 255, .16); --hl-warn: rgba(255, 110, 80, .18);
   /* the occurrences of the name at the caret: quiet (themecheck) */ --occ: #e4e2f8; --occ-w: #f6dae8;
+  /* contrast (themecheck --fix) */ --sel-diff: #f8ebaf;
 }
 
 * { box-sizing: border-box; }
@@ -68,6 +73,7 @@
 ::-webkit-scrollbar-thumb { background: var(--bg3); border-radius: 6px; border: 3px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--mut); }
 ::-webkit-scrollbar-corner { background: transparent; }
+html.starting #app { visibility: hidden; }   /* the first frame shown is the final layout (index.html, app.js) */
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden; position: fixed; inset: 0;
   font-size: var(--ui-size); line-height: 1.4; font-family: var(--ui-font); }
 button { font: inherit; color: inherit; }
@@ -173,6 +179,18 @@ body.dragging iframe { pointer-events: none; }
 .pane { position: absolute; inset: 0; display: none; }
 .pane.on { display: block; }
 .pane > .cm-editor, .pane > .cm-mergeView { height: 100%; }
+/* the diff's horizontal scrollbars: always at the bottom of the pane (editor.js stickyHBars), not under the last line */
+.mv-hbar { position: absolute; bottom: 0; height: 12px; overflow-x: auto; overflow-y: hidden; z-index: 5; background: var(--bg);
+  border-top: 1px solid var(--border); scrollbar-width: thin; scrollbar-color: var(--mut) transparent; }
+.pane:has(> .mv-hbar) > .cm-mergeView .cm-mergeViewEditors { padding-bottom: 13px; }   /* the last line not under them */
+.mv-hbar > div { height: 1px; }
+/* the changes on the diff's vertical scrollbar (editor.js changeRuler): over its track, the clicks go through */
+.mv-ruler { position: absolute; z-index: 4; pointer-events: none; }
+.mv-ruler > i { position: absolute; left: 2px; right: 2px; border-radius: 1px; opacity: .85; }
+.mv-ruler > .mv-r-mod { background: var(--vcs-mod); } .mv-ruler > .mv-r-add { background: var(--vcs-add); }
+.mv-ruler > .mv-r-del { background: var(--vcs-del); }
+.cm-mergeView .cm-scroller { scrollbar-width: none; }
+.cm-mergeView .cm-scroller::-webkit-scrollbar { display: none; }
 .pane .msg { padding: 30px; color: var(--mut); }
 #welcome { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--mut); }
 #welcome .logo { font-size: 28px; font-weight: 300; color: var(--fg); margin-bottom: 18px; letter-spacing: .05em; }
@@ -275,6 +293,10 @@ body.dragging iframe { pointer-events: none; }
 .popup .head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
 .popup .title { font-weight: 600; color: var(--fg2); white-space: nowrap; }
 .popup .head input { flex: 1; font-size: calc(var(--ui-size) + 1px); }
+.popup .field-box { display: flex; align-items: center; flex: none; }
+.popup .field-hist { background: none; border: 0; color: var(--mut); cursor: pointer; padding: 2px 4px; margin-left: -22px; }
+.popup .field-hist:hover { color: var(--fg2); }
+.popup .head input.field { padding-right: 20px; }
 .popup .opt { color: var(--mut); cursor: pointer; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
 .popup .opt.on { color: var(--fg2); background: var(--bg3); }
 .popup .body { display: flex; flex-direction: column; min-height: 0; flex: 1; }
@@ -479,12 +501,14 @@ body.dragging iframe { pointer-events: none; }
 .cm-chg-mod { background: var(--vcs-mod); } .cm-chg-add { background: var(--vcs-add); }
 .cm-chg-del { width: 0; height: 0; border-left: 5px solid var(--vcs-del); border-top: 4px solid transparent; border-bottom: 4px solid transparent; margin-top: -4px; }
 /* diff, as in IDEA: modified blue on both sides, inserted green, deleted gray; the changed words brighter */
-.cm-mergeView .cm-ch-mod { background: var(--d-mod) !important; }
-.cm-mergeView .cm-ch-add { background: var(--d-add) !important; }
-.cm-mergeView .cm-ch-del { background: var(--d-del) !important; }
-.cm-mergeView .cm-ch-mod .cm-changedText { background: var(--d-mod-word) !important; }
-.cm-mergeView .cm-ch-add .cm-changedText, .cm-mergeView .cm-ch-del .cm-changedText { background: transparent !important; }
-/* a line added or deleted whole: one background, none of its own under the text (CodeMirror wraps it in <ins>/<del>) */
+/* their colors in a layer under the text (editor.js changeLayer), the selection's layer over it: selected text shows
+   on a changed line too; the lines and words themselves stay clear */
+.cm-mergeView .cm-ch-mod, .cm-mergeView .cm-ch-add, .cm-mergeView .cm-ch-del, .cm-mergeView .cm-changedText { background: transparent !important; }
+.cm-mergeView .cm-dl-mod { background: var(--d-mod); }
+.cm-mergeView .cm-dl-add { background: var(--d-add); }
+.cm-mergeView .cm-dl-del { background: var(--d-del); }
+.cm-mergeView .cm-dl-word { background: var(--d-mod-word); }
+.cm-mergeView .cm-editor .cm-selectionLayer .cm-selectionBackground { background: var(--sel-diff) !important; }
 .cm-mergeView .cm-ch-add ins.cm-insertedLine, .cm-mergeView .cm-ch-del del.cm-deletedLine { background: transparent !important; }
 .cm-mergeView .cm-changedLineGutter, .cm-mergeView .cm-deletedLineGutter { background: transparent !important; }
 .cm-mergeView .cm-changedText { text-decoration: none !important; }
@@ -690,7 +714,8 @@ body.dragging iframe { pointer-events: none; }
 .cn-tab b { font-weight: 600; color: var(--fg); }
 .cn-tab.on { background: var(--bg3); color: var(--fg2); }
 .cn-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-top: 1px solid var(--border); }
-.cn-bar .grow { flex: 1; font-size: calc(var(--ui-size) - 1px); }
+.cn-bar .grow { flex: 1; font-size: calc(var(--ui-size) - 1px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cn-bar .btn { white-space: nowrap; }
 .cn-list { flex: 1; overflow: auto; outline: none; position: relative; }
 .cn-list .empty { padding: 10px; }
 .cn-row { padding: 4px 8px; border-bottom: 1px solid var(--line); cursor: default; }
@@ -723,8 +748,13 @@ body.dragging iframe { pointer-events: none; }
 .note-win .btns { display: flex; align-items: center; gap: 8px; }
 .note-win .grow { flex: 1; }
 /* the left panel's head with many views (Project, Commit, Agents, CodeNotes, Diff…): the tabs go on to a second line, whole */
-#left .panel-head { height: auto; min-height: var(--head-h); flex-wrap: wrap; row-gap: 0; padding-top: 2px; padding-bottom: 2px; }
-#left .panel-head > .tb { flex: none; white-space: nowrap; }
+/* narrow: the mode buttons wrap among themselves, right-aligned; the collapse button stays at the top right */
+#left .panel-head { height: auto; min-height: var(--head-h); align-items: flex-start; padding-top: 2px; padding-bottom: 2px; }
+#left .panel-head > * { align-self: center; }
+#left-modes { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 4px; min-width: 0; }
+#left-modes .tb, #left .panel-head > .tb { flex: none; white-space: nowrap; }
+#left .panel-head > #left-min { align-self: flex-start; }
+#left .panel-head > #left-title { flex: 0 0 auto; max-width: 50%; align-self: flex-start; line-height: 22px; }
 #left-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* the code note under its line (a block between the lines of the editor / a diff's side) */
@@ -738,6 +768,8 @@ body.dragging iframe { pointer-events: none; }
 .cn-l1 .grow { flex: 1; }
 /* a note's number, severity and status: coloured words in a thin frame (the git status colours, checked by themecheck) */
 .cn-num { color: var(--fg2); font-variant-numeric: tabular-nums; flex: none; }
+.cn-rev { flex: none; color: var(--st-mod); text-decoration: none; font-size: .9em; white-space: nowrap; margin: 0 2px; }
+.cn-rev:hover { text-decoration: underline; }
 .cn-st, .cn-sev { flex: none; border: 1px solid currentColor; border-radius: 3px; padding: 0 4px; font-size: 11px;
   line-height: 14px; text-decoration: none; color: var(--fg2); cursor: pointer; white-space: nowrap; }
 .cn-st:hover, .cn-sev:hover { background: var(--hover, rgba(255,255,255,.08)); }

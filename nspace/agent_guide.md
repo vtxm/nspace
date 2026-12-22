@@ -36,6 +36,11 @@ Handle each message as its header says:
   Review notes (a pull request's review comments a plugin collected): `review_notes()` lists the worktree's; draft
   answers with `review_reply_draft(thread_id, text)` - they wait (pending) in the user's IDE until the user sends
   them; `review_draft_edit` / `review_draft_delete` change a pending one.
+  A code note can be about a review note: the user (or you, `code_note_add(review_note=<thread id>, text)` - its place
+  is the comment's) opens it to talk the comment over with you before anything goes to the pull request. Such a note
+  in a batch shows the comment it is about; when the user says what to do, answer the comment with
+  `review_reply_draft` (it waits for them to send it) and/or change the code. `notes_set(review_note=...)` links an
+  existing code note; `review_notes()` lists each comment's code notes.
   Text may be markdown (it is shown in the editor).
   Every note has a number (#N) running through its list (the branch's code notes; the branch's review notes): given
   when the note is made - the next one, or `code_note_add(number=N)` if N is free - and kept for good, also when the
@@ -52,7 +57,9 @@ Handle each message as its header says:
   does not answer - not a serious note phrased as a question, not one already asked in another note).
 - `kind=voice reply_with=speak`: the user talks to you and listens through TTS. Answer briefly in plain text, no
   markdown/lists/code/links, in the user's language, via `speak(text)`. The message says where the user is looking
-  (file, line, symbol, selection). For long work: `speak` a short "on it" first, then the result.
+  (file, line, symbol, selection). For long work: `speak` a short "on it" first, then the result. A longer answer
+  about code: show it (`editor_show` steps). A report the user asks for (a table, a list, a plan, code): in the chat
+  as usual, formatted, and `speak` only the gist and that it is in the chat.
 - other kinds: do what the text asks; `inbox_ack(ids)` when done if nothing else confirms it.
 
 ## Data

@@ -48,6 +48,16 @@ class NotesMixin:
             a = t.get("anchor") or {}
             if a.get("file"):
                 a["path"] = os.path.normpath(os.path.join(root, a["file"]))
+        # a code note about a review note: that one's number; a review note: its code notes (both modes show them)
+        rnum = {r["id"]: r.get("number") for r in review or []}
+        about: dict = {}
+        for t in code or []:
+            if t.get("review_of"):
+                t["review_number"] = rnum.get(t["review_of"])
+                about.setdefault(t["review_of"], []).append(t["id"])
+        for r in review or []:
+            if r["id"] in about:
+                r["code_notes"] = about[r["id"]]
         from nspace.threads import severities, statuses
         num = lambda t: (t.get("number") or 1 << 30, -(t.get("updated_at") or 0))    # noqa: E731
         return {"code": sorted(code or [], key=num), "review": sorted(review or [], key=num), "branch": branch,
@@ -63,10 +73,11 @@ class NotesMixin:
 
     async def note_new(self, pid: str, path: str, line: int, end_line: int | None, text: str,
                        selection: str | None = None, rev: str | None = None, side: str | None = None,
-                       kind: str = "code") -> dict:
+                       kind: str = "code", review_of: str | None = None) -> dict:
         """A new note (a draft) at lines of a file (1-based, as the editor counts): the caret's line or the
         selection's. `rev`/`side`: a diff's (the commit, a / b). kind "review": a review note of the user's own - a
-        new comment for the pull request (a plugin passes it on when sent: review.reply)."""
+        new comment for the pull request (a plugin passes it on when sent: review.reply). review_of: a code note about
+        that review note - the user talks the comment over with the agent there."""
         p, root, branch = await self._note_place(pid)
         rel = os.path.relpath(path, root).replace("\\", "/") if os.path.isabs(path) else path
         end_line = end_line or line
@@ -86,6 +97,8 @@ class NotesMixin:
             if not repo:
                 raise RuntimeError("a review note needs the repository's remote (git remote): there is none")
             extra = {"kind": "review", "repo": repo}
+        elif review_of:
+            extra = {"review_of": review_of}
         t = await svc.post("/api/threads", {"anchor": anchor, "frontend": "nspace-ide", "workspace": p.root,
                                             "branch": branch, **extra})
         await svc.post(f"/api/threads/{t['id']}/messages", {"role": "user", "text": text, "draft": True})

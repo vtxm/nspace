@@ -9,7 +9,6 @@ panel, the note window's buttons); A shows only the active ones (not fixed, remo
 from __future__ import annotations
 
 import datetime as dt
-import difflib
 import os
 
 from rich.console import Group
@@ -23,6 +22,11 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
+from nspace import linediff
+
+# the selected rows of a diff: a color of its own, as the window's (--sel-diff): the editor's selection blue was
+# the changed rows' blue - nothing showed selected on them
+SEL_DIFF = "#4b2306"
 # a code note's button left of its line (the window's: the strip right of the numbers): the note open, not sent, resolved
 MARK = Style(color="#ffffff", bgcolor="#3574f0", bold=True)
 DRAFT = Style(color="#ffffff", bgcolor="#b3ae60", bold=True)
@@ -62,7 +66,15 @@ def badges(t: dict) -> Text:
         out.append(" ")
     st = t.get("status") or "new"
     out.append(f"[{STATUSES.get(st, (st,))[0]}]", ST_COLOR.get(st, "dim"))
+    if t.get("review_of"):                       # a code note about a review comment
+        n = t.get("review_number")
+        out.append(" ↳ review" + (f" #{n}" if n else ""), REVIEW_LINK)
+    if t.get("code_notes"):                      # a review comment talked over in code notes
+        out.append(f" ✎{len(t['code_notes'])}", REVIEW_LINK)
     return out
+
+
+REVIEW_LINK = "#6c9ef8"
 
 
 # ---------------------------------------------------------------------------------------------- the diff with a cursor
@@ -72,8 +84,7 @@ def diff_rows(left: str, right: str, lt: str, rt: str) -> tuple[list[tuple], lis
     a, b = left.split("\n"), right.split("\n")
     rows: list[tuple] = [(f"--- {lt}", "dim", None, None), (f"+++ {rt}", "dim", None, None)]
     hunks: list[int] = []
-    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+    for tag, i1, i2, j1, j2 in linediff.opcodes(a, b):       # by lines, as the window's diff
         if tag == "equal":
             lines = list(range(i1, i2))
             keep = lines if len(lines) <= 8 else lines[:3] + [None] + lines[-3:]
@@ -94,13 +105,66 @@ def diff_rows(left: str, right: str, lt: str, rt: str) -> tuple[list[tuple], lis
     return rows, hunks
 
 
+# the changes on the diff's vertical scrollbar, as the window's (and IDEA's): the colors of the editor's change bars
+RULER = {"mod": "#43698d", "add": "#447152", "del": "#8c8c8c"}
+
+
+def row_kind(style: str) -> str | None:
+    """A diff row's change: added, deleted, changed (the styles diff_rows gives), None for the others."""
+    return {"on #1f3a22": "add", "on grey23": "del", "grey70 on #2a3550": "mod", "on #263c66": "mod"}.get(style)
+
+
+def ruler_marks(rows: list[tuple]) -> list[tuple[float, float, str]]:
+    """The changes as parts of the whole: (from, to, kind), runs of rows of one kind joined."""
+    out: list[list] = []
+    n = max(len(rows), 1)
+    for i, r in enumerate(rows):
+        k = row_kind(r[1])
+        if k is None:
+            continue
+        if out and out[-1][2] == k and out[-1][1] == i / n:
+            out[-1][1] = (i + 1) / n
+        else:
+            out.append([i / n, (i + 1) / n, k])
+    return [tuple(x) for x in out]
+
+
+def ruler_renderer(marks):
+    """A scrollbar renderer that paints the changes (marks() -> ruler_marks) on the track; the thumb stays on top."""
+    from rich.color import Color
+    from rich.segment import Segment, Segments
+    from textual.scrollbar import ScrollBarRender
+
+    class Ruler(ScrollBarRender):
+        def __rich_console__(self, console, options):
+            size = options.height or console.height
+            bar = next(iter(super().__rich_console__(console, options)))
+            segs = list(bar.segments)
+            cells = [i for i, x in enumerate(segs) if x.text != "\n"]
+            if len(cells) != size:
+                yield bar
+                return
+            for a, b, kind in marks():
+                lo = min(size - 1, int(a * size))
+                hi = max(lo, min(size - 1, int(b * size - 1e-9)))
+                for c in range(lo, hi + 1):
+                    sg = segs[cells[c]]
+                    if sg.style and (sg.style.reverse or sg.text.strip()):
+                        continue                          # the thumb
+                    segs[cells[c]] = Segment(sg.text, (sg.style or Style()) + Style(bgcolor=Color.parse(RULER[kind])))
+            yield Segments(segs, new_lines=bar.new_lines)
+    return Ruler
+
+
 class DiffView(VerticalScroll, can_focus=True):
     """A diff tab: the rows, a cursor row (and a range with Shift) - where a code note goes - and the notes' marks."""
     BINDINGS = [Binding("up", "move(-1)", show=False), Binding("down", "move(1)", show=False),
                 Binding("shift+up", "move(-1, True)", show=False), Binding("shift+down", "move(1, True)", show=False),
                 Binding("pageup", "move(-20)", show=False), Binding("pagedown", "move(20)", show=False),
-                Binding("home", "edge(0)", show=False), Binding("end", "edge(1)", show=False)]
-    DEFAULT_CSS = "DiffView { padding: 0 1; } DiffView > Static { width: auto; }"
+                Binding("home", "edge(0)", show=False), Binding("end", "edge(1)", show=False),
+                Binding("left", "hscroll(-8)", show=False), Binding("right", "hscroll(8)", show=False)]
+    # long lines: a horizontal scrollbar at the bottom of the tab (Left / Right, Shift+wheel), as the window's
+    DEFAULT_CSS = "DiffView { padding: 0 1; overflow-x: auto; } DiffView > Static { width: auto; }"
 
     def __init__(self, rows: list[tuple], hunks: list[int], **kw):
         super().__init__(**kw)
@@ -109,6 +173,9 @@ class DiffView(VerticalScroll, can_focus=True):
         self.marks: dict[tuple, str] = {}       # (side, line) -> "open" | "draft" | "resolved"
         self.on_mark = None                      # (side, line) -> the note's window
         self.gap: tuple[int, int] | None = None  # blank rows under a row: a code note sits there
+
+    def action_hscroll(self, d: int):
+        self.scroll_to(x=max(0, min(self.max_scroll_x, self.scroll_x + d)), animate=False)
 
     def set_gap(self, gap):
         if gap != self.gap:
@@ -132,6 +199,22 @@ class DiffView(VerticalScroll, can_focus=True):
     def compose(self) -> ComposeResult:
         yield Static(self.render_rows(), classes="diff")
 
+    def on_mount(self):
+        self._ruler = ruler_marks(self.rows)
+        self.vertical_scrollbar.renderer = ruler_renderer(lambda: self._ruler)
+
+    def set_rows(self, rows: list[tuple], hunks: list[int]) -> bool:
+        """New rows (the file changed): the cursor and the scroll stay where they were. False: nothing changed."""
+        if rows == self.rows:
+            return False
+        self.rows, self.hunks = rows, hunks
+        self._ruler = ruler_marks(rows)
+        last = max(0, len(rows) - 1)
+        self.cur, self.anchor = min(self.cur, last), min(self.anchor, last)
+        self.draw()
+        self.vertical_scrollbar.refresh()
+        return True
+
     def render_rows(self) -> Text:
         lo, hi = sorted((self.cur, self.anchor))
         out = Text()
@@ -141,7 +224,7 @@ class DiffView(VerticalScroll, can_focus=True):
             out.append("● " if m else "  ", BUTTON.get(m) or "")
             st = style
             if lo <= i <= hi:
-                st = f"{style} reverse".strip() if i == self.cur else f"{style} on #214283".strip()
+                st = f"{style} reverse".strip() if i == self.cur else f"{style} on {SEL_DIFF}".strip()
             out.append(f" {text}\n", st)
             if self.gap and i == self.gap[0]:
                 out.append("\n" * self.gap[1])
@@ -245,7 +328,7 @@ class NoteBox(Vertical):
     """The note: the place, the code, every message (the ones not sent marked: Edit / Delete the one chosen), the
     answer field. Ctrl+S adds (it waits with the other notes until sent) and closes; Esc closes. It sits under the
     note's line in the code (the code above it, the rest below in the editor), or in a window from the panel."""
-    BINDINGS = [Binding("escape", "close", show=False)]
+    BINDINGS = [Binding("escape", "close", show=False), Binding("ctrl+shift+d", "discuss", show=False)]
     DEFAULT_CSS = """
     NoteBox { height: auto; max-height: 24; border: round $accent; background: $panel; padding: 0 1; }
     NoteBox #nw-head { height: auto; }
@@ -280,6 +363,7 @@ class NoteBox(Vertical):
             yield Button("Delete… (Ctrl+D)", id="nw-drop", compact=True)
             yield Button("Status…", id="nw-status", compact=True)
             yield Button("Severity…", id="nw-sev", compact=True)
+            yield Button("Discuss with agent (Ctrl+Shift+D)", id="nw-discuss", compact=True)
             yield Button("Go to code (Ctrl+G)", id="nw-go", compact=True)
             yield Button("Close (Esc)", id="nw-close", compact=True)
 
@@ -308,7 +392,7 @@ class NoteBox(Vertical):
                 return
             self.rec = False
             p = self.place
-            place = {k: p.get(k) for k in ("path", "line", "end_line", "selection", "rev", "side", "kind")} if p else None
+            place = {k: p.get(k) for k in ("path", "line", "end_line", "selection", "rev", "side", "kind", "review_of")} if p else None
             await app.core.note_voice_stop(self.thread_id, place, app.project)
             app.notify("The note is being recognized: it goes into CodeNotes by itself")
             self.close()
@@ -346,11 +430,16 @@ class NoteBox(Vertical):
                 ol.highlighted = min(keep, len(msgs) - 1) if keep is not None else len(msgs) - 1
         else:
             p = self.place or {}
-            head.update(Text.assemble(("New review note" if p.get("kind") == "review" else "New code note", "bold"), "  ",
+            rv = self.app.note_by_id(p["review_of"]) if p.get("review_of") else None
+            head.update(Text.assemble(("New review note" if p.get("kind") == "review" else
+                                       "New code note about a review comment" if rv else "New code note", "bold"), "  ",
                                       f"{os.path.basename(p.get('path') or '')}:{p.get('line')}"
                                       + (f"-{p['end_line']}" if (p.get("end_line") or 0) > (p.get("line") or 0) else ""),
                                       ("  (the old side of the diff)", "dim") if p.get("side") == "a" else ""))
             snip = p.get("selection") or ""
+            if rv:                                   # the comment it talks over, above the field
+                m = next((x for x in rv.get("messages") or [] if x.get("text")), {})
+                snip = f"{m.get('author') or 'reviewer'}: {m.get('text') or ''}"
         code.update(Text(snip.rstrip()[:600]))
         code.display = bool(snip.strip())
         ol.display = bool(t and t.get("messages"))
@@ -358,6 +447,12 @@ class NoteBox(Vertical):
             self.query_one(b).display = bool(t)
         for b in ("#nw-status", "#nw-sev"):
             self.query_one(b).display = bool(t)
+        dis = self.query_one("#nw-discuss", Button)
+        dis.display = bool(t and (t.get("kind") == "review" or t.get("review_of")))
+        if t and t.get("kind") == "review":
+            dis.label = ("Its code note" if t.get("code_notes") else "Discuss with agent") + " (Ctrl+Shift+D)"
+        elif t and t.get("review_of"):
+            dis.label = "Review comment (Ctrl+Shift+D)"
         if self.editing is None:
             self.query_one("#nw-add", Button).label = self.add_label()
 
@@ -421,7 +516,8 @@ class NoteBox(Vertical):
                 else:
                     p = self.place
                     r = await app.core.note_new(app.project, p["path"], p["line"], p.get("end_line"), text,
-                                                p.get("selection"), p.get("rev"), p.get("side"), p.get("kind") or "code")
+                                                p.get("selection"), p.get("rev"), p.get("side"), p.get("kind") or "code",
+                                                p.get("review_of"))
                     self.thread_id, self.place = r["id"], None
                 ta.text = ""
                 await app.notes_load()
@@ -467,6 +563,13 @@ class NoteBox(Vertical):
             return self.app.note_pick(t, "status")
         if b == "nw-sev" and t:
             return self.app.note_pick(t, "severity")
+        if b == "nw-discuss" and t:
+            return self.app.note_discuss(t)
+
+    def action_discuss(self):
+        """Ctrl+Shift+D (where the terminal tells it from Ctrl+D; else the button): a review note - its code note,
+        talk it over with the agent; a code note about one - that review note."""
+        self.act("nw-discuss")
 
     def ns_context(self) -> dict:
         t = self.thread()
@@ -565,7 +668,7 @@ class NotesView(Vertical):
                 Binding("delete", "delete", show=False), Binding("e", "open", show=False),
                 Binding("g", "go", show=False), Binding("s", "send_or_status", show=False),
                 Binding("i", "severity", show=False), Binding("a", "active", show=False),
-                Binding("escape", "leave", show=False)]
+                Binding("d", "discuss", show=False), Binding("escape", "leave", show=False)]
 
     def __init__(self, app_):
         super().__init__()
@@ -580,8 +683,10 @@ class NotesView(Vertical):
         yield TabBar("", id="cn-tabs")
         yield NotesList(id="cn-list")
         with Horizontal(id="cn-bottom"):                 # under the notes, on the right: towards the middle of the screen
-            yield Static("the notes wait until you send them", id="cn-wait")
-            yield Button("Send all", id="cn-send", variant="primary", compact=True)
+            yield Static("not sent yet", id="cn-wait")
+            # on every tab (not only on Pending), a button for each kind, saying what goes where (as the window's)
+            yield Button("", id="cn-send-code", compact=True)
+            yield Button("", id="cn-send-review", compact=True)
         yield Static("", id="cn-keys")
 
     def focus_target(self):
@@ -626,11 +731,18 @@ class NotesView(Vertical):
         self.query_one("#cn-tabs", Static).update(bar)
         self.rows = tab_rows(d, self.tab, self.active)
         pend = self.tab in ("pending", "rpending")
-        self.query_one("#cn-bottom").display = pend and bool(self.rows)
-        self.query_one("#cn-send", Button).label = f"Send all ({len(self.rows)})"
+        code, review = len(tab_rows(d, "pending")), len(tab_rows(d, "rpending"))
+        self.query_one("#cn-bottom").display = bool(code or review)
+        kind = TABS[[x[0] for x in TABS].index(self.tab)][2]
+        for k, n, what in (("code", code, "code notes"), ("review", review, "review answers")):
+            b = self.query_one(f"#cn-send-{k}", Button)
+            b.display = bool(n)
+            b.label = f"Send {what} ({n}) → agent"
+            b.variant = "primary" if k == kind or not (code and review) else "default"
         self.query_one("#cn-keys", Static).update(
             "Enter / double click: open · Del or ✕: delete · G: go to the code · S: send · ←→ tabs" if pend
-            else "Enter / double click: open · S: status · I: severity · A: active only · G: go to the code · ←→ tabs")
+            else "Enter / double click: open · S: status · I: severity · A: active only · G: go to the code · "
+                 "D: talk a review comment over with the agent · ←→ tabs")
         ol = self.query_one("#cn-list", OptionList)
         keep = ol.highlighted
         # the chosen note stays chosen, and the list where it was (the rows are by number: the note does not move)
@@ -696,6 +808,12 @@ class NotesView(Vertical):
         if t:
             self.app_.note_go(t)
 
+    def action_discuss(self):
+        """D: a review note's code note (talk it over with the agent); a code note's review note."""
+        t = self.current()
+        if t:
+            self.app_.note_discuss(t)
+
     def action_send_or_status(self):
         """S: in the pending tabs - send them; in the others - the note's status."""
         if self.tab in ("pending", "rpending"):
@@ -731,26 +849,34 @@ class NotesView(Vertical):
                                        "The thread stays.", drop)
         self.app_.notes_ask(f"Delete the note at {where(t)}? It was not sent.", lambda: core.note_delete(t["id"]))
 
-    def action_send(self):
-        if self.tab not in ("pending", "rpending") or not self.rows:
+    def action_send(self, kind: str | None = None):
+        """The code notes or the review answers not sent yet, to the agent: the kind given (its button), else the
+        pending tab's."""
+        if kind is None:
+            if self.tab not in ("pending", "rpending") or not self.rows:
+                return
+            kind = "review" if self.tab == "rpending" else "code"
+        if not tab_rows(self.app_.notes_data, "rpending" if kind == "review" else "pending"):
             return
-        kind = "review" if self.tab == "rpending" else "code"
         app = self.app_
+        was = self.tab
 
         async def go():
             try:
                 r = await app.core.notes_send(app.project, kind)
-                app.notify(f"{r['sent']} note{'' if r['sent'] == 1 else 's'} sent to {r['session']}")
-                self.picked = False
-                self.tab = None                        # sent: the tab with what is left (Pending is empty now)
+                what = "review answer" if kind == "review" else "code note"
+                app.notify(f"{r['sent']} {what}{'' if r['sent'] == 1 else 's'} sent to {r['session']}")
+                if was == ("rpending" if kind == "review" else "pending"):    # its tab is empty: the one with what is left
+                    self.picked = False
+                    self.tab = None                    # sent from another tab: the user stays there
                 await app.notes_load()
             except Exception as e:  # noqa: BLE001
                 app.notify(f"Send: {e}", severity="error")
         app.run_worker(go(), group="notes-send")
 
     def on_button_pressed(self, ev: Button.Pressed):
-        if ev.button.id == "cn-send":
-            self.action_send()
+        if ev.button.id in ("cn-send-code", "cn-send-review"):
+            self.action_send(ev.button.id.rsplit("-", 1)[1])
 
     def action_leave(self):
         ed = self.app_.active_editor()
@@ -843,6 +969,25 @@ class NotesMixin:
                 m = next((x for x in n.get("messages") or [] if x.get("text")), {})
                 return Text.assemble(("Review · " if n.get("kind") == "review" else "", "dim"), (m.get("text") or where(n))[:80])
             self._pick("Notes on this line", src, render, lambda n: self.open_note(n["id"]))
+
+    def note_discuss(self, t: dict):
+        """A review note: its code note - the newest one about it, or a new one at its place - where the user talks
+        the comment over with the agent; a code note about a review note: that review note."""
+        if t.get("kind") != "review":
+            if t.get("review_of") and self.note_by_id(t["review_of"]):
+                return self.open_note(t["review_of"], window=True)
+            return self.notify("This note is not about a review comment")
+        mine = [self.note_by_id(i) for i in t.get("code_notes") or []]
+        mine = [c for c in mine if c]
+        if mine:
+            return self.open_note(max(mine, key=lambda c: c.get("updated_at") or 0)["id"], window=True)
+        a = t.get("anchor") or {}
+        if not a.get("path"):
+            return self.notify("This review comment has no place in the code")
+        line = (a.get("start") or {}).get("line", 0) + 1
+        end = (a.get("end") or a.get("start") or {}).get("line", 0) + 1
+        self.open_note(None, {"path": a["path"], "line": line, "end_line": end, "kind": "code", "review_of": t["id"]},
+                       window=True)
 
     def open_note(self, thread_id: str | None = None, place: dict | None = None, window: bool = False):
         """In the code: the note goes under its line - the code above it, the rest in the editor (it breaks the lines,

@@ -164,7 +164,11 @@ def setup(ctx):
     @ctx.rpc("agents")
     async def agents(args, call):
         root = args.get("root") or ""
-        return {"connected": await connected(root) if root else [], "available": AGENTS,
+        on = await connected(root) if root else []
+        if not on:              # the panel offers Connect: which root it asked about, to see why if it was connected
+            ctx.log.info("agents: %r (%s) has no agent connected (connected: %s)", root,
+                         os.path.realpath(root) if root else "-", await roots())
+        return {"connected": on, "available": AGENTS,
                 "mcp": bool(root) and await ensure_mcp(root)}
 
     @ctx.rpc("connect")

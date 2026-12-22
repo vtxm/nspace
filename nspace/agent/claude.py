@@ -371,6 +371,13 @@ def chat_of(e: dict) -> list[dict]:
             if txt.startswith("[nspace message #"):
                 return nspace_messages(txt, _ts(e.get("timestamp")), prompt=True)
             return [{"role": "user", "text": txt, "ts": _ts(e.get("timestamp"))}]
+        if a.get("type") == "hook_additional_context":
+            # messages from nspace a hook gave the agent while it worked (PostToolUse: "New messages from nspace"):
+            # the user's words, with their numbers - the chat puts them in their place, not below everything
+            parts = a.get("content")
+            txt = "\n".join(x for x in parts if isinstance(x, str)) if isinstance(parts, list) else str(parts or "")
+            if "[nspace message #" in txt:
+                return nspace_messages(txt, _ts(e.get("timestamp")), prompt=True)
         return []
     if e.get("isCompactSummary"):                 # the summary the agent wrote for itself: not the user's words
         return [{"role": "note", "text": "context compacted", "ts": _ts(e.get("timestamp"))}]

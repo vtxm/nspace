@@ -87,7 +87,25 @@ export class Dock {
     const c = this.saved.collapsed || {};
     this.d.app.classList.toggle('no-left', !!c.left);
     for (const a of DOCKED) this.areas[a].collapsed = !!c[a];
+    // the areas the last session had views open in keep their place from the first paint: their views come with the
+    // plugins a moment later and fill it, nothing moves under the user (settle() gives up the ones nobody came to)
+    this._expect = {};
+    const mine = this.project != null ? this.saved.projects?.[this.project] : null;
+    for (const [id, sv] of Object.entries(this.saved.views || {})) {
+      const open = mine?.open?.includes(id) || sv.open;
+      if (open && !sv.float && DOCKED.includes(sv.area) && !c[sv.area]) (this._expect[sv.area] ||= new Set()).add(id);
+    }
+    for (const a of DOCKED) if (this._expect[a] && !this.areas[a].ids.length) this._render(a);
     this._areasChanged();
+  }
+
+  // the plugins are in: an area kept for views that did not come is given up
+  settle() {
+    setTimeout(() => {                 // after the views' own show (register shows them at the next tick)
+      const was = this._expect || {};
+      this._expect = {};
+      for (const a of Object.keys(was)) this._render(a);
+    }, 0);
   }
 
   // ----------------------------------------------------------------- collapse an area (its tabs stay), like the tool window stripes
@@ -308,6 +326,13 @@ export class Dock {
       if (cur && cur !== '0px') this[`_${area}Size`] = cur;
       app.style.setProperty(k, '0px');
       root.classList.add('hidden'); split.classList.add('hidden');
+      return;
+    }
+    if (!a.ids.length && this._expect?.[area]?.size && !a.collapsed) {    // its views are coming: the place is kept
+      root.innerHTML = '<div class="panel-head dock-wait"></div>';
+      root.classList.remove('hidden'); split.classList.remove('hidden');
+      const cur = app.style.getPropertyValue(k);
+      if (!cur || cur === '0px') app.style.setProperty(k, this[`_${area}Size`] || this.saved.sizes?.[k] || ({ right: '42vw', bottom: '34vh', editor: '45%' })[area]);
       return;
     }
     if (!a.ids.length) {
@@ -608,7 +633,13 @@ export class PluginHost {
     };
   }
 
-  async loadAll() {
+  // one at a time: the start's load (the plugins kept from the last start) and the service's coming do not overlap
+  loadAll() {
+    this._loading = (this._loading || Promise.resolve()).catch(() => {}).then(() => this._loadAll());
+    return this._loading;
+  }
+
+  async _loadAll() {
     let list = [];
     try { list = await this.d.call('plugin_ui'); } catch (e) { return; }
     const names = new Set(list.map((p) => p.name));

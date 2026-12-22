@@ -19,6 +19,9 @@
       st.setProperty('--ui-size', a.uiSize + 'px');
     }
   } catch (e) {}
+  // hidden until the layout is the final one (app.js shows it; at the latest here, whatever happened)
+  document.documentElement.classList.add('starting');
+  setTimeout(function () { document.documentElement.classList.remove('starting'); }, 1500);
 </script>
 </head>
 <body>
@@ -32,8 +35,8 @@
   </header>
   <aside id="left">
     <div class="panel-head"><span id="left-title">Project</span><span class="grow"></span>
-      <button class="tb" data-mode="project" title="Project (Alt+1)">Project</button>
-      <button class="tb" data-mode="commit" title="Commit (Ctrl+K)">Commit</button>
+      <span id="left-modes"><button class="tb" data-mode="project" title="Project (Alt+1)">Project</button>
+      <button class="tb" data-mode="commit" title="Commit (Ctrl+K)">Commit</button></span>
       <button class="tb" id="left-min" title="Collapse the panel (Ctrl+Alt+Shift+Left)">▁</button></div>
     <div id="left-body" tabindex="0"></div>
     <div id="left-views" class="hidden"></div>

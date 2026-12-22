@@ -9,6 +9,10 @@
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const AGENT = '#8b5cf6';
+// CI of a ticket's pull requests: the colour of its kind (failed / running / passed; another word: muted)
+const CI_COLOR = { failed: '#ef4444', running: '#f59e0b', passed: '#22c55e' };
+const CI_MARK = { failed: '✕', running: '◷', passed: '✓' };
+const ciChip = (ci, title = '') => (ci ? `<span class="tk-chip tk-ci" style="--c:${CI_COLOR[ci.kind] || 'var(--mut)'}" title="${esc(title || `CI: ${(ci.prs || []).map((p) => `${p.id} ${p.state}`).join(', ')}`)}">${CI_MARK[ci.kind] || '●'} CI ${esc(ci.state)}</span>` : '');
 const FIELDS = ['status', 'substatus', 'sources', 'assignee', 'type', 'priority', 'component', 'epic', 'tracker', 'autofix', 'mine'];
 // what a quick filter may group by (or any data.<name>): the board's lanes, the list's sections
 const GROUPS = [['', 'nothing (the board: by person)'], ['assignee', 'Assignee'], ['status', 'Status'], ['column', 'Column'],
@@ -384,6 +388,7 @@ export function activate(ide) {
     const sub = b().substatuses.find((x) => x.id === c.substatus);
     const chips = [
       sub ? `<span class="tk-chip" style="--c:${esc(sub.color || AGENT)}">${esc(sub.title)}</span>` : '',
+      ciChip(c.ci),
       ...(c.fields || []).map((f) => `<span class="tk-chip" style="--c:${esc(f.color || 'var(--mut)')}" title="${esc(f.title)}">${esc(f.value)}</span>`),
     ].join('');
     return `<div class="tk-card" data-key="${esc(c.key)}" style="${sub?.color ? `--sub:${esc(sub.color)}` : ''}" title="${esc(c.reason)}">
@@ -403,6 +408,7 @@ export function activate(ide) {
       <span class="who">${c.queued?.length ? '<span style="color:#f59e0b" title="Needs attention">●</span>' : ''}${c.autofix ? `<span style="color:${AGENT}" title="Auto-fix">⚙</span>` : ''}${avatar({ id: c.assignee, name: c.assignee_name || c.assignee || '?' })}${esc(c.lane_me ? 'You' : c.assignee_name || 'Unassigned')}</span>
       <span class="meta"><span class="st">${esc(c.status || 'no status')}</span>
         ${sub ? `<span class="tk-chip" style="--c:${esc(sub.color || AGENT)}">${esc(sub.title)}</span>` : ''}
+        ${ciChip(c.ci)}
         ${(c.fields || []).map((x) => `<span class="tk-chip" style="--c:${esc(x.color || 'var(--mut)')}" title="${esc(x.title)}">${esc(x.value)}</span>`).join('')}
         ${(c.actions || []).map((a) => actBtn(a, `data-act="${esc(a.id)}"`)).join('')}</span>
     </div>`;
@@ -649,7 +655,8 @@ export function activate(ide) {
             <span class="l">Reviewers</span><span class="tk-revs">${(t.reviewers || []).length ? t.reviewers.map((r) => `<span class="tk-rev ${r.me ? 'me' : ''}" title="${esc(r.sources.join(', '))}">${esc(r.me ? `${r.name} (you)` : r.name)}${r.state ? ` <span class="st ${esc(r.state)}">${esc(REVIEW[r.state] || r.state)}</span>` : ''}</span>`).join('')
               : '<span class="mut">none</span>'}</span>
             <span class="l">Pull requests</span><span>${t.prs.length ? t.prs.map((p) => `<div><a data-url="${esc(p.url || '')}">${esc(p.id)}</a>
-                <span class="mut">${esc([p.state, p.ci_state && `CI ${p.ci_state}`, p.review_state].filter(Boolean).join(' · '))}</span></div>`).join('') : '<span class="mut">none</span>'}</span>
+                <span class="mut">${esc([p.state, p.review_state].filter(Boolean).join(' · '))}</span></div>`).join('') : '<span class="mut">none</span>'}</span>
+            <span class="l">CI</span><span>${t.prs.some((p) => p.ci_state) ? t.prs.filter((p) => p.ci_state).map((p) => `<div>${ciChip({ state: p.ci_state, kind: p.ci_kind }, `CI of ${p.id}`)}${t.prs.length > 1 ? ` <span class="mut">${esc(p.id)}</span>` : ''}</div>`).join('') : '<span class="mut">no CI yet</span>'}</span>
             <span class="l">Sources</span><span>${t.reasons.length ? t.reasons.map((r) => `<div>${esc(r.source)}${r.reason && r.reason !== r.source ? ` <span class="mut">— ${esc(r.reason)}</span>` : ''}</div>`).join('') : '<span class="mut">not on the board</span>'}</span>
             ${t.fields.map((f) => `<span class="l">${esc(f.title)}</span><span><span class="tk-chip" style="--c:${esc(f.color || 'var(--mut)')}">${esc(f.value)}</span></span>`).join('')}
           </div>

@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from nspace.code import git as G
-from nspace.code import search as S
+from nspace.code import refs as REFS, search as S
 from nspace.code import treesitter as T
 from nspace.code.index import LIMIT, SKIP_DIRS, RepoIndex
 from nspace.code.languages import LanguageSpec, Registry
@@ -192,6 +192,7 @@ class CodeService:
                     await repo.open()
                     await repo.check_parsers(self._parser_signature())
                     await repo.check_text_parsers()
+                    await repo.check_refs()
                     self.repos[info.common_dir] = repo
                 wt = await repo.add_worktree(info)
                 ws = self.workspaces[info.root] = Workspace(info, repo, wt)
@@ -302,8 +303,9 @@ class CodeService:
     async def overlay(self, file: str, text: str | None) -> None:
         ws = await self.workspace_for(file)
         rel = self.rel(ws, file)
-        syms = (await self._parse([("overlay", rel, text)]))[0][1] if text is not None else None
-        ws.repo.set_overlay(ws.wt, rel, text, syms)
+        parsed = (await self._parse([("overlay", rel, text)]))[0] if text is not None else None
+        syms = parsed[1] if parsed else None
+        ws.repo.set_overlay(ws.wt, rel, text, syms, parsed[3] if parsed and len(parsed) > 3 else None)
         # a running language server gets the unsaved text at once, so its diagnostics follow the typing
         spec = self.languages.for_path(rel)
         e = self.pool.entries.get((spec.name, ws.root)) if spec else None
@@ -654,11 +656,11 @@ class CodeService:
         lap("file_text")
         if text is None:
             return None
-        uri = await cl.sync_document(self.abs(ws, rel), text)
-        lap("lsp_sync")
-        pos = {"textDocument": {"uri": uri}, "position": {"line": line - 1, "character": col - 1}}
         timeout = float(self.cfg.get("lsp_timeout", 20))
         try:
+            uri = await cl.sync_document(self.abs(ws, rel), text)
+            lap("lsp_sync")
+            pos = {"textDocument": {"uri": uri}, "position": {"line": line - 1, "character": col - 1}}
             if kind == "definition" and cl.supports("definitionProvider"):
                 res = await cl.request("textDocument/definition", pos, timeout)
                 lap("lsp_request")
@@ -806,6 +808,29 @@ class CodeService:
             rows = [dict(s, path=rel) for s in (await self._parse([("tmp", rel, p["text"])]))[0][1] or []]
             out["source"] = "parse"
 
+        # 0b. Ctrl+B on a declaration: the declaration itself (the IDE shows its usages), from the file's symbols - no
+        # language server (a big project's may be starting, or busy for seconds)
+        if rows is None and kind == "definition" and rel and query:
+            decl = await self._declaration_at(ws, rel, line, col, query)
+            if decl:
+                rows, out["source"] = [decl], "index"
+                lap("declaration")
+        # 0d. Find Usages from our index of references (a language with a reader of them): resolved through imports,
+        # types and their bases - code only, no text matches, no language server to wait for
+        if rows is None and kind == "usages" and rel and query and p.get("lsp", True) is not False and REFS.module_for(rel):
+            r = await ws.repo.ref_usages(ws.wt, rel, line, col, query, limit)
+            lap("refs")
+            if r is not None:
+                rows, out["source"], out["limited"] = r["rows"], "refs", r["limited"]
+
+        # 0c. the usages of a private member: in its own file only - the index's text of that file, not a search of
+        # the whole project by the language server (JDT LS: 9 s for a private field of a big project)
+        if rows is None and kind == "usages" and rel and query and p.get("lsp", True) is not False:
+            local = await self._private_usages(ws, rel, line, col, query)
+            if local is not None:
+                rows, out["source"] = local, "index"
+                lap("private")
+
         # 1. the language server
         if rows is None and rel and spec and kind in ("definition", "implementation", "usages", "hierarchy", "parent", "structure",
                                      "previous", "next", "calls") and p.get("lsp", True):
@@ -834,7 +859,12 @@ class CodeService:
 
         # 2. the index, 3. rg while the index is incomplete
         if rows is None:
-            rows, src, limited = await self._index_query(ws, kind, rel, line, query, p, limit, st["ready"])
+            ok = S.file_mask(p.get("mask")) if kind in ("files", "classes", "symbols") else None
+            # Go to Class / File with a file mask (Ctrl+N's, as Find in Files'): more asked for, those in it kept
+            rows, src, limited = await self._index_query(ws, kind, rel, line, query, p, limit * 20 if ok else limit, st["ready"])
+            if ok:
+                kept = [r for r in rows if ok(r.get("path") or "")]
+                rows, limited = kept[:limit], len(kept) > limit or (limited and len(kept) == limit)
             out["source"], out["limited"] = src, limited
             lap("index")
 
@@ -859,6 +889,47 @@ class CodeService:
         if out["ms"] > 300:
             log.info("slow query %s %s: %s ms %s", out.get("kind"), out.get("query"), out["ms"], out.get("timing"))
         return out
+
+    async def _symbols_of(self, ws: Workspace, rel: str) -> list[dict]:
+        syms = await ws.repo.file_symbols(ws.wt, rel)
+        if syms is None:
+            text = await self.file_text(ws, rel)
+            syms = (await self._parse([("tmp", rel, text or "")]))[0][1] or []
+        return syms
+
+    async def _declaration_at(self, ws: Workspace, rel: str, line: int, col: int, word: str) -> dict | None:
+        """The symbol declared at (line, col) - the caret on a declaration's name - as a definition row."""
+        for s in await self._symbols_of(ws, rel):
+            if s.get("name") == word and s.get("line") == line and s.get("col", 0) <= col <= s.get("col", 0) + len(word):
+                return dict(s, path=rel)
+        return None
+
+    async def _private_usages(self, ws: Workspace, rel: str, line: int, col: int, word: str) -> list[dict] | None:
+        """The usages of a private member the caret names (its declaration, or an unqualified use inside the type that
+        declares it): every whole-word occurrence in the file, classified. None: not such a member - ask the server."""
+        syms = await self._symbols_of(ws, rel)
+        named = [s for s in syms if s.get("name") == word]
+        priv = [s for s in named if s.get("vis") == "private" and s.get("kind") in ("field", "method", "type")]
+        if not priv or len(priv) != len(named):           # an overload or a namesake that others see: the server
+            return None
+        text = await self.file_text(ws, rel)
+        if text is None:
+            return None
+        lines = text.split("\n")
+        cur = lines[line - 1] if 0 < line <= len(lines) else ""
+        before = cur[:max(0, col - 1)]
+        m = re.search(r"([\w$]*)\s*\.\s*[\w$]*$", before)
+        if m and m.group(1) not in ("this", ""):           # other.name: maybe another type's member
+            return None
+        types = {s["name"]: s for s in syms if s.get("kind") == "type"}
+        inside = any((t := types.get(s.get("owner") or "")) is None or t["begin"] <= line <= t["end"] for s in priv)
+        if not inside:
+            return None
+        from nspace.code.index import _scan
+        pat = re.compile(r"(?<![\w$])" + re.escape(word) + r"(?![\w$])")
+        out: list[dict] = []
+        _scan(rel, text, pat, out, LIMIT)
+        return await ws.repo.classify(ws.wt, out, word)
 
     async def _is_method_at(self, ws: Workspace, rel: str, line: int, word: str) -> bool:
         syms = await ws.repo.file_symbols(ws.wt, rel)
@@ -914,8 +985,10 @@ class CodeService:
 
 def group_usages(rows: list[dict]) -> list[dict]:
     """category -> file -> container -> locations (the Find Usages tree)."""
-    order = ["Declaration", "Calls", "Writes", "Reads and other references", "Type references", "References",
-             "Imports and packages", "Comments"]
+    order = ["Declaration", "Calls", "Method references", "Calls through a base type",
+             "Calls of overriding methods", "Writes",
+             "Reads and other references", "Type references", "New instances", "References", "Imports and packages",
+             "Not resolved (the receiver's type is not known)", "Comments"]
     tree: dict[str, dict[str, dict[str, list]]] = {}
     for r in rows:
         tree.setdefault(r.get("category") or "References", {}).setdefault(r.get("path") or r.get("uri") or "?", {}) \

@@ -1,6 +1,6 @@
 // nspace IDE window. Talks to the core over one WebSocket; draws with plain DOM and CodeMirror 6.
 // Startup: nothing but the active tab is read; the tree lists the root of the active project; everything else on demand.
-import { Editor, createMerge, createPreview } from './dist/editor.js';
+import { Editor, createMerge, createPreview, loadLanguage } from './dist/editor.js';
 import { Dock, PluginHost, Screens } from './host.js';
 import { BigView } from './bigview.js';
 import { renderMarkdown, syncScroll } from './md.js';
@@ -608,7 +608,11 @@ dock.register('git.diff', {
       }
       const r = e.target.closest('.row'); if (!r) return;
       // the list is redrawn on a click: the click count says a double click
-      if (e.detail >= 2 || BD.rows[+r.dataset.i]?.dir) bdOpen(+r.dataset.i); else { BD.sel = +r.dataset.i; drawBranchDiff(); }
+      if (e.detail >= 2 || BD.rows[+r.dataset.i]?.dir) bdOpen(+r.dataset.i);
+      else {
+        BD.sel = +r.dataset.i; drawBranchDiff();
+        diffFollow(BD.rows[BD.sel], 'HEAD', { list: BD.rows.filter((x) => !x.dir), pid: BD.pid, base: BD.base, onFile: bdShow });
+      }
     });
     el.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { BD.sel = Math.max(0, Math.min(BD.rows.length - 1, BD.sel + (e.key === 'ArrowDown' ? 1 : -1))); drawBranchDiff(); }
@@ -720,7 +724,9 @@ function renderTabs() {
 async function loadTab(t) {
   if (t.loaded || t.loading) return t.loading;
   t.loading = (async () => {
+    loadLanguage(langOfPath(t.path));          // its grammar meanwhile: drawn with it at once, no lines resized under the user
     const f = await call('read_file', { path: t.path });
+    const languageExt = f.text != null ? await Promise.race([loadLanguage(f.language), new Promise((r) => setTimeout(() => r(null), 300))]) : null;
     t.version = f.version; t.eol = f.eol || '\n'; t.language = f.language; t.readonly = f.readonly; t.project = f.project;
     if (f.big) {                  // gigabytes, or lines of megabytes: read in parts, read-only (bigview.js)
       t.pane.innerHTML = '';
@@ -729,7 +735,7 @@ async function loadTab(t) {
     }
     if (f.binary || f.too_large) { t.pane.innerHTML = `<div class="msg">${f.binary ? 'Binary file' : `Too large (${f.too_large} bytes)`}</div>`; t.loaded = true; return; }
     t.editor = new Editor(t.pane, {
-      doc: f.text, language: f.language, readOnly: !!f.readonly, wrap: isMarkdown(t),     // Markdown: wrapped
+      doc: f.text, language: f.language, languageExt, readOnly: !!f.readonly, wrap: isMarkdown(t),     // Markdown: wrapped
       onChange: () => { t.md?.update(); t.edits = (t.edits || 0) + 1; if (!t.dirty) { t.dirty = true; renderTabs(); } t.sendBuffer(); t.autosave(); },
       onCursor: (c) => { if (S.active === t.path) { showPos(c); reportView(); } },
       onCtrlClick: (pos, t0) => codeJump('definition', pos, t0),
@@ -816,6 +822,7 @@ async function showTab(path, reveal, quiet) {
   if (prev && prev !== t && prev.editor) prev.scrollTop = prev.editor.scroll();
   if (prev && prev !== t && prev.dirty) autosave(prev);
   S.active = path;
+  S.mru = [path, ...(S.mru || []).filter((x) => x !== path)];   // the tabs as they were last shown: Ctrl+Tab, Ctrl+E
   screens.hide();                     // a file is opened: back from a screen to the editors
   host.fire('tab', { path });
   for (const x of S.tabs.values()) x.pane.classList.toggle('on', x === t);
@@ -932,6 +939,7 @@ async function autosaveAll() { await Promise.all([...S.tabs.values()].filter((t)
 
 // files changed by other programs: reload clean tabs when the window gets the focus back
 async function checkDisk() {
+  for (const t of S.tabs.values()) if (t.kind === 'diff') refreshDiff(t);
   const loaded = [...S.tabs.values()].filter((t) => t.kind === 'file' && t.loaded && t.editor);
   if (!loaded.length) return;
   const st = await call('stat', { paths: loaded.map((t) => t.path) });
@@ -1093,6 +1101,7 @@ on['tree.changed'] = (ev) => {
   if (ev.project === S.project) renderLeft();
   renderTabs();
   for (const t of S.tabs.values()) if (t.kind === 'file' && t.editor && t.project === ev.project) refreshBase(t);
+  for (const t of S.tabs.values()) if (t.kind === 'diff' && t.diffPid === ev.project) refreshDiff(t);
 };
 
 // a tab's menu: its file in the project tree, its path or name to the clipboard, its folder in the system's file
@@ -1245,7 +1254,12 @@ async function renderCommit() {
     <div class="commit-bar"><button class="btn" id="commit-rollback" title="Rollback the selected files to HEAD (Ctrl+Alt+Z)">Rollback selected</button><span class="grow"></span><button class="btn pri" id="commit-go">Commit</button></div></div>`;
   $('#commit-msg').value = msg;
   for (const el of document.querySelectorAll('#left-body .row')) {
-    el.onclick = (e) => { if (e.target.tagName !== 'INPUT') commitPick(+el.dataset.i, e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'range' : 'one'); };
+    el.onclick = (e) => {
+      if (e.target.tagName === 'INPUT') return;
+      const how = e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'range' : 'one';
+      commitPick(+el.dataset.i, how);
+      if (how === 'one' && e.detail < 2) diffFollow(rows[+el.dataset.i], null, { list: rows.filter((x) => !x.dir) });
+    };
     el.ondblclick = () => openDiff(rows[+el.dataset.i], null, { list: rows.filter((x) => !x.dir) });
   }
   for (const c of document.querySelectorAll('#left-body .chk')) c.onchange = () => stage([c.dataset.rel], c.checked);
@@ -1384,6 +1398,7 @@ async function openDiff(node, commit, { list = null, at = 'first', replace = nul
     if (list) existing.diffList = list;
     if (onFile) existing.diffOnFile = onFile;
     await showTab(key);
+    await refreshDiff(existing);         // open again: what the file is now (it was the diff of when it first opened)
     if (replace && replace !== key) closeTab(replace);
     if (at === 'last') existing.diff.last(); else if (replace) existing.diff.first();
     return;
@@ -1406,6 +1421,17 @@ async function openDiff(node, commit, { list = null, at = 'first', replace = nul
   await showTab(key);
   if (replace) closeTab(replace);
   setTimeout(() => (at === 'last' ? t.diff.last() : t.diff.first()), 50);
+}
+// a diff of the working tree (its file against HEAD or a branch) shown again as the file is now: after a save, a commit,
+// a checkout (tree.changed), a change by another program (the window's focus back) or opening it again. A diff of a
+// commit does not change; one being edited (its right side) is left as it is.
+async function refreshDiff(t) {
+  if (!t?.diff || t.diffCommit || t.dirty || !t.source?.rel || t.refreshing) return;
+  t.refreshing = true;
+  try {
+    const d = await call('git_diff', { pid: t.diffPid, rel: t.source.rel, commit: null, base: t.diffBase || null });
+    if (S.tabs.get(t.path) === t && !t.dirty) t.diff.setTexts(d.left, d.right);
+  } catch (e) { console.warn('diff refresh', e); } finally { t.refreshing = false; }
 }
 // the change bars of an editor: its file at HEAD (again after a commit, a checkout: tree.changed)
 // ------------------------------------------------------------------------------------------- blame
@@ -1486,6 +1512,17 @@ function refreshBase(t) {
 }
 // F7 / F6 in a diff: the next / previous difference; at the end of the file, as in IDEA, the first press says where the
 // next one goes and the second one goes there (the next file of the change list, or around to the start of this one)
+// a click on a file in a list of changes while a diff from that list is shown: the diff shows that file (as F7 does)
+function diffFollow(node, commit, { list = null, pid = null, base: baseRev = null, onFile = null } = {}) {
+  const t = S.tabs.get(S.active);
+  if (!node || node.dir || t?.kind !== 'diff' || !t.diff) return false;
+  if ((t.diffCommit || null) !== (commit || null) || (t.diffBase || null) !== (baseRev || null) || t.diffPid !== (pid || S.project)) return false;
+  if (t.source?.rel === node.rel) return true;
+  const back = document.activeElement;           // the focus stays in the list: the next click, the arrows
+  openDiff(node, commit, { list, replace: t.dirty ? null : t.path, pid: t.diffPid, base: baseRev, onFile })
+    .then(() => setTimeout(() => { if (back?.isConnected) back.focus({ preventScroll: true }); }, 60)).catch(fail);
+  return true;
+}
 function diffStep(dir) {
   const t = S.tabs.get(S.active);
   if (t?.kind === 'file' && t.editor?.nextChange) {
@@ -1629,7 +1666,7 @@ function picker(opts) {
   const el = document.createElement('div');
   el.className = `popup ${opts.preview ? 'wide' : ''}`;
   el.innerHTML = `<div class="head"><span class="title">${esc(opts.title)}</span><input placeholder="${esc(opts.placeholder || '')}">
-    ${opts.field ? `<input class="field" placeholder="${esc(opts.field.placeholder || '')}" title="${esc(opts.field.title || '')}" style="width:${opts.field.width || 160}px;flex:none">` : ''}
+    ${opts.field ? `<span class="field-box"><input class="field" ${opts.field.history ? 'data-own-keys="Alt+Down"' : ''} placeholder="${esc(opts.field.placeholder || '')}" title="${esc(opts.field.title || '')}" style="width:${opts.field.width || 160}px">${opts.field.history ? '<button class="field-hist" tabindex="-1" title="The masks used before (Alt+↓)">▾</button>' : ''}</span>` : ''}
     ${(opts.options || []).map((o, i) => `<span class="opt ${o.on ? 'on' : ''}" data-o="${i}" title="${esc(o.key || '')}">${esc(o.label)}</span>`).join('')}</div>
     <div class="body ${opts.side ? 'with-side' : ''}">${opts.side ? `<div class="side">${opts.side}</div>` : ''}<div class="list"></div>${opts.preview ? '<div class="preview"></div>' : ''}</div>
     <div class="foot"><span class="info grow"></span><span>${esc(opts.footer || '↑↓ select · Enter open · Esc close')}</span></div>`;
@@ -1706,10 +1743,20 @@ function picker(opts) {
   if (field) {
     field.value = opts.field.value || '';
     field.oninput = () => { opts.field.value = field.value; opts.field.onchange?.(field.value); sel = 0; stale = true; load(); };
-    field.onkeydown = (e) => { if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter', 'Escape'].includes(e.key)) input.onkeydown(e); };
+    // the masks used before, in a list under the field (as IDEA's): a pick puts it in the field, which stays editable
+    const hist = () => {
+      const past = opts.field.history?.() || [];
+      if (!past.length) return toast('No masks used before');
+      contextMenu(past.map((m) => ({ title: m, check: m === field.value, run: () => { field.value = m; field.oninput(); field.focus(); } })), field);
+    };
+    $('.field-hist', el)?.addEventListener('click', () => hist());
+    field.onkeydown = (e) => {
+      if (e.key === 'ArrowDown' && e.altKey && opts.field.history) { e.preventDefault(); hist(); return; }
+      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter', 'Escape'].includes(e.key)) input.onkeydown(e);
+    };
   }
   el.querySelectorAll('.opt').forEach((o) => { o.onclick = () => { const op = opts.options[+o.dataset.o]; op.on = !op.on; o.classList.toggle('on', op.on); load(); input.focus(); }; });
-  overlay(el, () => { prevEd?.destroy(); });
+  overlay(el, () => { prevEd?.destroy(); opts.field?.remember?.(); });
   input.focus();
   input.select();
   if (input.value || opts.allowEmpty) load(); else draw();
@@ -1972,7 +2019,9 @@ function atItself(r, p) {
 async function usagesPopup(p) {
   status('usages…', true);
   const r = await code({ kind: 'usages', file: p.file, line: p.line, col: p.col, project: p.project });
-  const rows = (r.rows || []).filter((x) => (x.path || x.abs_path) && x.category !== 'Declaration' && !atItself(x, p));
+  // the resolved ones only: a reference whose receiver's type is not known stays in Find Usages (Alt+F7)
+  const rows = (r.rows || []).filter((x) => (x.path || x.abs_path) && x.category !== 'Declaration' && !atItself(x, p)
+    && !(x.category || '').startsWith('Not resolved'));
   status(`usages: ${rows.length} · ${sourceTag(r)} · ${r.ms ?? ''} ms`);
   if (!rows.length) return toast(`No usages of “${r.query || p.word}”`);
   if (rows.length === 1) return gotoRow(rows[0]);
@@ -2093,13 +2142,15 @@ async function adjacent(kind) {
 
 function searchClasses(kind = 'classes', title = 'Class') {
   const h = here();
+  const mask = maskField('goto_mask');           // Ctrl+N / Ctrl+Shift+N: one mask, as IDEA's file mask filter
   picker({
     title, placeholder: kind === 'files' ? 'file name' : 'name (CamelCase parts work too)', value: S.lastQuery?.[kind] || '',
+    field: kind === 'symbols' ? undefined : mask,
     preview: (r) => ({ path: rowPath(r), line: r.line || 1, col: r.col || 1 }),
     source: async (q) => {
       if (!q) return [];
       (S.lastQuery ||= {})[kind] = q;
-      const r = await code({ kind, query: q, project: S.project, limit: 200 });
+      const r = await code({ kind, query: q, project: S.project, limit: 200, mask: (kind !== 'symbols' && mask.value.trim()) || undefined });
       return { rows: r.rows || [], info: `${(r.rows || []).length} · ${sourceTag(r)}`, limited: r.limited };
     },
     render: (r, q) => kind === 'files' || !r.name
@@ -2109,12 +2160,27 @@ function searchClasses(kind = 'classes', title = 'Class') {
   });
 }
 
+// a file mask, as IDEA's: `*.java, !*Test.java`; remembered (the settings, under key) until changed, and the masks
+// used before in a list under it (key_history, the last first)
+function maskField(key) {
+  const st = () => (S.snap.settings ||= {});
+  const f = { value: st()[key] || '', placeholder: 'file mask: *.java, !*Test*', width: 190,
+    title: 'File mask: globs split by commas, ! excludes (*.java, !*Test.java); a glob with / is the path\'s (src/**). Alt+↓: the masks used before',
+    onchange: (v) => { st()[key] = v; clearTimeout(S.maskSave); S.maskSave = setTimeout(() => call('settings', { [key]: v }).catch(() => {}), 400); },
+    history: () => st()[`${key}_history`] || [],
+    remember: () => {
+      const v = f.value.trim();
+      if (!v) return;
+      const h = [v, ...f.history().filter((x) => x !== v)].slice(0, 20);
+      st()[`${key}_history`] = h;
+      call('settings', { [`${key}_history`]: h }).catch(() => {});
+    } };
+  return f;
+}
+
 function findInFiles() {
   const opts = [{ label: 'Aa', key: 'match case', on: false }];
-  // the file mask, as IDEA's: `*.java, !*Test.java`; remembered (the settings) until changed
-  const mask = { value: S.snap.settings?.find_mask || '', placeholder: 'file mask: *.java, !*Test*', width: 190,
-    title: 'File mask: globs split by commas, ! excludes (*.java, !*Test.java); a glob with / is the path\'s (src/**)',
-    onchange: (v) => { (S.snap.settings ||= {}).find_mask = v; clearTimeout(S.maskSave); S.maskSave = setTimeout(() => call('settings', { find_mask: v }).catch(() => {}), 400); } };
+  const mask = maskField('find_mask');
   const sel = S.tabs.get(S.active)?.editor?.cursor().selection?.text;
   picker({
     title: 'Find in Files', placeholder: 'text', options: opts, field: mask, value: (sel && !sel.includes('\n') ? sel : S.lastFind) || '',
@@ -2157,12 +2223,19 @@ function openPanel(d) {
 }
 // Ctrl+2: the agent sessions (Claude Code with the nspace hooks): which one voice and ide_* commands go to
 async function recentFiles(switcher = false) {
-  // this project's files (and loose ones), most recent first - only those open in a tab: a closed tab is gone from here
-  const open = [...S.tabs.values()].filter((t) => t.kind === 'file').map((t) => t.path);
-  const rows = (await call('recent', { pid: S.project || null })).filter((r) => open.some((p) => samePath(p, r.path)));
-  const cur = S.active;
-  const list = rows.filter((r) => r.path !== cur);
-  if (cur && S.tabs.get(cur)?.kind === 'file' && visibleTab(S.tabs.get(cur))) list.unshift(rows.find((r) => r.path === cur) || { path: cur, name: base(cur), rel: cur });
+  // this project's tabs (files, loose ones, diffs), most recent first - only the open ones: a closed tab is gone from
+  // here. The order: as they were shown in this window, then (after a restart) the files as the IDE remembers them
+  const tabs = [...S.tabs.values()].filter((t) => (t.kind === 'file' || t.kind === 'diff') && visibleTab(t));
+  const known = await call('recent', { pid: S.project || null });
+  const mru = S.mru || [];
+  const rank = (t) => {
+    const i = mru.indexOf(t.path); if (i >= 0) return i;
+    const j = known.findIndex((r) => samePath(r.path, t.path)); return j >= 0 ? 1e4 + j : 1e6;
+  };
+  const rowOf = (t) => (t.kind === 'diff'
+    ? { path: t.path, name: t.name, rel: t.title || t.path, diff: true }
+    : known.find((r) => samePath(r.path, t.path)) || { path: t.path, name: base(t.path), rel: t.path });
+  const list = tabs.sort((a, b) => (a.path === S.active ? -1 : b.path === S.active ? 1 : rank(a) - rank(b))).map(rowOf);
   const p = picker({
     title: 'Switcher · recent files and panels', allowEmpty: true, initial: switcher && list.length > 1 ? 1 : 0, placeholder: 'filter',
     // a switcher between the panels and the recent files: no field to type in - a digit (or a panel's letter) opens
@@ -2174,8 +2247,8 @@ async function recentFiles(switcher = false) {
       return true;                                       // any other character: nothing (there is no filter)
     },
     source: (q) => camelFilter(q, list, (r) => r.name || base(r.rel), false),
-    render: (r, q) => `${ficon(r.name)}<span class="nm">${hl(r.name, q)}</span><span class="ex">${esc(r.project ? `${r.project} — ${r.rel}` : r.rel)}</span>`,
-    accept: (r) => openFile(r.path),
+    render: (r, q) => `${ficon(r.name)}<span class="nm">${hl(r.name, q)}${r.diff ? ' <span class="mut">diff</span>' : ''}</span><span class="ex">${esc(r.project ? `${r.project} — ${r.rel}` : r.rel)}</span>`,
+    accept: (r) => (r.diff ? showTab(r.path) : openFile(r.path)),
     footer: switcher ? 'Tab next · Shift+Tab previous · a digit: that panel · release Ctrl to open' : '↑↓ Enter: a file · a digit: that panel · Esc close',
     side: true ? switcherPanels().map((x) => `<div class="pn ${x.has && !x.has() ? 'off' : ''}" data-d="${x.digit}"><b>${x.digit}</b>${esc(x.title)}</div>`).join('') : '',
   });
@@ -2331,6 +2404,7 @@ async function gitHistory(path, opts = {}) {
         if (e.detail >= 2 && !f.dir) { openDiff(f, range ? range.head : rows[sel].hash, { list: frows.filter((x) => !x.dir), pid, base: range?.base, onFile: fshow }); return; }
         if (f.dir) { fcollapsed.has(f.rel) ? fcollapsed.delete(f.rel) : fcollapsed.add(f.rel); }
         drawFiles(true);
+        if (!f.dir) diffFollow(f, range ? range.head : rows[sel].hash, { list: frows.filter((x) => !x.dir), pid, base: range?.base, onFile: fshow });
       };
     });
     if (on) ensureVisible(files.querySelector('.row.sel'));
@@ -3381,6 +3455,8 @@ window.addEventListener('keydown', (e) => {
   if (k === 'Alt+C' && $('.popup .opt')) { $('.popup .opt').click(); e.preventDefault(); return; }
   const a = KEYMAP.get(k);
   if (!a) return;
+  // an element that takes the key itself (the file mask's Alt+↓: its history), not the action of the key
+  if (document.activeElement?.dataset?.ownKeys?.split(' ').includes(k)) return;
   if (!$('#overlay').classList.contains('hidden') && !['find-action'].includes(a.id) && $('#overlay').contains(document.activeElement) && !e.ctrlKey && !e.altKey) return;
   e.preventDefault(); e.stopPropagation();
   try { const r = a.run(); if (r && r.catch) r.catch(fail); } catch (err) { fail(err); }
@@ -3607,9 +3683,16 @@ function about() {
   el.className = 'popup';
   el.innerHTML = `<div class="dialog about"><img src="/assets/icon.png" width="64" height="64"><div><b>nspace IDE</b><br>
     <span class="mut">Projects, code navigation (LSP and the shared index), git, the visualizer and voice with Claude Code sessions.</span><br>
-    <span class="mut">Service: ${esc(S.svc?.state || 'off')}${S.svc?.url ? ` · ${esc(S.svc.url)}` : ''}</span></div>
+    <span class="mut">Service: ${esc(S.svc?.state || 'off')}${S.svc?.url ? ` · ${esc(S.svc.url)}` : ''}</span><br>
+    <span class="ver">IDE …</span></div>
     <div class="btns"><button class="btn pri">OK</button></div></div>`;
   overlay(el);
+  // the version: which commit this IDE and the service run (a bug report says it)
+  call('version').then((v) => {
+    const e = $('.ver', el); if (!e) return;
+    e.innerHTML = `IDE ${esc(v.ide.text)}${v.service ? `<br>Service ${esc(v.service.text)}` : ''}`;
+    e.title = `build ${v.ide.build}${v.service?.build ? ` · service build ${v.service.build}` : ''}`;
+  }).catch(() => {});
   const b = $('button', el);
   b.onclick = () => closePopup();
   b.focus();
@@ -3869,7 +3952,7 @@ async function start() {
   dock.restore(snap.settings?.layout);
   showService(snap.service || { state: 'off' });
   if (snap.service?.state === 'connected') checkSecrets();
-  if (snap.service?.state === 'connected') host.loadAll().catch(fail);
+  const plugins0 = host.loadAll().catch(fail).finally(() => dock.settle());   // also while the service starts: the plugins' parts from the last start, in place at once
   if (snap.service?.state === 'connected') refreshProblems();         // the light: what is wrong already
   $('#st-voice').onclick = () => voiceToggle();
   $('#st-voice-x').onclick = (e) => { e.stopPropagation(); voiceCancel(); };
@@ -3886,6 +3969,8 @@ async function start() {
   if (snap.active_tab && S.tabs.has(snap.active_tab)) await showTab(snap.active_tab);
   // the window is usable now; the tree and the branch come right after
   document.body.dataset.ready = '1';
+  // shown when its plugins' parts (menus, tabs, panels) are in from the last start: the first frame is the final layout
+  Promise.race([plugins0, new Promise((r) => setTimeout(r, 250))]).then(() => document.documentElement.classList.remove('starting'));
   setTimeout(loadRecentProjects, 0);
   window.__ideReady = performance.now() - T0;
   performance.mark('nspace-ready');

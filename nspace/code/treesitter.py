@@ -153,16 +153,33 @@ def _simple(ext: str, text: str) -> list[dict]:
     return rows
 
 
+def _ext(path: str) -> str:
+    return ("." + path.rsplit(".", 1)[-1].lower()) if "." in path.rsplit("/", 1)[-1] else ""
+
+
 def symbols(path: str, text: str) -> list[dict]:
-    ext = ("." + path.rsplit(".", 1)[-1].lower()) if "." in path.rsplit("/", 1)[-1] else ""
+    return symbols_refs(path, text)[0]
+
+
+def symbols_refs(path: str, text: str) -> tuple[list[dict], dict | None]:
+    """The declarations of a file and, for Java, what its code refers to (nspace.code.javarefs) - one parse."""
+    ext = _ext(path)
     if ext in TEXT_PARSERS:                     # languages read without a grammar (TLA+)
-        return importlib.import_module(TEXT_PARSERS[ext]).symbols(text)
+        return importlib.import_module(TEXT_PARSERS[ext]).symbols(text), None
     parser = _parser(ext)
     if parser is None:
-        return _simple(ext, text) if ext in SIMPLE else []
+        return (_simple(ext, text) if ext in SIMPLE else []), None
     data = text.encode("utf-8")
-    lines = data.split(b"\n")
     root = parser.parse(data).root_node
+    refs = None
+    if ext == ".java":
+        from nspace.code.javarefs import extract_tree
+        refs = extract_tree(root, data)
+    return _symbols(ext, root, data), refs
+
+
+def _symbols(ext: str, root, data: bytes) -> list[dict]:
+    lines = data.split(b"\n")
     rows = []
     stack = [(root, [], "")]
     while stack:
@@ -203,15 +220,20 @@ def symbols(path: str, text: str) -> list[dict]:
     return rows
 
 
-def parse_many(items: list[tuple[str, str, str]]) -> list[tuple[str, list[dict] | None, str | None]]:
-    """[(oid, path, text)] -> [(oid, symbols, error)]. Runs in a worker process."""
+def parse_many(items: list[tuple[str, str, str]]) -> list[tuple[str, list[dict] | None, str | None, dict | None]]:
+    """[(oid, path, text)] -> [(oid, symbols, error, refs)]; refs: a Java file's (nspace.code.javarefs), else None.
+    Runs in a worker process."""
     out = []
     for oid, path, text in items:
         try:
-            out.append((oid, symbols(path, text), None))
+            out.append((oid, *_pair(symbols_refs(path, text))))
         except Exception as e:  # noqa: BLE001
-            out.append((oid, None, f"{type(e).__name__}: {e}"))
+            out.append((oid, None, f"{type(e).__name__}: {e}", None))
     return out
+
+
+def _pair(sr):
+    return sr[0], None, sr[1]
 
 
 # ---------------------------------------------------------------------------------------------- usages

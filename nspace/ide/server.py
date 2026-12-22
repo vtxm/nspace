@@ -29,7 +29,7 @@ METHODS = {
     "activate_tab", "recent", "navigate", "cursor", "list_dir", "tree_status", "commit_tree", "git_log",
     "git_commit_files", "git_diff", "git_base", "git_stage", "git_rollback", "git_commit", "git_branch", "git_branches", "git_checkout", "switch_worktree", "git_worktree_new", "git_default_branch", "git_merge_base", "languages", "language_choose", "language_custom", "secrets_list", "secret_set", "secret_delete", "secrets_log", "schedules", "schedule_runs", "schedule_run_get", "schedule_run_now", "schedule_enable", "problems", "problem_dismiss", "open_url", "code", "view_result", "speech_install",
     "complete", "hover", "highlight", "diagnostics", "buffer", "agent_sessions", "set_agent_session", "voice_session", "git_blame", "voice_toggle", "voice_cancel", "speech_stop", "show_in_folder",
-    "voice_status", "recent_projects", "forget_recent", "browse", "stop_service",
+    "voice_status", "version", "recent_projects", "forget_recent", "browse", "stop_service",
     "plugin_ui", "plugin_rpc", "tool_call", "plugin_log", "agent_send",
     "big_open", "big_lines", "big_search", "big_find", "big_close",
     "notes", "note_new", "note_message", "note_edit", "note_drop", "note_delete", "note_status", "note_severity", "notes_send", "note_voice_start", "note_voice_stop",
@@ -121,14 +121,35 @@ class IdeServer:
 
     async def plugin_file(self, req):
         """A plugin's window files (ui.js, its modules, assets), from the service: same origin for the window,
-        so `import()` and relative imports work. /plugins/<name>@<version>/<path>"""
+        so `import()` and relative imports work. /plugins/<name>@<version>/<path>.
+        Each is kept (the path has the plugin's version): at the next start, while the service starts, the window
+        loads its plugins' parts from these at once."""
+        import mimetypes
+        tail = req.match_info["tail"]
+        root = (self.core.dir / "plugin_files").resolve()
+        kept = (root / tail).resolve()
+        if not kept.is_relative_to(root) or kept == root:
+            raise web.HTTPNotFound()
         svc = self.core.service
         if not svc or not svc.connected or not svc.session:
-            raise web.HTTPServiceUnavailable(text="the nspace service is not connected")
-        async with svc.session.get(f"{svc.url}/api/ui/plugins/{req.match_info['tail']}") as r:
+            if kept.is_file():
+                ctype = mimetypes.guess_type(kept.name)[0] or "application/octet-stream"
+                if kept.suffix in (".js", ".mjs"):
+                    ctype = "text/javascript"
+                return web.Response(body=kept.read_bytes(), headers={"Content-Type": ctype, "Cache-Control": "no-cache"})
+            try:
+                svc = await self.core.service_ready()
+            except RuntimeError:
+                raise web.HTTPServiceUnavailable(text="the nspace service is not connected") from None
+        async with svc.session.get(f"{svc.url}/api/ui/plugins/{tail}") as r:
             if r.status != 200:
                 raise web.HTTPNotFound()
             body = await r.read()
+            try:
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                kept.write_bytes(body)
+            except OSError:
+                pass
             return web.Response(body=body, headers={"Content-Type": r.headers.get("Content-Type", "application/octet-stream"),
                                                     "Cache-Control": "no-cache"})
 

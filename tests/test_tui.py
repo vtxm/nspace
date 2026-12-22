@@ -131,6 +131,56 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(type(app.screen).__name__, "Picker")
             self.assertIn("Branches", app.screen.title_)
 
+    async def test_a_file_mask_with_the_masks_used_before(self):
+        """Ctrl+Shift+F and Ctrl+N: a file mask beside the query, as the window's; the masks used before in a list under
+        it (Alt+Down), the field editable; Go to Class has its own."""
+        from textual.widgets import Input, OptionList
+        app = await self.app()
+        sent = []
+
+        async def code(p):
+            sent.append(p)
+            return {"rows": [], "source": "index"}
+        self.core.code = code
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause(0.2)
+            for mask in ("*.txt", "*.java, !*Test*"):
+                app.action_find_text()
+                await pilot.pause(0.2)
+                await pilot.press(*"int")
+                app.screen.query_one("#mask", Input).value = mask
+                await pilot.pause(0.3)
+                self.assertEqual(sent[-1]["mask"], mask)
+                await pilot.press("escape")
+                await pilot.pause(0.2)
+            app.action_find_text()
+            await pilot.pause(0.2)
+            pk = app.screen
+            await pilot.press(*"int")
+            self.assertEqual(pk.query_one("#mask", Input).value, "*.java, !*Test*")      # the last one stays
+            pk.query_one("#mask", Input).focus()
+            await pilot.press("alt+down")
+            await pilot.pause(0.2)
+            hl = pk.query_one("#mask-hist", OptionList)
+            self.assertTrue(hl.has_class("open"))
+            self.assertEqual([str(hl.get_option_at_index(i).prompt) for i in range(hl.option_count)], ["*.java, !*Test*", "*.txt"])
+            await pilot.press("down")
+            await pilot.press("enter")
+            await pilot.pause(0.3)
+            self.assertIs(app.screen, pk)                                                 # a pick: the picker stays
+            self.assertEqual(pk.query_one("#mask", Input).value, "*.txt")
+            self.assertEqual(sent[-1]["mask"], "*.txt")
+            await pilot.press("escape")
+            await pilot.pause(0.2)
+            # Go to Class: its own mask, sent with the query
+            app.action_classes()
+            await pilot.pause(0.2)
+            self.assertEqual(app.screen.query_one("#mask", Input).value, "")
+            app.screen.query_one("#mask", Input).value = "*.kt"
+            await pilot.press(*"A")
+            await pilot.pause(0.3)
+            self.assertEqual((sent[-1]["kind"], sent[-1]["mask"]), ("classes", "*.kt"))
+
     async def test_find_replace_comment_bookmarks(self):
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
@@ -212,6 +262,18 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.2)
             self.assertIsInstance(app.screen, Switcher)
             self.assertEqual([r["name"] for r in app.screen.rows], ["B.txt"])
+            await pilot.press("escape")
+            # a diff's tab is a tab as any other: among them as last shown, Enter goes back to it
+            (self.repo / "A.java").write_text("class A { int z; }\n")
+            await app.open_diff("A.java")
+            await pilot.pause(0.2)
+            await app.show_tab(str(self.repo / "B.txt"))
+            await pilot.press("ctrl+e")
+            await pilot.pause(0.2)
+            self.assertEqual([r["name"] for r in app.screen.rows], ["B.txt", "A.java (diff)"])
+            await pilot.press("enter")                                          # the second: the one before
+            await pilot.pause(0.2)
+            self.assertEqual(app.active, "diff:work:A.java")
 
     async def test_markdown_preview_beside_the_editor_scrolled_together(self):
         """Ctrl+P on a .md file: the rendered text beside the editor; the editor wraps Markdown; scrolling one scrolls
@@ -409,6 +471,25 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             app.commit_click(type("E", (), {"ctrl": True, "shift": False, "screen_x": 1, "screen_y": 9})())
             await app.commit_selected(rows["src/N.java"])
             self.assertEqual(app.picked_files(), ["src/A.java", "src/B.java"])
+            # a click with no diff shown only picks; with a diff of the working tree shown, it shows that file's
+            ys = iter(range(20, 40))                                     # each its own place: no double click
+            plain = lambda: type("E", (), {"ctrl": False, "shift": False, "screen_x": 1, "screen_y": next(ys)})()  # noqa: E731
+            active = app.active
+            app.commit_click(plain())
+            await app.commit_selected(rows["src/B.java"])
+            self.assertEqual(app.active, active)
+            await app.commit_open_diff("src/A.java")
+            self.assertEqual(app.active, "diff:work:src/A.java")
+            app.commit_click(plain())
+            await app.commit_selected(rows["src/B.java"])
+            await pilot.pause(0.1)
+            self.assertEqual(app.active, "diff:work:src/B.java")
+            self.assertIs(app.focused, tree)                               # the next click, the arrows: still here
+            app.commit_click(plain())
+            await app.commit_selected(rows["src/A.java"])
+            app.commit_click(type("E", (), {"ctrl": True, "shift": False, "screen_x": 1, "screen_y": next(ys)})())
+            await app.commit_selected(rows["src/B.java"])
+            self.assertEqual(app.picked_files(), ["src/A.java", "src/B.java"])
             # Rollback selected: a window lists the files; Rollback puts them back to HEAD, the editor too
             await pilot.click("#commit-rollback")
             await pilot.pause(0.2)
@@ -545,10 +626,12 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         async def notes(pid):
-            return {"code": [dict(t) for t in store["code"]], "review": [], "branch": "main", "root": str(self.repo)}
+            return {"code": [dict(t) for t in store["code"]], "review": [dict(t) for t in store["review"]],
+                    "branch": "main", "root": str(self.repo)}
 
-        async def note_new(pid, path, line, end_line, text, selection=None, rev=None, side=None, kind="code"):
-            calls.append(("new", os.path.basename(path), line, end_line, side))
+        async def note_new(pid, path, line, end_line, text, selection=None, rev=None, side=None, kind="code",
+                           review_of=None):
+            calls.append(("new", os.path.basename(path), line, end_line, side) + ((review_of,) if review_of else ()))
             t = {"id": f"t{len(store['code'])}", "kind": "code", "status": "open", "pending": 1, "sent": 0,
                  "anchor": {"file": os.path.relpath(path, self.repo).replace("\\", "/"), "path": path,
                             "start": {"line": line - 1}, "end": {"line": (end_line or line) - 1}, "side": side},
@@ -623,6 +706,24 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(v, NotesView)
             self.assertEqual((v.tab, [t["id"] for t in v.rows]), ("pending", ["t0"]))
             self.assertEqual(v.ns_context()["selected_note"], "t0")
+            # what waits is sent from any tab, the button saying what goes where; the user stays on their tab
+            sent = []
+
+            async def notes_send(pid, kind="code"):
+                sent.append(kind)
+                return {"sent": 1, "session": "s"}
+            self.core.notes_send = notes_send
+            v.set_tab("notes")
+            await pilot.pause(0.1)
+            b = v.query_one("#cn-send-code")
+            self.assertTrue(v.query_one("#cn-bottom").display and b.display)
+            self.assertEqual(str(b.label), "Send code notes (1) → agent")
+            self.assertFalse(v.query_one("#cn-send-review").display)            # no review answers wait
+            await pilot.click(b)
+            await pilot.pause(0.3)
+            self.assertEqual((sent, v.tab), (["code"], "notes"))
+            v.set_tab("pending")
+            await pilot.pause(0.1)
             v.query_one("#cn-list").focus()
             await pilot.press("enter")
             await pilot.pause(0.3)
@@ -696,6 +797,51 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.1)
             self.assertEqual((v.tab, v.current()["id"]), ("notes", sel))
             store["code"][:] = [t for t in store["code"] if t["id"] != "tx"]
+            # "для review notes нажимаю кнопочку, завожу code note": D on a review note - a new code note about it, at
+            # its place, the comment shown; added, it is linked
+            store["review"].append({"id": "r1", "kind": "review", "number": 2, "status": "new", "pending": 0, "sent": 1,
+                                    "anchor": {"file": "src/A.java", "path": str(self.repo / "src/A.java"),
+                                               "start": {"line": 1}, "end": {"line": 1}},
+                                    "messages": [{"id": 1, "role": "reviewer", "author": "rev", "text": "y must be final"}]})
+            await app.notes_load()
+            v.set_tab("review")
+            await pilot.pause(0.1)
+            v.query_one("#cn-list").focus()
+            await pilot.press("d")
+            await pilot.pause(0.3)
+            self.assertIsInstance(app.screen, NoteScreen)
+            box = app.screen.query_one(NoteBox)
+            self.assertEqual(box.place["review_of"], "r1")
+            self.assertIn("New code note about a review comment", str(box.query_one("#nw-head").render()))
+            self.assertIn("rev: y must be final", str(box.query_one("#nw-code").render()))
+            box.query_one("#nw-new").text = "is he right?"
+            await pilot.press("ctrl+s")
+            for _ in range(40):
+                if calls[-1][-1] == "r1":
+                    break
+                await pilot.pause(0.05)
+            self.assertEqual(calls[-1], ("new", "A.java", 2, 2, None, "r1"))
+            note = store["code"][-1]
+            note["review_of"], note["review_number"] = "r1", 2
+            store["review"][0]["code_notes"] = [note["id"]]
+            await app.notes_load()
+            await pilot.pause(0.3)
+            if isinstance(app.screen, NoteScreen):
+                app.screen.dismiss(None)
+                await pilot.pause(0.1)
+            v.set_tab("review")
+            await pilot.pause(0.1)
+            self.assertIn("✎1", v.query_one("#cn-list").get_option_at_index(0).prompt.plain)
+            v.query_one("#cn-list").focus()
+            await pilot.press("d")                                      # again: its code note, not a new one
+            await pilot.pause(0.3)
+            self.assertEqual(app.screen.query_one(NoteBox).thread_id, note["id"])
+            self.assertIn("↳ review #2", str(app.screen.query_one("#nw-head").render()))
+            app.screen.dismiss(None)
+            await pilot.pause(0.1)
+            store["code"][:] = store["code"][:1]
+            store["review"].clear()
+            await app.notes_load()
             store["code"][0].update(pending=1, sent=0, status="new")          # pending again, as the rest expects
             store["code"][0]["messages"][0]["draft"] = True
             await app.notes_load()
@@ -833,6 +979,30 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
                          "session": "Fix the flaky test", "subject": "x"}).plain
         for part in ("IGNITE-12345-a-very-long-branch-name", "⧉ worktree wt1", "✦ Fix the flaky test"):
             self.assertIn(part, t)
+
+    async def test_an_open_working_diff_follows_the_file(self):
+        """A working tree's diff already open shows the file as it is now: opened again, or the tree changed (a save,
+        a commit, a checkout) - it was the diff of when it first opened."""
+        r = self.repo
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await app.open_diff("src/A.java")
+            await pilot.pause(0.2)
+            v = app.tabs[app.active].widget
+            text = lambda: "\n".join(row[0] for row in v.rows)          # noqa: E731
+            self.assertNotIn("second edit", text())
+            (r / "src/A.java").write_text((r / "src/A.java").read_text() + "// second edit\n")
+            await app.open_diff("src/A.java")                              # opened again
+            await pilot.pause(0.2)
+            self.assertIn("second edit", text())
+            (r / "src/A.java").write_text((r / "src/A.java").read_text() + "// third edit\n")
+            app.on_core("tree.changed", {"project": app.project})         # a save, a commit, a checkout
+            for _ in range(40):
+                if "third edit" in text():
+                    break
+                await pilot.pause(0.05)
+            self.assertIn("third edit", text())
+            self.assertIs(app.tabs[app.active].widget, v)                  # the same view, not a new tab
 
     async def test_a_diff_with_a_branch_as_a_pull_request(self):
         """Ctrl+Q, D: a branch chosen, the files a pull request into it would bring - not what main changed since -
@@ -1831,8 +2001,10 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.tabs[app.active].dirty)
             # F1: the keys; Esc closes
             await pilot.press("f1")
-            await pilot.pause(0.1)
+            await pilot.pause(0.3)
             self.assertIsInstance(app.screen, KeyWindow)
+            from nspace import __version__
+            self.assertTrue(app.screen.rows.plain.lstrip().startswith(f"IDE {__version__}"))   # which code runs
             await pilot.press("escape")
             # the project tree keeps its open folders and the selected row
             app.action_toggle_tree("project")
@@ -2040,3 +2212,70 @@ class NoFreezeTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIsInstance(app.screen, Prompt)
         finally:
             shutil.rmtree(tmp, True)
+
+
+class DiffViewScrollTest(unittest.IsolatedAsyncioTestCase):
+    async def test_long_lines_scroll_sideways(self):
+        """"в режиме дифа отсутствует нижний скролл": a long line - a horizontal scrollbar, Left / Right move along it."""
+        from textual.app import App
+
+        from nspace.ide.tui_notes import DiffView, diff_rows
+
+        class A(App):
+            def compose(self):
+                rows, h = diff_rows("a\n" + "x " * 200 + "\nb\n", "a\n" + "x " * 200 + "END\nb\n", "old", "new")
+                yield DiffView(rows, h, id="d")
+        app = A()
+        async with app.run_test(size=(80, 20)) as pilot:
+            await pilot.pause(0.2)
+            d = app.query_one("#d", DiffView)
+            d.focus()
+            self.assertGreater(d.max_scroll_x, 300)
+            self.assertTrue(d.show_horizontal_scrollbar)
+            await pilot.press("right", "right")
+            await pilot.pause(0.1)
+            self.assertEqual(d.scroll_x, 16)
+            await pilot.press("left")
+            await pilot.pause(0.1)
+            self.assertEqual(d.scroll_x, 8)
+
+
+class DiffRulerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_changes_are_on_the_vertical_scrollbar(self):
+        """"на скролл-баре вертикальном цветом должны быть отражены места изменений": a change near the top (blue), an
+        added line near the end (green) - their colors on the scrollbar's track at their places, the thumb on top."""
+        from textual.app import App
+
+        from nspace.ide.tui_notes import RULER, DiffView, diff_rows
+
+        old = [f"line {i}" for i in range(200)]
+        new = list(old)
+        new[5] = "changed"
+        new.insert(190, "added")
+
+        class A(App):
+            def compose(self):
+                rows, h = diff_rows("\n".join(old), "\n".join(new), "old", "new")
+                yield DiffView(rows, h, id="d")
+        app = A()
+        async with app.run_test(size=(80, 12)) as pilot:
+            await pilot.pause(0.2)
+            d = app.query_one("#d", DiffView)
+            bar = d.vertical_scrollbar
+            self.assertTrue(d.show_vertical_scrollbar)
+            from rich.console import Console
+
+            def colors():
+                con = Console(width=1, height=bar.size.height, color_system="truecolor")
+                segs = list(con.render(bar.render(), con.options.update(height=bar.size.height, width=1)))
+                return [x.style.bgcolor.get_truecolor().hex if x.style and x.style.bgcolor else None
+                        for x in segs if x.text and x.text != "\n"]
+            # at the top the thumb is over the change: the addition below is seen; at the end, the other way
+            top = colors()
+            self.assertIn(RULER["add"], top)
+            self.assertIsNone(top[0])                                     # the thumb, not painted over
+            d.scroll_to(y=d.max_scroll_y, animate=False)
+            await pilot.pause(0.1)
+            end = colors()
+            self.assertIn(RULER["mod"], end)
+            self.assertNotIn(RULER["add"], end[:3])

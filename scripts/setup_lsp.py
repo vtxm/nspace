@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", choices=["java", "kotlin", "tla"])
     ap.add_argument("--update", action="store_true", help="Kotlin LSP: the current release even when one is there")
     a = ap.parse_args(argv)
-    print("rg:", shutil.which("rg") or "not found (text search falls back to git grep; install ripgrep)")
+    print("rg:", paths.tool("rg") or "not found (text search falls back to git grep; install ripgrep)")
     if a.only in (None, "java"):
         setup_jdk(a.check)
         setup_java(a.check)

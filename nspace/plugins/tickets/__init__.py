@@ -64,6 +64,8 @@ DEFAULTS = {
     # empty: Claude Code in the desktop app (session_link)
     "session_url": "",
     "ci_failed": ["failed", "failure", "error", "red"],
+    "ci_running": ["running", "pending", "in_progress", "queued", "started", "yellow", "building"],
+    "ci_passed": ["success", "succeeded", "passed", "pass", "ok", "green", "completed"],
     "font_size": 14,        # the Tickets screen's font, px (Settings -> Appearance or Ctrl+wheel over it overrides it)
 }
 
@@ -394,7 +396,11 @@ def setup(ctx):
             queue = {}
             for r in c.execute(f"SELECT * FROM attention_queue WHERE status = 'open' AND ticket_key IN ({ph}) ORDER BY pos", ks):
                 queue.setdefault(r["ticket_key"], []).append(dict(r))
+            for r in c.execute(f"SELECT ticket_key, id, state, ci_state FROM prs WHERE ticket_key IN ({ph})"
+                               " ORDER BY updated_at DESC", ks):
+                prs_of.setdefault(r["ticket_key"], []).append(dict(r))
             return keys, tickets, state, queue
+        prs_of: dict[str, list[dict]] = {}
         keys, tickets, state, queue = await db.aread(q)
         if not keys:
             return []
@@ -407,8 +413,28 @@ def setup(ctx):
                 if r["source"] not in seen:
                     seen.add(r["source"])
                     uniq.append(r)
-            out.append(card_of(t, st, uniq, queue.get(k) or [], mine))
+            out.append({**card_of(t, st, uniq, queue.get(k) or [], mine), "ci": ci_of(prs_of.get(k) or [])})
         return out
+
+    def ci_kind(state) -> str | None:
+        """A CI state as one of failed / running / passed (the config's lists), or None: another word, shown as is."""
+        v = str(state or "").lower()
+        for kind in ("failed", "running", "passed"):
+            if v in {str(x).lower() for x in ctx.config.get(f"ci_{kind}") or []}:
+                return kind
+        return None
+
+    def ci_of(prs: list[dict]) -> dict | None:
+        """The CI of a ticket's pull requests, for its card: the worst of the open ones (all of them if none is
+        open) - failed, then running, then passed; per pull request too."""
+        with_ci = [p for p in prs if p.get("ci_state")]
+        if not with_ci:
+            return None
+        live = [p for p in with_ci if str(p.get("state") or "open").lower() in ("open", "opened", "draft")] or with_ci
+        rank = {"failed": 0, None: 1, "running": 2, "passed": 3}
+        worst = min(live, key=lambda p: rank[ci_kind(p["ci_state"])])
+        return {"state": worst["ci_state"], "kind": ci_kind(worst["ci_state"]),
+                "prs": [{"id": p["id"], "state": p["ci_state"], "kind": ci_kind(p["ci_state"])} for p in live]}
 
     def card_of(t: dict, st: dict, reasons: list[dict], queue: list[dict], mine: list[str]) -> dict:
         data = _j(t.get("data"), {}) or {}
@@ -551,8 +577,9 @@ def setup(ctx):
         who = pmap.get(str(card.get("assignee") or "").lower()) or {}
         return {**card, "assignee_name": who.get("name") or card.get("assignee"),
                 "reviewers": reviewers_of(data, prs, pmap, mine), "fields": chips(card, cfg["fields"], "modal"), "actions": actions_for(card, cfg["actions"], "modal"),
-                "prs": [{k: p.get(k) for k in ("id", "title", "state", "url", "ci_state", "review_state", "author", "branch")}
-                        for p in prs],
+                "prs": [{**{k: p.get(k) for k in ("id", "title", "state", "url", "ci_state", "review_state", "author", "branch")},
+                         "ci_kind": ci_kind(p.get("ci_state"))} for p in prs],
+                "ci": ci_of(prs),
                 "sessions": sessions, "queue": [{**q, "actions": _j(q.get("actions"), [])} for q in queue],
                 "substatuses": cfg["substatuses"], "history": history,
                 "autofix_session": afs.get("autofix_session"), "autofix_log": aflog,

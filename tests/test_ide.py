@@ -425,7 +425,7 @@ class _Voice:  # voice and typing through the service: run as part of CoreTest (
                 if made:
                     break
                 await asyncio.sleep(0.02)
-            self.assertEqual(made[0][1:5] + made[0][-1:], (f, 2, 2, "why x", "review"))
+            self.assertEqual(made[0][1:5] + made[0][-2:], (f, 2, 2, "why x", "review", None))   # kind, review_of
             self.assertEqual(c.voice["state"], "idle")
             self.assertEqual((await c.complete(f, 1, 1))["items"][0]["label"], "helper")    # typing help passes through
             fake.push("code.diagnostics", {"path": f, "items": [{"line": 1, "message": "m"}]})
@@ -578,6 +578,177 @@ class StartupSpeedTest(unittest.TestCase):
         finally:
             proc.terminate()
             proc.wait(5)
+
+
+class RealRestartTest(unittest.TestCase):
+    """A restart as the user's: the setup step on (the other tests turn it off) and the service started by the IDE
+    (the other tests run an editor only). The window's page is served at once; the service answers soon after; the
+    setup (language servers, ripgrep, a JDK...) does not run again - it ran for this code already."""
+
+    def test_restart_is_fast_and_does_not_install_again(self):
+        import socket
+        import urllib.request
+
+        from nspace import build_id
+        home = Path(tempfile.mkdtemp(prefix="nspace-restart-"))
+        self.addCleanup(shutil.rmtree, home, True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        (home / "config.toml").write_text(f"[service]\nport = {port}\n")
+        (home / "data").mkdir()
+        (home / "data" / "setup.stamp").write_text(json.dumps({"build": build_id(), "done": True}))
+        proj = home / "proj"
+        proj.mkdir()
+        (proj / "README.md").write_text("hi\n")
+        env = {k: v for k, v in os.environ.items() if k not in ("NSPACE_NO_SETUP", "NSPACE_IDE_NO_SERVICE")}
+        env.update(NSPACE_HOME=str(home), NSPACE_CONFIG=str(home / "config.toml"),
+                   CLAUDE_CONFIG_DIR=str(home / "claude"))
+        t0 = time.perf_counter()
+        proc = subprocess.Popen([sys.executable, "-m", "nspace", "ide", "--serve", str(proj)], cwd=ROOT, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(proc.stdout.close)
+        pid = None
+        try:
+            url = proc.stdout.readline().strip()
+            ready = (time.perf_counter() - t0) * 1000
+            self.assertTrue(url.startswith("http://127.0.0.1:"), url)
+            svc = None
+            while time.perf_counter() - t0 < 15:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as r:
+                        pid = json.load(r).get("pid")
+                    svc = (time.perf_counter() - t0) * 1000
+                    break
+                except OSError:
+                    time.sleep(0.02)
+            print(f"\n  restart: the window's page after {ready:.0f} ms, the service it started answers after "
+                  f"{svc and round(svc)} ms")
+            self.assertLess(ready, 1000, f"the IDE served its page after {ready:.0f} ms")
+            self.assertIsNotNone(svc, "the service did not answer in 15 s")
+            self.assertLess(svc, 3000, f"the service answered after {svc:.0f} ms")
+            self.assertFalse((home / "logs" / "setup.log").exists(), "the setup ran again at a restart")
+        finally:
+            proc.terminate()
+            proc.wait(5)
+            if pid:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)] if os.name == "nt" else ["kill", str(pid)],
+                               capture_output=True)
+
+    @pytest.mark.slow
+    @unittest.skipUnless(HAVE_PW, "needs playwright with chromium")
+    def test_the_window_does_not_move_at_a_cold_restart(self):
+        """IDE and service both stopped, then started: the window shows the last layout - the plugins' panels, menus
+        and tabs in place from the first frame shown (kept from the last start), nothing moves when the service comes."""
+        import socket
+        import urllib.request
+
+        from playwright.sync_api import sync_playwright
+
+        from nspace import build_id
+        home = Path(tempfile.mkdtemp(prefix="nspace-cold-"))
+        self.addCleanup(shutil.rmtree, home, True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        (home / "config.toml").write_text(f"[service]\nport = {port}\n")
+        (home / "data").mkdir()
+        (home / "data" / "setup.stamp").write_text(json.dumps({"build": build_id(), "done": True}))
+        proj = home / "proj"
+        proj.mkdir()
+        (proj / "README.md").write_text("# A project\n\n" + "Words that wrap in a narrow editor, " * 12 + "\n" * 2 + "## More\n")
+        env = {k: v for k, v in os.environ.items() if k != "NSPACE_IDE_NO_SERVICE"}
+        env.update(NSPACE_HOME=str(home), NSPACE_CONFIG=str(home / "config.toml"), CLAUDE_CONFIG_DIR=str(home / "claude"))
+
+        def stop(proc):
+            proc.terminate()
+            proc.wait(5)
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2) as r:
+                    pid = json.load(r).get("pid")
+            except OSError:
+                return
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)] if os.name == "nt" else ["kill", str(pid)],
+                           capture_output=True)
+            for _ in range(100):
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.2)
+                    time.sleep(0.05)
+                except OSError:
+                    return
+
+        def start(*args):
+            proc = subprocess.Popen([sys.executable, "-m", "nspace", "ide", "--serve", *args], cwd=ROOT, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            self.addCleanup(proc.stdout.close)
+            self.addCleanup(stop, proc)
+            return proc, proc.stdout.readline().strip()
+
+        probe = """() => new Promise((res) => {
+            const shifts = [], srcs = []; new PerformanceObserver((l) => { for (const e of l.getEntries()) { shifts.push(e.value); srcs.push(Math.round(e.startTime) + ' ' + (e.sources || []).map((x) => (x.node && (x.node.id || x.node.className || x.node.nodeName)) + ' ' + [x.previousRect.x, x.previousRect.y, x.previousRect.width, x.previousRect.height].map(Math.round) + '>' + [x.currentRect.x, x.currentRect.y, x.currentRect.width, x.currentRect.height].map(Math.round) + ' ' + (x.node && x.node.textContent || '').slice(0, 30)).join(' ; ')); } })
+              .observe({ type: 'layout-shift', buffered: true });
+            setTimeout(() => res({ shift: shifts.reduce((a, b) => a + b, 0), what: srcs, right: !!document.querySelector('#right:not(.hidden) .dock-tab'),
+                                   menus: document.querySelector('#menubar').textContent }), 200);
+        })"""
+        with sync_playwright() as p:
+            try:
+                b = p.chromium.launch()
+            except Exception:  # noqa: BLE001
+                b = p.chromium.launch(channel="msedge")
+            pg = b.new_page(viewport={"width": 1400, "height": 900})
+            proc, url = start(str(proj), str(proj / "README.md"))
+            pg.goto(url)
+            pg.wait_for_function("document.querySelector('#menubar').textContent.includes('Analysis')", timeout=15000)
+            pg.wait_for_selector("#right:not(.hidden) .dock-tab", timeout=15000)   # the agents' chat, a plugin's panel
+            time.sleep(1.5)                                                       # the layout saved
+            stop(proc)
+            proc, url = start(str(proj))                                          # cold: the service down as well
+            pg.goto(url)
+            pg.wait_for_selector('body[data-ready="1"]')
+            first = pg.evaluate("document.querySelector('.cm-editor').getBoundingClientRect().width")
+            ok = False
+            for _ in range(100):                                                  # until the service is there
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=0.2)
+                    ok = True
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            time.sleep(1.5)
+            got = pg.evaluate(probe)
+            last = pg.evaluate("document.querySelector('.cm-editor').getBoundingClientRect().width")
+            b.close()
+        print(f"\n  cold restart: layout shift {got['shift']:.4f}, the editor {first:.0f} -> {last:.0f} px wide")
+        self.assertTrue(ok, "the service did not start")
+        self.assertTrue(got["right"] and "Analysis" in got["menus"], got)
+        self.assertEqual(first, last, "the editor changed its width after the window showed")
+        self.assertLess(got["shift"], 0.001, f"the window moved under the user: {got}")
+
+    def test_the_setup_runs_until_it_finishes_for_this_code(self):
+        from unittest import mock
+
+        from nspace.ide import launch
+        home = Path(tempfile.mkdtemp(prefix="nspace-stamp-"))
+        self.addCleanup(shutil.rmtree, home, True)
+        with mock.patch.dict(os.environ, {"NSPACE_HOME": str(home)}):
+            self.assertFalse(launch.setup_done())           # never ran (or did not finish): it runs
+            launch.mark_setup_done()                        # scripts/setup.py at its end
+            self.assertTrue(launch.setup_done())            # the next starts: nothing to look at
+            stamp = home / "data" / "setup.stamp"
+            stamp.write_text(json.dumps({**json.loads(stamp.read_text()), "build": "older"}))
+            self.assertFalse(launch.setup_done())           # an update: once more
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("rg"), "Windows with ripgrep")
+    def test_ripgrep_installed_but_not_on_this_process_path_is_found(self):
+        from unittest import mock
+
+        from nspace import paths
+        rg = Path(shutil.which("rg")).parent
+        path = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if d and Path(d) != rg)
+        with mock.patch.dict(os.environ, {"PATH": path}), mock.patch.dict(paths._TOOLS, clear=True):
+            self.assertIsNone(shutil.which("rg"))
+            found = paths.tool("rg")
+        self.assertTrue(found and Path(found).is_file(), found)
 
 
 @pytest.mark.slow

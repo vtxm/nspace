@@ -23,6 +23,7 @@ SYNTAX = ["k", "s", "n", "c", "t", "f", "v", "a", "h", "fg"]          # fg: plai
 CODE_BACK = {
     "edit": None, "line": "edit", "sel": "edit", "match": "edit", "hl-focus": "edit", "hl-info": "edit", "hl-warn": "edit",
     "d-mod": "edit", "d-add": "edit", "d-del": "edit", "d-mod-word": "d-mod", "occ": "edit", "occ-w": "edit",
+    "sel-diff": "edit",
 }
 STATUS = ["st-new", "st-mod", "st-untracked", "st-conflict"]          # file names colored by git status
 
@@ -38,11 +39,14 @@ RULES = [
     (SYNTAX, ["d-mod-word"], 2.6, "code in a changed word of a diff"),
     (STATUS, ["bg", "bg2", "panel", "edit", "hover", "sel"], 3.6, "file names by git status"),
 ]
+# the selection in a diff (a color of its own, as IDEA's: the editor's is near the changed blue) lies over the change's
+# color, under the text: it must show on each of them
+OVER = {"sel-diff": ["edit", "d-mod", "d-add", "d-del", "d-mod-word"]}
 # the backgrounds that are tints over a base (fix: faded toward the base); the rest are bases (fix: the text changes)
 TINTS = {"line": "edit", "sel": "edit", "match": "edit", "hl-focus": "edit", "hl-info": "edit", "hl-warn": "edit",
          "d-mod": "edit", "d-add": "edit", "d-del": "edit", "d-mod-word": "d-mod", "hover": "bg2", "occ": "edit", "occ-w": "edit"}
 # and the other side: a tint must stay visible on its base (the distance of the two colors in RGB)
-VISIBLE = {"sel": 40, "d-mod": 32, "d-add": 28, "d-del": 14, "d-mod-word": 18, "match": 24, "hover": 18,
+VISIBLE = {"sel": 40, "sel-diff": 40, "d-mod": 32, "d-add": 28, "d-del": 14, "d-mod-word": 18, "match": 24, "hover": 18,
            "line": 6, "hl-focus": 18, "hl-info": 14, "hl-warn": 14, "occ": 28, "occ-w": 30}
 # and quiet: a tint that is always on (the occurrences of the name at the caret, as IntelliJ's) stays near its base
 QUIET = {"occ": 44, "occ-w": 48}
@@ -110,7 +114,11 @@ def contrast(a, b) -> float:
 
 
 def background(vs: dict[str, str], name: str):
-    """The opaque color of a background variable, blended over what it lies on."""
+    """The opaque color of a background variable, blended over what it lies on ("top/base": top laid over base)."""
+    if "/" in name:
+        top, base = name.split("/", 1)
+        c, u = rgba(resolve(vs, top) or ""), background(vs, base)
+        return over(c, u) if c and u else None
     c = rgba(resolve(vs, name) or "")
     if c is None:
         return None
@@ -177,6 +185,12 @@ def check_tints(vs: dict[str, str], scheme: str = "") -> list[dict]:
             bad.append({"scheme": scheme, "text": None, "back": b, "ratio": round(d, 1), "min": VISIBLE[b], "what": "too faint"})
         if b in QUIET and d > QUIET[b]:
             bad.append({"scheme": scheme, "text": None, "back": b, "ratio": round(d, 1), "max": QUIET[b], "what": "too loud"})
+    for top, bases in OVER.items():
+        for base in bases:
+            c, u = background(vs, f"{top}/{base}"), background(vs, base)
+            if c is not None and u is not None and (d := _dist(c, u)) < VISIBLE[top]:
+                bad.append({"scheme": scheme, "text": None, "back": f"{top}/{base}", "ratio": round(d, 1),
+                            "min": VISIBLE[top], "what": "too faint"})
     return bad
 
 
@@ -300,7 +314,11 @@ def main() -> int:
                 print(f"{scheme:10} --{k}: {v}")
     bad = check()
     for f in bad:
-        print(f"{f['scheme']:10} --{f['text']:<13} on --{f['back']:<11} {f['ratio']:5.2f} < {f['min']}  ({f['what']})")
+        if f["text"] is None:            # a tint against its base: the distance of the two colors
+            lim = f"< {f['min']}" if "min" in f else f"> {f['max']}"
+            print(f"{f['scheme']:10} --{f['back']:<30} {f['ratio']:5.1f} {lim}  ({f['what']})")
+        else:
+            print(f"{f['scheme']:10} --{f['text']:<13} on --{f['back']:<11} {f['ratio']:5.2f} < {f['min']}  ({f['what']})")
     print(f"{len(bad)} pair(s) below the minimum" if bad else "all schemes pass")
     return 1 if bad else 0
 

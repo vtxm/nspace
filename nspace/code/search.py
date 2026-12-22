@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 
+from nspace import paths
 from nspace.code import camel
 
 EXCLUDES = ["!.git", "!node_modules", "!.gradle", "!build", "!target", "!.venv", "!out", "!.idea", "!.nspace"]
@@ -73,8 +73,8 @@ async def text(root: str, query: str, case_sensitive: bool = False, word: bool =
                limit: int = 1500, mask: str | None = None) -> tuple[list[dict], bool, str]:
     """(rows, limited, tool)"""
     ok = file_mask(mask)
-    if shutil.which("rg"):
-        args = ["rg", "--json", "--hidden", "--fixed-strings", "--no-messages"]
+    if rg := paths.tool("rg"):
+        args = [rg, "--json", "--hidden", "--fixed-strings", "--no-messages"]
         for g in EXCLUDES:
             args += ["-g", g]
         for g in [x.strip() for x in (mask or "").split(",") if x.strip()]:
@@ -121,8 +121,8 @@ async def text(root: str, query: str, case_sensitive: bool = False, word: bool =
 
 
 async def files(root: str, needle: str, limit: int = 1500) -> tuple[list[dict], bool, str]:
-    if shutil.which("rg"):
-        args = ["rg", "--files", "--hidden", "--no-messages"]
+    if rg := paths.tool("rg"):
+        args = [rg, "--files", "--hidden", "--no-messages"]
         for g in EXCLUDES:
             args += ["-g", g]
         tool = "rg"

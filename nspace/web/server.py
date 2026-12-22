@@ -84,8 +84,8 @@ def make_app(service) -> web.Application:
         return web.FileResponse(STATIC / "index.html")
 
     async def health(req):
-        from nspace import build_id
-        return _json({"ok": True, **s.status(), "build": build_id(), "pid": os.getpid(),
+        from nspace import build_id, version_info
+        return _json({"ok": True, **s.status(), "build": build_id(), "version": version_info(), "pid": os.getpid(),
                       "stoppable": req.app.get("stop") is not None})
 
     async def status(req):
@@ -772,7 +772,20 @@ def make_app(service) -> web.Application:
                                             workspace=b.get("workspace"), branch=b.get("branch"),
                                             kind="review" if review else "code",
                                             extra={"source": b.get("source") or "user", "external_id": None,
-                                                   "repo": b.get("repo")} if review else None))
+                                                   "repo": b.get("repo")} if review else
+                                            ({"review_of": _review_id(b["review_of"])} if b.get("review_of") else None)))
+
+    def _review_id(rid: str) -> str:
+        r = s.threads.index.get(rid)
+        if not r or r.get("kind") != "review":
+            raise ValueError(f"{rid} is not a review note")
+        return rid
+
+    async def thread_link(req):
+        """A code note about a review note (review_of), or none."""
+        b = await _body(req)
+        await s.threads.set_review_of(req.match_info["id"], b.get("review_of") or None)
+        return _json({"ok": True})
 
     async def thread_get(req):
         t = await s.threads.get(req.match_info["id"])
@@ -849,6 +862,7 @@ def make_app(service) -> web.Application:
     r.add_post("/api/threads/{id}/messages", thread_message)
     r.add_post("/api/threads/{id}/status", thread_status)
     r.add_post("/api/threads/{id}/severity", thread_severity)
+    r.add_post("/api/threads/{id}/link", thread_link)
     r.add_post("/api/threads/{id}/anchor", thread_anchor)
     r.add_post("/api/batches", batch_send)
     return app

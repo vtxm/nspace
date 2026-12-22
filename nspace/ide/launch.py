@@ -73,12 +73,16 @@ def setup_in_background() -> None:
     """What this machine lacks (language servers, TLA+ tools, a JDK...) is installed while the IDE runs: scripts/setup.py
     in a process of its own, no window, its output in the log folder's setup.log. Only the missing is installed; with
     everything there it ends at once without the network. Not from an installed package (no scripts/ beside it) and
-    not with NSPACE_NO_SETUP set."""
+    not with NSPACE_NO_SETUP set. Not when it finished for this code before (setup.stamp in the data folder, written
+    when it ends): a start does not look around the machine again; after an update it runs once more. At a low
+    priority, so it does not take the processor from the starting IDE."""
     from pathlib import Path
 
     from nspace import paths
     script = Path(__file__).resolve().parents[2] / "scripts" / "setup.py"
     if os.environ.get("NSPACE_NO_SETUP") or not script.is_file():
+        return
+    if setup_done():
         return
     try:
         log_dir = paths.log_dir()
@@ -87,11 +91,39 @@ def setup_in_background() -> None:
         py = sys.executable
         if py.lower().endswith("pythonw.exe"):
             py = py[:-len("pythonw.exe")] + "python.exe"
-        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+        kw = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS} if os.name == "nt"
+              else {"start_new_session": True, "preexec_fn": lambda: os.nice(10)})
         subprocess.Popen([py, str(script), "--quiet"], stdout=out, stderr=out, stdin=subprocess.DEVNULL, **kw)
     except Exception:  # noqa: BLE001
         import logging
         logging.getLogger("nspace.ide").exception("setup")
+
+
+def setup_stamp():
+    from nspace import paths
+    return paths.data_dir() / "setup.stamp"
+
+
+def setup_done() -> bool:
+    """The setup finished for this code (scripts/setup.py writes the stamp when it ends): nothing to look at."""
+    import json
+
+    from nspace import build_id
+    try:
+        s = json.loads(setup_stamp().read_text(encoding="utf-8"))
+        return s.get("build") == build_id() and bool(s.get("done"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def mark_setup_done() -> None:
+    import json
+    import time
+
+    from nspace import build_id
+    p = setup_stamp()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"build": build_id(), "done": True, "at": time.time()}), encoding="utf-8")
 
 
 def _log_hint():

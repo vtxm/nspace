@@ -303,6 +303,51 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         await again2.load()
         self.assertEqual(again2.index["t-old"]["number"], 9)                      # written: the same next time
 
+    async def test_a_code_note_talks_a_review_comment_over(self):
+        """"для review notes нажимаю кнопочку, завожу code note, или агент заводит сам; беседую с агентом, потом
+        отправляю ему соображения по конкретному review комменту, и он делает что надо"."""
+        import subprocess
+        from nspace.plugin import PluginContext, ToolCall
+        from nspace.threads import Threads
+        repo = self.tmp / "lrepo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(["git", "remote", "add", "origin", "https://github.com/o/n.git"], cwd=repo, check=True)
+        (repo / "a.py").write_text("x = 1\ny = 2\n")
+        await self.s.sessions.register("s7", cwd=str(repo))
+        th, call = self.s.threads, ToolCall(service=self.s, session_id="s7")
+        ctx = PluginContext(self.s, "gh", {}, "test")
+        rv = await ctx.review_notes.put("c9", repo="https://github.com/o/n.git", branch="main", file="a.py", line=2,
+                                        messages=[{"id": 1, "author": "rev", "text": "y must be final"}])
+        # the user's: a code note about it, at its place
+        c = await th.create(anchor={"file": "a.py", "start": {"line": 1}}, workspace=str(repo), branch="main",
+                            extra={"review_of": rv["id"]})
+        await th.add_message(c["id"], "user", "is he right? I think y changes later", draft=True)
+        # the agent's: its place is the comment's
+        r = await self.s.tools.call("code_note_add", {"review_note": rv["id"], "text": "y is never reassigned"}, call)
+        self.assertEqual((r["file"], r["line"], r["review_note"]), ("a.py", 2, rv["id"]))
+        with self.assertRaises(ValueError):                                   # only a review note is linked to
+            await self.s.tools.call("code_note_add", {"review_note": c["id"], "text": "x"}, call)
+        rn = await self.s.tools.call("review_notes", {}, call)
+        self.assertEqual(sorted(rn[0]["code_notes"]), sorted([c["id"], r["thread_id"]]))
+        rows = await self.s.tools.call("code_notes", {}, call)
+        self.assertEqual({x["thread_id"]: x.get("review_note") for x in rows}, {c["id"]: rv["id"], r["thread_id"]: rv["id"]})
+        # sent: the agent sees the comment the note is about, and how to answer it
+        await th.send_drafts("s7", workspace=str(repo), branch="main", kind="code")
+        text = (await self.s.sessions.take("s7", "mcp"))[-1]["text"]
+        self.assertIn(f"This note is about review comment {rv['id']} #1", text)
+        self.assertIn("> rev: y must be final", text)
+        self.assertIn(f'review_reply_draft(thread_id="{rv["id"]}")', text)
+        self.assertIn("User: is he right?", text)
+        # unlinked, linked again; read back from the files
+        await self.s.tools.call("notes_set", {"items": [{"thread_id": r["thread_id"], "review_note": None}]}, call)
+        self.assertIsNone(th.index[r["thread_id"]].get("review_of"))
+        with self.assertRaises(ValueError):
+            await th.set_review_of(rv["id"], rv["id"])                         # a review note is not linked itself
+        again = Threads(self.s)
+        await again.load()
+        self.assertEqual((again.index[c["id"]]["review_of"], again.index[r["thread_id"]].get("review_of")), (rv["id"], None))
+
     async def test_threads_are_files_per_repo_and_branch(self):
         import subprocess
         repo = self.tmp / "repo"

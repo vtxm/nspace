@@ -54,8 +54,8 @@ DEFAULTS: dict[str, Any] = {
         "lsp": True,
         "lsp_worktrees": "all",         # all | main (only the main checkout gets language servers)
         "lsp_max_per_language": 2,
-        "lsp_idle_minutes": 30,
-        "lsp_wait": 3,                  # seconds a query waits for a starting server before using the index
+        "lsp_idle_minutes": 180,        # a big project's server takes minutes to start: kept through a break
+        "lsp_wait": 0.3,                # seconds a query waits for a starting server before using the index (fast)
         "lsp_timeout": 20,
         "gc_grace_hours": 6,
     },

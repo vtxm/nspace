@@ -465,9 +465,15 @@ class Extra:
             self.plugins.show_screen(v) if v else self.plugins.hide_screen()
         self._cycle_pick("Views", [t for _, t in views], i, d, {"=": 1, "+": 1, "-": -1}, take)
 
-    def action_keys_help(self):
+    async def action_keys_help(self):
         from nspace.ide.tui_keys import help_window
-        self.push_screen(help_window(), lambda k: k == "a" and self.call_later(self.action_find_action))
+        try:                                     # which commit the IDE and the service run (as the window's About)
+            v = await asyncio.wait_for(self.core.version(), 3)
+            ver = f"IDE {v['ide']['text']}" + (f" · service {v['service']['text']}" if v.get("service") else "")
+        except Exception:  # noqa: BLE001
+            from nspace import version_text
+            ver = f"IDE {version_text()}"
+        self.push_screen(help_window(ver), lambda k: k == "a" and self.call_later(self.action_find_action))
 
     def action_bookmark_ask(self):
         from nspace.ide.tui_keys import bookmark_window

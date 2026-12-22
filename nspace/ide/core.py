@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -1406,7 +1407,7 @@ class IdeCore(NotesMixin):
             else:
                 p = target["place"] or {}
                 r = await self.note_new(target["pid"], p["path"], p["line"], p.get("end_line"), text, p.get("selection"),
-                                        p.get("rev"), p.get("side"), p.get("kind") or "code")
+                                        p.get("rev"), p.get("side"), p.get("kind") or "code", p.get("review_of"))
                 tid = r.get("id")
             self.emit("note_dictated", {"text": text, "id": tid})
         except Exception as e:  # noqa: BLE001
@@ -1492,10 +1493,39 @@ class IdeCore(NotesMixin):
 
     # ------------------------------------------------------------------ plugins: their window parts talk to their backends
     async def plugin_ui(self) -> list[dict]:
-        """Plugins with a window part (ui.js), loaded by the service."""
+        """Plugins with a window part (ui.js), loaded by the service. Kept for the next start: while the service starts
+        the window builds its plugins' parts from the last list at once (their files are kept as well, server.py), so
+        the layout is the final one from the first paint and nothing is rebuilt when the service comes."""
+        cache = self.dir / "plugin_ui.json"
         if not self.service or not self.service.connected:
-            return []
-        return await self.service.get("/api/ui/plugins")
+            try:
+                return json.loads(cache.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return []
+        r = await self.service.get("/api/ui/plugins")
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(r), encoding="utf-8")
+            files = self.dir / "plugin_files"            # the files of versions no longer there: away
+            if files.is_dir():
+                now = {f"{p.get('name')}@{p.get('version')}" for p in r}
+                for d in files.iterdir():
+                    if d.name not in now:
+                        shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+        return r
+
+    async def service_ready(self, wait: float = 20.0) -> "ServiceLink":
+        """The service, waiting for it while it starts (a plugin's first calls at a start): the call is answered late
+        instead of failing; with no service coming, the error."""
+        s = self.service
+        if s and not s.connected and s.task and not s.task.done():
+            try:
+                await asyncio.wait_for(s.up.wait(), wait)
+            except asyncio.TimeoutError:
+                pass
+        return self._svc()
 
     async def plugin_tui(self) -> list[dict]:
         """Plugins with a terminal IDE part (tui.py): name, version, the file."""
@@ -1504,14 +1534,14 @@ class IdeCore(NotesMixin):
         return await self.service.get("/api/tui/plugins")
 
     async def plugin_rpc(self, plugin: str, method: str, args: dict | None = None) -> Any:
-        r = await self._svc().post(f"/api/plugins/{plugin}/rpc/{method}",
+        r = await (await self.service_ready()).post(f"/api/plugins/{plugin}/rpc/{method}",
                                    {"args": args or {}, "frontend": self.service.frontend_id})
         if isinstance(r, dict) and r.get("error"):
             raise RuntimeError(r["error"])
         return r.get("result") if isinstance(r, dict) else r
 
     async def tool_call(self, name: str, args: dict | None = None) -> Any:
-        r = await self._svc().post(f"/api/tools/{name}", {"arguments": args or {}, "frontend": self.service.frontend_id})
+        r = await (await self.service_ready()).post(f"/api/tools/{name}", {"arguments": args or {}, "frontend": self.service.frontend_id})
         if isinstance(r, dict) and r.get("error"):
             raise RuntimeError(r["error"])
         return r.get("result") if isinstance(r, dict) else r
@@ -1618,6 +1648,21 @@ class IdeCore(NotesMixin):
         from urllib.parse import quote
         return await self._svc().post(f"/api/problems/{quote(id, safe='')}/dismiss", {})
 
+    async def version(self) -> dict:
+        """What code runs: the IDE's (as it started) and the service's - each with its commit, to tell which one a
+        bug report is about. {ide: {...,text}, service: {...,text} | None}."""
+        from nspace import version_info, version_text
+        ide = version_info()
+        svc = None
+        if self.service and self.service.connected:
+            try:
+                h = await self.service.get("/api/health")
+                svc = h.get("version") or {"build": h.get("build")}
+            except Exception:  # noqa: BLE001 - the service is going away
+                svc = None
+        return {"ide": {**ide, "text": version_text(ide)},
+                "service": svc and {**svc, "text": version_text(svc) if svc.get("version") else f"older (build {svc.get('build')})"}}
+
     async def stop_service(self) -> dict:
         """File -> Exit and Stop Service: the local nspace service stops too (and is not started again by this IDE)."""
         svc = self.service
@@ -1670,6 +1715,7 @@ class ServiceLink:
         self.token = token
         self.start_if_down = start_if_down
         self.connected = False
+        self.up = asyncio.Event()                 # connected: what waits for the service (a plugin's call at a start)
         self.frontend_id: str | None = None
         self.session = None
         self.task: asyncio.Task | None = None
@@ -1700,6 +1746,8 @@ class ServiceLink:
             self.url, tok = await asyncio.to_thread(base_url)
             self.token = self.token or tok
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, connect=3), headers=self._headers())
+        if self.start_if_down and not await self._local_port_open():
+            self.started_service = await asyncio.to_thread(_start_service)
         delay = 0.5
         while True:
             try:
@@ -1713,6 +1761,7 @@ class ServiceLink:
                     await asyncio.sleep(1.5)
                     continue
                 self.connected, self.error, delay = True, None, 0.5
+                self.up.set()
                 self.core.emit("service", self.status())
                 for p in list(self.core.projects.values()):
                     self.open_workspace(p.root)
@@ -1722,12 +1771,28 @@ class ServiceLink:
             except Exception as e:  # noqa: BLE001
                 was = self.connected
                 self.connected, self.error = False, str(e)
+                self.up.clear()
                 if was or delay == 0.5:
                     self.core.emit("service", self.status())
                 if self.start_if_down and not self.started_service:
                     self.started_service = await asyncio.to_thread(_start_service)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 10)
+
+    async def _local_port_open(self) -> bool:
+        """Whether a local service listens: the kernel accepts at once even when the service is busy. Not waited
+        for as a refused connection is - on Windows that takes 2 s (SYN retries), which the start spent before
+        starting the service. A remote URL: True (nothing to start)."""
+        from urllib.parse import urlsplit
+        u = urlsplit(self.url or "")
+        if u.hostname not in ("127.0.0.1", "localhost"):
+            return True
+        try:
+            _, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", u.port or 80), 0.5)
+            w.close()
+            return True
+        except (OSError, asyncio.TimeoutError):
+            return False
 
     async def _restart_if_old(self) -> bool:
         """A local service started from older code (before an update) is stopped; the loop then starts a new one."""

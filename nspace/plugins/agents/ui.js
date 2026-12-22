@@ -443,8 +443,14 @@ export function activate(ide) {
     // the agent's tool calls between two messages: one folded line ("▸ 12 actions"), as a chat reads
     const parts = [];
     const results = new Map(c.msgs.filter((x) => x.role === 'result').map((x) => [x.call, x]));
+    // sent from the IDE and taken by the agent, not in its transcript yet: shown until it is, in its place by the time
+    // it was sent (the agent's later messages below it), not below everything
+    const inTranscript = new Set(c.msgs.filter((m) => m.inbox_id).map((m) => m.inbox_id));
+    const sent = (c.sent || []).filter((m) => !inTranscript.has(m.id)).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    const sentUpTo = (ts) => { while (sent.length && ts != null && (sent[0].ts || 0) <= ts) { const m = sent.shift(); parts.push(wrap('user', 'user ide sent', esc(m.text), `s${c.sent.indexOf(m)}`)); } };
     for (let i = 0; i < c.msgs.length;) {
       const m = c.msgs[i];
+      sentUpTo(m.ts);
       if (m.role === 'result') { i++; continue; }
       if (m.role === 'static') { parts.push(staticCard(m, results.get(m.call), `st${i}`, c.openTools)); i++; continue; }
       if (m.role === 'tool') {
@@ -476,9 +482,6 @@ export function activate(ide) {
         i++;
       }
     }
-    // sent from the IDE and taken by the agent, not in its transcript yet: shown until it is
-    const inTranscript = new Set(c.msgs.filter((m) => m.inbox_id).map((m) => m.inbox_id));
-    const sent = (c.sent || []).filter((m) => !inTranscript.has(m.id));
     box.innerHTML = parts.join('')
       + sent.map((m) => wrap('user', 'user ide sent', esc(m.text), `s${c.sent.indexOf(m)}`)).join('')
       + (voicing(s) ? `<div class="ag-m user ide voicing">🎤 ${esc(voicing(s))}</div>` : '')
