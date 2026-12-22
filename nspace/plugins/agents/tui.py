@@ -149,11 +149,12 @@ class ChatView(Vertical):
         self.count = -1
         self.app.call_later(self.pull)
 
-    def update_args(self, session: str | None = None, title: str | None = None, new: bool = False, **_):
+    def update_args(self, session: str | None = None, title: str | None = None, new: bool = False,
+                    child: str | None = None, **_):
         if new:
             self.choose(None, pin=True)
         elif session:
-            self.choose({"id": session, "title": title or session}, pin=True)
+            self.choose({"id": session, "title": title or session, **({"child": child} if child else {})}, pin=True)
 
     def choose(self, sel: dict | None, pin: bool = False):
         self.sel, self.pinned, self.count, self.new = sel, pin, -1, sel is None and pin
@@ -210,7 +211,7 @@ class ChatView(Vertical):
             self.query_one("#cv-act", Static).update("")
             return
         try:
-            r = await self.tui.backend.call("chat", {"id": self.sel["id"]})
+            r = await self.tui.backend.call("chat", {"id": self.sel["id"], **({"child": self.sel["child"]} if self.sel.get("child") else {})})
         except Exception as e:  # noqa: BLE001
             log.update(str(e))
             return
@@ -254,6 +255,8 @@ class ChatView(Vertical):
         text = ev.value.strip()
         if not text:
             return
+        if self.sel and self.sel.get("child"):
+            return self.tui.ui.notify("A subagent's run: read only - write to its session", severity="warning")
         try:
             if self.sel:
                 await self.tui.backend.call("send", {"id": self.sel["id"], "text": text})
@@ -351,6 +354,7 @@ class SessionsView(Vertical):
     SessionsView #sv-head { height: 1; background: $panel; padding: 0 1; link-style: none; link-color: $text;
                             link-background: transparent; link-style-hover: bold; link-background-hover: $panel-lighten-2; }
     SessionsView OptionList, SessionsView OptionList:focus { height: 1fr; border: none; padding: 0; }
+    SessionsView #sv-find { height: 3; margin: 0; }
     """
     BINDINGS = [Binding("escape", "leave", show=False), Binding("n", "new", show=False), Binding("a", "archived", show=False),
                 Binding("f5", "reload", show=False)]
@@ -358,10 +362,37 @@ class SessionsView(Vertical):
     def __init__(self, tui):
         super().__init__()
         self.tui, self.rows, self.archived, self.root = tui, [], bool(tui.storage.get("archived")), None
+        self.sessions_tree: list = []
+        self.open: set = set()              # the subagents' groups opened
+        self.filter = ""
 
     def compose(self) -> ComposeResult:
         yield Static("", id="sv-head")
+        yield Input(placeholder="Find a session by its title", id="sv-find")
         yield OptionList(id="sv-list")
+
+    @on(Input.Changed, "#sv-find")
+    def find(self, ev):
+        self.filter = ev.value
+        self.draw(self.sessions_tree)
+
+    @on(Input.Submitted, "#sv-find")
+    def find_go(self, ev):
+        x = next((r for r in self.rows if not r.get("group")), None)
+        if x:
+            ol = self.query_one("#sv-list", OptionList)
+            ol.highlighted = self.rows.index(x)
+            ol.focus()
+            self._choose(x, focus=False)
+
+    def on_key(self, ev):
+        f = self.query_one("#sv-find", Input)
+        if self.app.focused is f and ev.key == "down":
+            ev.stop()
+            self.query_one("#sv-list", OptionList).focus()
+        elif self.app.focused is f and ev.key == "escape" and f.value:
+            ev.stop()
+            f.value = ""
 
     def on_mount(self):
         self.tui.backend.on("changed", self._changed)
@@ -420,25 +451,51 @@ class SessionsView(Vertical):
             self.tui.save()
         self.draw(r.get("sessions") or [])
 
+    @staticmethod
+    def kids(x: dict) -> list:
+        """A session's children, as the window's: the sessions it started, then its subagents' runs in a group."""
+        if x.get("group"):
+            return x["items"]
+        if x.get("child"):
+            return []
+        subs = [{**c, "child": c["id"], "id": x["id"]} for c in x.get("children") or []]
+        return [*(x.get("sessions") or []),
+                *([{"group": True, "id": x["id"], "gkey": x["id"] + "#subagents", "title": f"Subagents ({len(subs)})",
+                    "items": subs}] if subs else [])]
+
     def draw(self, sessions: list):
+        self.sessions_tree = sessions
         ol = self.query_one("#sv-list", OptionList)
         flat = []
+        q = self.filter.strip().lower()
+
+        def hit(x):
+            return not q or (not x.get("group") and q in (x.get("title") or x["id"]).lower()) or any(hit(k) for k in self.kids(x))
 
         def add(xs, depth):
             for x in xs:
+                if not hit(x):
+                    continue
                 flat.append({**x, "depth": depth})
-                add(x.get("sessions") or [], depth + 1)
+                ks = self.kids(x)
+                if ks and (any(hit(k) for k in ks) if q else not x.get("group") or x["gkey"] in self.open):
+                    add(ks, depth + 1)
         add(sessions, 0)
         self.rows = flat
         keep = ol.highlighted
         ol.clear_options()
         if not flat:
-            ol.add_option(Option(Text("No agent sessions here. N: a new one (nspace runs it).", style="dim"), disabled=True))
+            ol.add_option(Option(Text("No session with this in its title." if q else
+                                      "No agent sessions here. N: a new one (nspace runs it).", style="dim"), disabled=True))
             return
-        ol.add_options([Option(Text.assemble(("  " * x["depth"] + ("└ " if x["depth"] else ""), "dim"),
-                                             ("● " if x.get("active") else "○ ", "green" if x.get("active") else "dim"),
-                                             (x.get("title") or x["id"][:8], "bold"), (f"\n  {'  ' * x['depth']}{_when(x.get('last_seen'))}", "dim")))
-                        for x in flat])
+
+        def label(x):
+            pad = "  " * x["depth"] + ("└ " if x["depth"] else "")
+            if x.get("group"):
+                return Text.assemble((pad, "dim"), ("▾ " if (x["gkey"] in self.open or q) else "▸ ", "dim"), (x["title"], "italic dim"))
+            return Text.assemble((pad, "dim"), ("● " if x.get("active") else "○ ", "green" if x.get("active") else "dim"),
+                                 (x.get("title") or x["id"][:8], "bold"), (f"\n  {'  ' * x['depth']}{_when(x.get('last_seen'))}", "dim"))
+        ol.add_options([Option(label(x)) for x in flat])
         sid = self.tui.storage.get("sel", {}).get(self.root)
         i = next((k for k, x in enumerate(flat) if x["id"] == sid), None)
         ol.highlighted = i if i is not None else (keep if keep is not None and keep < len(flat) else 0)
@@ -449,6 +506,14 @@ class SessionsView(Vertical):
         return {"panel": "Agents", **({"session": x["id"], "session_title": x.get("title")} if x else {})}
 
     def _choose(self, x: dict, focus: bool):
+        if x.get("group"):
+            if focus:                                # Enter / a click: the subagents shown or hidden
+                self.open ^= {x["gkey"]}
+                self.draw(self.sessions_tree)
+            return
+        if x.get("child"):                           # a subagent's run: its chat, read only
+            self.tui.panels.show("agents.chat", focus=focus, session=x["id"], child=x["child"], title=x.get("title"))
+            return
         self.tui.storage.setdefault("sel", {})[self.tui.project()] = x["id"]
         self.tui.save()
         self.tui.core.set_agent_session(x["id"])
@@ -458,6 +523,8 @@ class SessionsView(Vertical):
     def highlighted(self, ev):
         if self.rows and ev.option_index < len(self.rows) and self.app.focused is self.query_one("#sv-list"):
             x = self.rows[ev.option_index]
+            if x.get("group") or x.get("child"):
+                return
             if self.tui.storage.get("sel", {}).get(self.tui.project()) != x["id"]:
                 self._choose(x, focus=False)         # the chat follows the list, the caret stays in it
 

@@ -20,6 +20,9 @@ export function activate(ide) {
     .ag-head { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--border); color: var(--fg2); }
     .ag-head .grow { flex: 1; }
     .ag-list { flex: 1; overflow: auto; outline: none; }
+    .ag-find { padding: 4px 8px; border-bottom: 1px solid var(--border); }
+    .ag-find input { width: 100%; box-sizing: border-box; }
+    .ag-row.grp .t { color: var(--mut); font-style: italic; }
     .ag-row { display: flex; align-items: center; gap: 6px; padding: 3px 8px; cursor: pointer; white-space: nowrap; }
     .ag-row:hover { background: var(--hover); }
     .ag-row.sel { background: var(--sel); color: var(--selfg); }
@@ -174,7 +177,7 @@ export function activate(ide) {
     }
     return st.perProject.get(k);
   };
-  const keyOf = (s) => (s ? `${s.id}${s.child ? `/${s.child}` : ''}` : '');
+  const keyOf = (s) => (s ? s.gkey || `${s.id}${s.child ? `/${s.child}` : ''}` : '');
 
   // ------------------------------------------------------------------------------------------- the list (left)
   async function loadList() {
@@ -189,14 +192,25 @@ export function activate(ide) {
     } catch (e) { p.error = String(e.message || e); }
     if (r === root()) drawList();
   }
+  // a session's children: the sessions it started first (each a session of its own), then its subagents' runs in a
+  // group of their own (they are calls inside it, not sessions - they hid the child sessions)
+  const kidsOf = (s) => {
+    if (s.group) return s.items;
+    if (s.sub) return [];
+    const subs = (s.children || []).map((c) => ({ ...c, child: c.id, id: s.id, sub: true }));
+    return [...(s.sessions || []),
+      ...(subs.length ? [{ group: true, id: s.id, gkey: `${s.id}#subagents`, title: `Subagents (${subs.length})`, items: subs }] : [])];
+  };
+  // the filter (by title): the sessions that match, with the ones above them opened to show them
   function rows() {
-    const p = mine(), out = [];
+    const p = mine(), out = [], q = (st.filter || '').trim().toLowerCase();
+    const hit = (s) => !q || (!s.group && (s.title || s.id || '').toLowerCase().includes(q)) || kidsOf(s).some(hit);
     const walk = (xs, depth, parent) => {
       for (const s of xs) {
-        const kids = [...(s.sessions || []), ...(s.children || []).map((c) => ({ ...c, child: c.id, id: s.id, sub: true }))];
-        const key = s.sub ? `${s.id}/${s.child}` : s.id;
+        if (!hit(s)) continue;
+        const kids = kidsOf(s), key = keyOf(s);
         out.push({ s, depth, key, kids: kids.length, parent });
-        if (kids.length && p.open.has(key)) walk(kids, depth + 1, key);
+        if (kids.length && (q ? kids.some(hit) : p.open.has(key))) walk(kids, depth + 1, key);
       }
     };
     walk(p.sessions, 0, null);
@@ -217,14 +231,15 @@ export function activate(ide) {
       return;
     }
     const rs = rows();
-    if (!rs.length) { list.innerHTML = `<div class="ag-empty">${p.error ? esc(p.error) : 'No sessions in this project yet'}</div>`; return; }
+    if (!rs.length) { list.innerHTML = `<div class="ag-empty">${p.error ? esc(p.error) : st.filter ? 'No session with this in its title' : 'No sessions in this project yet'}</div>`; return; }
     const selKey = keyOf(p.sel);
-    list.innerHTML = rs.map((r, i) => `<div class="ag-row ${r.key === selKey ? 'sel' : ''} ${r.s.archived ? 'arch' : ''}" data-i="${i}" style="padding-left:${8 + r.depth * 14}px" title="${esc(r.s.title)}">
-      <span class="tw">${r.kids ? (p.open.has(r.key) ? '⌄' : '›') : ''}</span><span class="dot ${r.s.active ? 'on' : ''}"></span>
-      <span class="t">${esc(r.s.title || r.s.id)}</span><span class="w">${ago(r.s.last_seen)}</span></div>`).join('');
+    list.innerHTML = rs.map((r, i) => `<div class="ag-row ${r.key === selKey ? 'sel' : ''} ${r.s.archived ? 'arch' : ''} ${r.s.group ? 'grp' : ''}" data-i="${i}" style="padding-left:${8 + r.depth * 14}px" title="${esc(r.s.title)}">
+      <span class="tw">${r.kids ? (p.open.has(r.key) ? '⌄' : '›') : ''}</span>${r.s.group ? '' : `<span class="dot ${r.s.active ? 'on' : ''}"></span>`}
+      <span class="t">${esc(r.s.title || r.s.id)}</span><span class="w">${r.s.group ? '' : ago(r.s.last_seen)}</span></div>`).join('');
   }
   function choose(r) {
     const p = mine();
+    if (r.s.group) { p.open.has(r.key) ? p.open.delete(r.key) : p.open.add(r.key); p.sel = { ...(p.sel || {}), gkey: null }; return drawList(); }
     p.sel = { id: r.s.id, child: r.s.child || null, title: r.s.title, sub: !!r.s.sub };
     ide.storage.set(`sel:${root()}`, p.sel);          // the project's chat comes back after a restart
     if (!r.s.sub) ide.agent.use(r.s.id).catch(() => {});     // voice and ide.agent.send go here now
@@ -255,9 +270,20 @@ export function activate(ide) {
     title: 'Agents', area: 'left', description: 'agent sessions of the project', switcher: '2', always: true,
     global: true,                          // one list for all projects: it shows the active project's sessions itself
     create(el) {
-      el.innerHTML = '<div class="ag"><div class="ag-head"></div><div class="ag-list" tabindex="0"></div></div>';
+      el.innerHTML = '<div class="ag"><div class="ag-head"></div><div class="ag-find"><input placeholder="Find a session by its title" spellcheck="false"></div><div class="ag-list" tabindex="0"></div></div>';
       st.list = el;
       const list = el.querySelector('.ag-list');
+      const find = el.querySelector('.ag-find input');
+      find.value = st.filter || '';
+      find.oninput = () => { st.filter = find.value; drawList(); };
+      find.onkeydown = (e) => {
+        if (e.key === 'Escape' && find.value) { find.value = ''; st.filter = ''; drawList(); e.preventDefault(); e.stopPropagation(); }
+        else if (e.key === 'ArrowDown' || e.key === 'Enter') {          // into the list: its first match chosen
+          const r = rows().find((x) => !x.s.group);
+          if (r) { choose(r); list.focus(); }
+          e.preventDefault();
+        }
+      };
       el.addEventListener('click', async (e) => {
         const b = e.target.closest('[data-connect]');
         if (b) { await ide.backend.call('connect', { root: root(), agent: b.dataset.connect }); return loadList(); }
@@ -283,8 +309,8 @@ export function activate(ide) {
         let i = rs.findIndex((r) => r.key === keyOf(p.sel));
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           i = Math.max(0, Math.min(rs.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
-          if (rs[i]) { p.sel = { id: rs[i].s.id, child: rs[i].s.child || null, title: rs[i].s.title, sub: !!rs[i].s.sub }; drawList(); }
-        } else if (e.key === 'Enter' && rs[i]) { choose(rs[i]); ide.views.show('agents.chat'); }
+          if (rs[i]) { p.sel = { id: rs[i].s.id, child: rs[i].s.child || null, title: rs[i].s.title, sub: !!rs[i].s.sub, gkey: rs[i].s.gkey || null }; drawList(); }
+        } else if (e.key === 'Enter' && rs[i]) { choose(rs[i]); if (!rs[i].s.group) ide.views.show('agents.chat'); }
         else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && rs[i]?.kids) {
           e.key === 'ArrowRight' ? p.open.add(rs[i].key) : p.open.delete(rs[i].key); drawList();
         } else return;

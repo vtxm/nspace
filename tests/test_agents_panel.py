@@ -115,9 +115,15 @@ class AppSessionsTest(unittest.TestCase):
             put("b", sessionId="local_b", cliSessionId="B", title="Old", isArchived=True)
             put("c", sessionId="local_c", cliSessionId="C", title="Nightly", scheduledTaskId="t1")
             put("d", sessionId="local_d", cliSessionId="D", title="Child", parentSessionId="local_a")
+            # the link in a nested object, under a name not guessed: found all the same (the child stayed at the top)
+            put("e", sessionId="local_e", cliSessionId="E", title="Spawned", spawnSeed={"origin": {"id": "local_d"}},
+                lastAssistantCliSessionId="E")
+            put("f", sessionId="local_f", cliSessionId="F", title="Linked", links=["local_a"])
             put("x", sessionId="local_x")                                   # no Claude Code session: skipped
             r = app_sessions([d])
-            self.assertEqual(set(r), {"A", "B", "C", "D"})
+            self.assertEqual(set(r), {"A", "B", "C", "D", "E", "F"})
+            self.assertEqual((r["E"]["parent"], r["F"]["parent"]), ("D", "A"))
+            self.assertIsNone(r["A"]["parent"])
             self.assertFalse(r["A"]["archived"] or r["A"]["scheduled"])
             self.assertTrue(r["B"]["archived"])
             self.assertTrue(r["C"]["scheduled"])

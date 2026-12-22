@@ -1211,6 +1211,51 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.3)
             self.assertEqual(app.query_one("#left-views").current, "tree")
 
+    async def test_child_sessions_subagents_and_the_filter_in_agents(self):
+        """"дочерние сессии ... не подгружаются", "нету поиска по названию": a session started by another is under it,
+        its subagents' runs in a group of their own (closed), a filter by title shows the matches with what is above."""
+        calls = []
+        tree = [{"id": "s1", "title": "Main work", "last_seen": 0,
+                 "sessions": [{"id": "s2", "title": "Fix the lexer", "last_seen": 0, "children": []}],
+                 "children": [{"id": "ag1", "title": "Explore the parser", "last_seen": 0}]},
+                {"id": "s3", "title": "Docs", "last_seen": 0}]
+
+        async def rpc(plugin, method, args=None):
+            calls.append((method, args))
+            if method == "sessions":
+                return {"sessions": tree}
+            if method == "chat":
+                return {"messages": [], "queued": [], "progress": {"working": False}, "delivery": "channel"}
+            return {}
+        self.core.plugin_rpc = rpc
+        app = await self.app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("ctrl+e", "2")
+            await pilot.pause(0.5)
+            ol = app.query_one("#sv-list")
+            names = lambda: [str(ol.get_option_at_index(i).prompt).split("\n")[0].strip(" └○●▸▾") for i in range(ol.option_count)]  # noqa: E731
+            self.assertEqual(names(), ["Main work", "Fix the lexer", "Subagents (1)", "Docs"])
+            ol.focus()
+            ol.highlighted = 2
+            await pilot.press("enter")                                   # the group opens
+            await pilot.pause(0.3)
+            self.assertEqual(names(), ["Main work", "Fix the lexer", "Subagents (1)", "Explore the parser", "Docs"])
+            ol.highlighted = 3
+            await pilot.press("enter")                                   # a subagent's run: its chat
+            await pilot.pause(0.4)
+            self.assertIn(("chat", {"id": "s1", "child": "ag1"}), calls)
+            find = app.query_one("#sv-find")
+            find.focus()
+            find.value = "lexer"
+            await pilot.pause(0.3)
+            self.assertEqual(names(), ["Main work", "Fix the lexer"])
+            find.value = "parser"
+            await pilot.pause(0.3)
+            self.assertEqual(names(), ["Main work", "Subagents (1)", "Explore the parser"])
+            find.value = "nothing"
+            await pilot.pause(0.3)
+            self.assertIn("No session", str(ol.get_option_at_index(0).prompt))
+
     async def test_a_loud_substatus_shows_in_needs_attention_by_itself(self):
         """The service moves a ticket into a sub-status that needs a reaction (not quiet): the board shows it under
         Needs attention without F5 - also when a ticket's window was over the board at that moment."""

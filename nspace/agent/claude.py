@@ -623,6 +623,33 @@ def app_sessions_dirs() -> list[Path]:
     return out
 
 
+def _parent_of(x: dict, by_app: dict[str, str]) -> str | None:
+    """The session that started this one (the app's start_session, a fork): another session's app id anywhere in its
+    record - the app's field for it is not documented and may sit in a nested object (it was looked for only at the
+    top level, by a guessed name: the child sessions stayed at the top of the list). A field named as a parent wins."""
+    import re
+    own = x.get("sessionId")
+    hits: list[tuple[bool, str]] = []
+
+    def walk(v, key=""):
+        if isinstance(v, str):
+            if v != own and v in by_app:
+                hits.append((bool(re.search(r"parent|spawn|startedby|started_by|origin|from|fork", key, re.I)), v))
+        elif isinstance(v, dict):
+            for k, w in v.items():
+                walk(w, k)
+        elif isinstance(v, list):
+            for w in v:
+                walk(w, key)
+    for k, v in x.items():
+        if k != "sessionId":
+            walk(v, k)
+    if not hits:
+        return None
+    hits.sort(key=lambda h: not h[0])
+    return by_app[hits[0][1]]
+
+
 def app_sessions(dirs: list[Path] | None = None) -> dict[str, dict]:
     """The desktop app's view of its sessions, by Claude Code session id: {app_id, title, archived, scheduled, parent}."""
     import re
@@ -642,10 +669,7 @@ def app_sessions(dirs: list[Path] | None = None) -> dict[str, dict]:
     for x in raw:
         scheduled = any(v for k, v in x.items() if re.search(r"schedul", k, re.I) and k != "scheduledTasks"
                         and v not in (None, False, "", [], {}))
-        parent = None
-        for k, v in x.items():
-            if re.search(r"parent|spawnedby|startedby|origin.?session", k, re.I) and isinstance(v, str) and v in by_app:
-                parent = by_app[v]
+        parent = _parent_of(x, by_app)
         rows[x["cliSessionId"]] = {"app_id": x.get("sessionId"), "title": x.get("title"), "archived": bool(x.get("isArchived")),
                                    "scheduled": scheduled, "parent": parent, "cwd": x.get("cwd"),
                                    "last_activity": (x.get("lastActivityAt") or 0) / 1000 or None}
