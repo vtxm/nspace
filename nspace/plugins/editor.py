@@ -99,6 +99,8 @@ def setup(ctx):
         fe = target(call, args, "editor.clear")
         return await s.frontend_call(fe, "editor.clear", {"id": args.get("id")})
 
+    walks = {"stop": 0}
+
     async def say_and_wait(text: str, call) -> str:
         if "speak" not in s.tools.tools:
             return "no speech"
@@ -137,7 +139,10 @@ def setup(ctx):
                              "into more steps")
         fe = target(call, args)
         done = []
+        gen = walks["stop"]                       # editor_show_stop (or a new walk from the chat) ends this one
         for i, step in enumerate(args["steps"]):
+            if walks["stop"] != gen:
+                return {"frontend": fe, "steps": done, "stopped": True}
             st = await resolve({**step, "frontend": None})
             res = await s.frontend_call(fe, "editor.show", {
                 **st, "select": bool(step.get("select")), "highlight": step.get("highlight", True) and bool(st.get("file") or st.get("line")),
@@ -150,3 +155,11 @@ def setup(ctx):
                 await asyncio.sleep(min(float(step["pause_s"]), 30))
             done.append({"step": i + 1, **(res or {}), **({"voice": voice} if voice else {})})
         return {"frontend": fe, "steps": done}
+
+    @ctx.tool("editor_show_stop", "Stop a walk through the code being shown (editor_show) and its voice: the chat's "
+                                  "Stop, or a walk played again from it", {})
+    async def editor_show_stop(args, call):
+        walks["stop"] += 1
+        if "speech_stop" in s.tools.tools:
+            await s.tool_call("speech_stop", {}, call)
+        return "stopped"

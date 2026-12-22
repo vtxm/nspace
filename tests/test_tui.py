@@ -1115,6 +1115,11 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
         async def view_command(command, args, timeout=10):
             shown.append((command, args.get("file"), args.get("line"), args.get("message")))
         self.core.view_command = view_command
+        tools = []
+
+        async def tool_call(name, args=None):
+            tools.append((name, args))
+        self.core.tool_call = tool_call
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:
             await pilot.press("ctrl+e", "4")                       # the Chat tab of the right area, beside the editor
@@ -1125,12 +1130,26 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("because", log)
             self.assertIn("fix the race", str(app.query_one("#cv-head").render()))
             self.assertIs(app.focused, app.query_one("#cv-input"))
-            # a walk through the code: a click on a step shows its place, as the window's ▶ does
+            # a walk through the code: a click on a step shows it again with its voice, as the window's ▶ does (the
+            # one playing stops first); Play with voice - all of it; Stop
             lw = app.query_one("#cv-log")
-            row = next(y for y in range(lw.size.height) if "then y" in "".join(sg.text for sg in lw.render_line(y)))
-            await pilot.click("#cv-chat", offset=(6, row - int(app.query_one("#cv-chat").scroll_y)))
+            line = lambda y: "".join(sg.text for sg in lw.render_line(y))  # noqa: E731
+            row = next(y for y in range(lw.size.height) if "then y" in line(y))
+            cy = lambda y: y - int(app.query_one("#cv-chat").scroll_y)  # noqa: E731
+            await pilot.click("#cv-chat", offset=(6, cy(row)))
             await pilot.pause(0.3)
-            self.assertEqual(shown, [("editor.show", "src/A.java", 3, "then y")])
+            step2 = {"file": "src/A.java", "line": 3, "say": "then y"}
+            self.assertEqual(tools, [("editor_show_stop", {}), ("editor_show", {"steps": [step2], "speak": True})])
+            head = next(y for y in range(lw.size.height) if "Play with voice" in line(y))
+            tools.clear()
+            await pilot.click("#cv-chat", offset=(line(head).index("Play with voice") + 1, cy(head)))
+            await pilot.pause(0.3)
+            self.assertEqual([t[0] for t in tools], ["editor_show_stop", "editor_show"])
+            self.assertEqual(len(tools[1][1]["steps"]), 2)
+            tools.clear()
+            await pilot.click("#cv-chat", offset=(line(head).index("■ Stop") + 1, cy(head)))
+            await pilot.pause(0.3)
+            self.assertEqual(tools, [("editor_show_stop", {})])
             app.query_one("#cv-input").focus()
             await pilot.press(*"go on", "enter")
             await pilot.pause(0.2)

@@ -58,7 +58,12 @@ def render_chat(msgs: list[dict]) -> Text:
         elif role == "viz":
             out.append(f"  ▶ visualization {m.get('title') or m.get('id')}  (Ctrl+O plays it)\n", style="#b46cff")
         elif role == "walk":
-            out.append("  ▶ a walk through the code (a click on a step: its place in the code):\n", style="#b46cff")
+            # played again with its voice (kept a week): all of it, a step, or stopped - the window's buttons
+            out.append("  ▶ a walk through the code:\n  ", style="#b46cff")
+            out.append(" ▶ Play with voice ", style=Style.parse("bold #b46cff reverse") + Style(meta={"walk": (k, None)}))
+            out.append("  ")
+            out.append(" ■ Stop ", style=Style.parse("bold reverse") + Style(meta={"walk": (k, "stop")}))
+            out.append("\n")
             for i, st in enumerate(m.get("steps") or []):
                 where = (f"{os.path.basename(st['file'])}:{st.get('line') or ''}" if st.get("file") else st.get("symbol") or "")
                 click = Style(meta={"walk": (k, i)})
@@ -118,20 +123,22 @@ class ChatView(Vertical):
             return
         ev.stop()
         k, i = w
+        if i == "stop":
+            self.app.run_worker(self.tui.tool("editor_show_stop", {}), group="walk-stop", exit_on_error=False)
+            return
         try:
-            st = (getattr(self, "msgs", [])[k].get("steps") or [])[i]
+            steps = getattr(self, "msgs", [])[k].get("steps") or []
+            steps = steps if i is None else [steps[i]]
         except (IndexError, AttributeError):
             return
-        self.app.run_worker(self.show_step(st), group="walk")
+        self.app.run_worker(self.play(steps), group="walk", exit_on_error=False)
 
-    async def show_step(self, st: dict):
-        args = {**st, "message": st.get("say") or "", "highlight": True, "select": bool(st.get("select") or st.get("text"))}
-        args.pop("say", None)
+    async def play(self, steps: list[dict]):
+        """Steps of a walk shown again as the agent did: the place (a symbol found in the code index), the note, then
+        the voice (kept: the same, at once); a walk already playing stops first."""
         try:
-            if st.get("file") or not st.get("symbol"):
-                await self.tui.core.view_command("editor.show", args)
-            else:                                   # named by its symbol: the service finds its place (the code index)
-                await self.tui.tool("editor_show", {"steps": [{**args, "message": st.get("say")}], "speak": False})
+            await self.tui.tool("editor_show_stop", {})
+            await self.tui.tool("editor_show", {"steps": [dict(x) for x in steps], "speak": True})
         except Exception as e:  # noqa: BLE001
             self.app.notify(f"Could not show it: {e}", severity="error")
 

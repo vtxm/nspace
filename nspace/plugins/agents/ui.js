@@ -36,6 +36,8 @@ export function activate(ide) {
     /* a visualization the agent sent: a link that opens it */
     .ag-viz { display: flex; align-items: center; gap: 8px; }
     .ag-walk { margin: 6px 0; padding: 0; list-style: none; counter-reset: w; }
+    .ag-whead { display: flex; gap: 6px; align-items: center; margin: 6px 0 0; color: var(--mut); }
+    .ag-whead button { font: inherit; }
     .ag-walk li { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; counter-increment: w; }
     .ag-walk li::before { content: counter(w) "."; color: var(--mut); min-width: 1.4em; text-align: right; padding-top: 3px; }
     .ag-wbtn { flex: none; width: 24px; height: 22px; border-radius: 4px; border: 1px solid var(--line); background: var(--bg2);
@@ -462,7 +464,9 @@ export function activate(ide) {
         // an answer by showing: its steps as a list, each with a button that shows its place again
         const where = (x) => (x.file ? `${String(x.file).split(/[\\/]/).pop()}${x.line ? `:${x.line}` : ''}` : x.symbol || '')
           + (x.viz?.ids?.length ? `${x.file || x.symbol ? ' · ' : ''}◎ ${x.viz.ids.join(', ')}` : '');
-        parts.push(`<ol class="ag-walk">${m.steps.map((x, j) => `<li><button class="ag-wbtn" data-k="${i}" data-s="${j}" title="Show where the agent points at this step">▶</button><div class="ag-wtext">${md(x.say || '')}${where(x) ? `<span class="ag-wat">${esc(where(x))}</span>` : ''}</div></li>`).join('')}</ol>`);
+        // played again with its voice (kept a week: the same, at once): all of it, or one step; Stop ends it
+        parts.push(`<div class="ag-whead"><button class="ag-wall" data-k="${i}" title="Show the whole walk again with its voice">▶ Play with voice</button><button class="ag-wstop" title="Stop the walk and its voice">■ Stop</button></div>`);
+        parts.push(`<ol class="ag-walk">${m.steps.map((x, j) => `<li><button class="ag-wbtn" data-k="${i}" data-s="${j}" title="Show this step again with its voice">▶</button><div class="ag-wtext">${md(x.say || '')}${where(x) ? `<span class="ag-wat">${esc(where(x))}</span>` : ''}</div></li>`).join('')}</ol>`);
         i++;
       } else if (m.role === 'viz') {
         parts.push(`<div class="ag-viz"><button class="ag-vbtn" data-viz="${esc(m.id)}"${m.exists ? '' : ' disabled'} title="${m.exists ? 'Open it in the editor\'s bottom panel' : 'not saved (the agent\'s attempt failed, or it was deleted)'}">▶ ${esc(m.title || m.id)}</button><span class="id">${esc(m.id)}${m.exists ? '' : ' · not saved'}</span></div>`);
@@ -496,15 +500,21 @@ export function activate(ide) {
     st.downShown?.();
     // the copy button of a message: its text as written (markdown, not the shown HTML)
     box.onclick = (e) => {
-      const w = e.target.closest('.ag-wbtn');
+      if (e.target.closest('.ag-wstop')) {
+        ide.backend.tool('editor_show_stop', {}).catch(() => {});
+        return;
+      }
+      const all = e.target.closest('.ag-wall');
+      const w = all || e.target.closest('.ag-wbtn');
       if (w) {
-        const x = c.msgs[+w.dataset.k]?.steps?.[+w.dataset.s];
-        if (!x) return;
-        const step = { ...x, message: x.say || '', highlight: true, select: !!(x.select || x.text), id: 'walk', clear: 'walk' };
+        const steps = all ? c.msgs[+w.dataset.k]?.steps : [c.msgs[+w.dataset.k]?.steps?.[+w.dataset.s]].filter(Boolean);
+        if (!steps?.length) return;
         box.querySelectorAll('.ag-wbtn.on').forEach((b) => b.classList.remove('on'));
-        w.classList.add('on');
-        // a step named by its symbol: the service finds its place (the code index), the window shows it
-        (x.file || !x.symbol ? ide.editor.show(step) : ide.backend.tool('editor_show', { steps: [{ ...x, say: undefined, message: x.say }], speak: false }))
+        if (!all) w.classList.add('on');
+        // the service shows it as the agent did - the place (a symbol found in the code index), the note, then the
+        // voice (kept: the same, at once); a walk already playing stops first
+        ide.backend.tool('editor_show_stop', {}).catch(() => {})
+          .then(() => ide.backend.tool('editor_show', { steps: steps.map((x) => ({ ...x })), speak: true }))
           .catch((err) => ide.ui.toast(`Could not show it: ${err.message || err}`));
         return;
       }

@@ -76,6 +76,7 @@ DEFAULTS: dict[str, Any] = {
         "translit_path": "",
         "sample_rate": 16000,
         "max_record_seconds": 120,
+        "keep_audio_days": 7,       # what was said aloud kept (the cache) to play a walk again with its voice; 0: none
     },
 }
 

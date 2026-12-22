@@ -151,3 +151,32 @@ class SpeechStopsWithTheServiceTest(unittest.TestCase):
             else:
                 del sys.modules["sounddevice"]
         self.assertEqual(played, [])
+
+
+class AudioCacheTest(unittest.TestCase):
+    """What was said aloud is kept a week: a walk played again says it at once and the same; older files go."""
+
+    def test_kept_found_and_swept(self):
+        import os
+        import tempfile
+        import time
+
+        import numpy as np
+
+        from nspace.plugins.speech import AudioCache
+        with tempfile.TemporaryDirectory() as d:
+            c = AudioCache(d, 7)
+            k = c.key("ru", "Silero", "kseniya", "привет")
+            self.assertIsNone(c.get(k))
+            a = (np.sin(np.arange(4800) / 10) * 0.5).astype("float32")
+            c.put(k, a, 48000)
+            got, rate = c.get(k)
+            self.assertEqual((rate, len(got)), (48000, 4800))
+            self.assertLess(float(np.abs(got - a).max()), 1e-3)
+            self.assertNotEqual(k, c.key("ru", "Silero", "aidar", "привет"))      # another voice: another file
+            old = os.path.join(d, f"{k}.flac")
+            t = time.time() - 8 * 86400
+            os.utime(old, (t, t))
+            self.assertEqual(c.sweep(), 1)
+            self.assertIsNone(c.get(k))
+            self.assertIsNone(AudioCache(d, 0).get(k))                             # 0 days: nothing kept

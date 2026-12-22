@@ -82,6 +82,21 @@ class EditorControlTest(unittest.IsolatedAsyncioTestCase):
                                     "A:editor.show:30", "say-start:second", "say-end"])
         self.assertEqual([st["voice"] for st in res["steps"]], ["done", "done"])
 
+    async def test_a_walk_stops(self):
+        """Stop in the chat (or a walk played again from it): the walk being shown ends after the step it is at."""
+        self.fake_speech()
+        await self.frontend("A", focused=True)
+        steps = [{"file": "src/A.java", "line": n, "say": f"s{n}"} for n in (1, 2, 3)]
+        run = asyncio.create_task(self.s.tools.call("editor_show", {"steps": steps}, ToolCall(service=self.s)))
+        for _ in range(100):
+            if "say-start:s1" in self.log:
+                break
+            await asyncio.sleep(0.02)
+        await self.s.tools.call("editor_show_stop", {}, ToolCall(service=self.s))
+        res = await run
+        self.assertTrue(res["stopped"])
+        self.assertEqual([x for x in self.log if x.startswith("say-start")], ["say-start:s1"])
+
     async def test_a_walk_step_is_short_and_may_point_at_the_visualization(self):
         await self.frontend("A", focused=True)
         with self.assertRaisesRegex(ValueError, "300 characters"):

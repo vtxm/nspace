@@ -172,6 +172,13 @@ class ChatEntriesTest(unittest.TestCase):
         v = "[nspace message #51 kind=voice reply_with=speak]\nПользователь сказал: а что дальше?\nОтветь голосом."
         self.assertEqual([(x["text"], x.get("inbox_id")) for x in chat_of({"type": "attachment", "attachment": {"type": "queued_command", "prompt": v}})],
                          [("а что дальше?", 51)])
+        # newer Claude Code writes the queued text as a list of parts: the same (the user's words were lost from the chat)
+        parts = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": [{"type": "text", "text": v}]}}
+        self.assertEqual([(x["text"], x.get("inbox_id")) for x in chat_of(parts)], [("а что дальше?", 51)])
+        typed = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": [{"type": "text", "text": "и это"}]}}
+        self.assertEqual([x["text"] for x in chat_of(typed)], ["и это"])
+        from nspace.agent.claude import _is_prompt
+        self.assertTrue(_is_prompt(parts) and _is_prompt(typed))
         # given by a hook while the agent worked (PostToolUse): the same - not left below everything as "delivered"
         h = {"type": "attachment", "timestamp": "2026-12-22T10:00:00Z", "attachment": {
             "type": "hook_additional_context", "hookEvent": "PostToolUse", "content": [

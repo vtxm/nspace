@@ -15,6 +15,10 @@ HTTP (under /api/p/speech/): POST listen/start {session, context, frontend}, POS
 POST listen/cancel (drop the recording, send nothing); listen/stop with `for` (a tag): dictation - only transcribed,
 sent to no session; `speech.transcribed` carries the tag back (a code note said aloud),
 POST transcribe (WAV body, ?session=...), POST say {text, lang?}, POST stop, GET status.
+
+What was said aloud is kept in the cache (speech/, FLAC, by the text, the language and the voice) for
+`keep_audio_days` (7): a walk through the code played again from the chat says it at once and the same, not
+synthesized again; older files go at the start and after a new one (at most once an hour).
 """
 from __future__ import annotations
 
@@ -26,6 +30,58 @@ import uuid
 from aiohttp import web
 
 NAME = "speech"
+
+
+class AudioCache:
+    """Synthesized speech on disk for some days: by a key of the text, its language and the voice."""
+
+    def __init__(self, root, days: float):
+        from pathlib import Path
+        self.root, self.days, self.swept = Path(root), float(days or 0), 0.0
+
+    @staticmethod
+    def key(*parts) -> str:
+        import hashlib
+        return hashlib.sha256("\x00".join(map(str, parts)).encode("utf-8")).hexdigest()[:32]
+
+    def get(self, key: str):
+        if self.days <= 0:
+            return None
+        p = self.root / f"{key}.flac"
+        try:
+            import os
+            import soundfile as sf
+            audio, rate = sf.read(str(p), dtype="float32")
+            os.utime(p)                            # played again: kept as long again
+            return audio, rate
+        except Exception:  # noqa: BLE001 - not there, or unreadable: synthesized again
+            return None
+
+    def put(self, key: str, audio, rate: int) -> None:
+        if self.days <= 0:
+            return
+        import soundfile as sf
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = self.root / f"{key}.tmp.flac"
+        sf.write(str(tmp), audio, int(rate), format="FLAC", subtype="PCM_16")
+        tmp.replace(self.root / f"{key}.flac")
+        if time.time() - self.swept > 3600:
+            self.sweep()
+
+    def sweep(self) -> int:
+        """The files older than `days` (by their last use) go."""
+        self.swept = time.time()
+        if not self.root.is_dir():
+            return 0
+        old, n = time.time() - self.days * 86400, 0
+        for p in self.root.glob("*.flac"):
+            try:
+                if self.days <= 0 or p.stat().st_mtime < old:
+                    p.unlink()
+                    n += 1
+            except OSError:
+                pass
+        return n
 DESCRIPTION = "local STT/TTS: voice messages to agent sessions, speak tool"
 MODES = ("full", "collector")
 DEFAULTS = {"where": "any"}
@@ -242,6 +298,9 @@ def setup(ctx):
     player = Player()
     _PLAYERS.append(player)               # teardown() silences it: the service stops, the voice stops with it
     voice = Voice(cfg)
+    from nspace.paths import cache_dir
+    cache = AudioCache(cache_dir() / "speech", cfg.get("keep_audio_days", 7))
+    asyncio.get_running_loop().run_in_executor(None, cache.sweep)
     state = {"stt": None, "session": None, "context": None, "lang": None}
     audio_in: dict[str, object] = {}
 
@@ -313,8 +372,19 @@ def setup(ctx):
     async def say(job):
         text = job.params["text"]
         prepared, lang, translit = await asyncio.to_thread(voice.prepare, text, job.params.get("lang"))
-        audio, rate = await asyncio.to_thread(voice.engine(lang).synth, prepared)
-        await job.stage("synthesized", {"lang": lang, "translit": translit, "seconds": round(len(audio) / rate, 1)})
+        eng = await asyncio.to_thread(voice.engine, lang)
+        key = cache.key(lang, type(eng).__name__, getattr(eng, "speaker", ""), prepared)
+        hit = await asyncio.to_thread(cache.get, key)
+        if hit is not None:                       # said before (a walk played again): the same voice, at once
+            audio, rate = hit
+        else:
+            audio, rate = await asyncio.to_thread(eng.synth, prepared)
+            try:
+                await asyncio.to_thread(cache.put, key, audio, rate)
+            except Exception as e:  # noqa: BLE001 - not kept: said all the same
+                ctx.log.warning("speech: not cached: %s", e)
+        await job.stage("synthesized", {"lang": lang, "translit": translit, "seconds": round(len(audio) / rate, 1),
+                                        "cached": hit is not None})
         state["speaking"] = True
         await ctx.emit("speech.speaking", {"text": text, "seconds": round(len(audio) / rate, 1)})
         try:
