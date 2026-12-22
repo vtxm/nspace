@@ -1,4 +1,5 @@
 """The Agents panel's backend: a transcript read as a chat (incrementally), child sessions, the desktop app's flags."""
+import asyncio
 import json
 import os
 import shutil
@@ -272,6 +273,49 @@ class SessionsOfEveryWorktreeTest(unittest.IsolatedAsyncioTestCase):
             await s.stop()
 
 
+class ConnectedOnceForTheRepositoryTest(unittest.IsolatedAsyncioTestCase):
+    """"опять вижу после перезапуска Connect": the connection was kept for the folder the IDE had open; the IDE open
+    in another worktree of the repository asked to connect again. It is the repository's now - every worktree sees
+    it; and Connect answers at once (`claude mcp add-json`, the first read of the transcripts: in the background)."""
+
+    async def test_a_worktree_sees_the_connection_and_connect_does_not_wait(self):
+        import subprocess
+        import time
+        from unittest import mock
+        from aiohttp.test_utils import TestClient, TestServer
+        from nspace.agent import claude_mcp
+        from nspace.web.server import make_app
+        from tests.helpers import make_service
+        s, tmp = make_service()
+        main, wt = tmp / "repo", tmp / "repo-wt"
+        main.mkdir()
+        for a in (["init", "-q", "-b", "main"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"],
+                  ["worktree", "add", "-q", "-b", "side", str(wt)]):
+            subprocess.run(["git", *a], cwd=main, check=True, capture_output=True)
+        await s.start()
+
+        def slow_register(root):
+            time.sleep(1.5)
+            return {"ok": True}
+        try:
+            with mock.patch.object(claude_mcp, "register", side_effect=slow_register), \
+                    mock.patch.object(claude_mcp, "registered", return_value=True):
+                async def rpc(c, name, args):
+                    r = await (await c.post(f"/api/plugins/agents/rpc/{name}", json={"args": args})).json()
+                    return r.get("result", r)
+                async with TestClient(TestServer(make_app(s))) as c:
+                    t = time.time()
+                    a = await rpc(c, "connect", {"root": str(wt), "agent": "claude"})
+                    self.assertLess(time.time() - t, 1.0)
+                    self.assertEqual(a["connected"], ["claude"])
+                    for root in (main, wt, main / "sub"):
+                        os.makedirs(root, exist_ok=True)
+                        self.assertEqual((await rpc(c, "agents", {"root": str(root)}))["connected"], ["claude"], root)
+                    await asyncio.sleep(2)
+        finally:
+            await s.stop()
+
+
 class McpRegistrationTest(unittest.TestCase):
     """Connect in the IDE registers the nspace MCP server for the project only (Claude Code's local scope)."""
 
@@ -325,9 +369,13 @@ class ConnectedBeforeRegistrationTest(unittest.IsolatedAsyncioTestCase):
                     r = await (await c.post(f"/api/plugins/agents/rpc/{name}", json={"args": args})).json()
                     return r.get("result", r)
                 async with TestClient(TestServer(make_app(s))) as c:
-                    a = await rpc(c, "agents", {"root": root})
-                    self.assertTrue(a["mcp"])
+                    await rpc(c, "agents", {"root": root})            # answers at once; registers in the background
+                    for _ in range(100):
+                        if claude_mcp.registered(root):
+                            break
+                        await asyncio.sleep(0.05)
                     self.assertTrue(claude_mcp.registered(root))
+                    self.assertTrue((await rpc(c, "agents", {"root": root}))["mcp"])
                     ch = await rpc(c, "chat", {"id": "s1"})
                     self.assertEqual(ch["delivery"], "restart")
                     self.assertEqual([q["text"] for q in ch["queued"]], ["hello from the IDE"])

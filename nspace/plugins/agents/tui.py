@@ -401,6 +401,10 @@ class SessionsView(Vertical):
         cached = (self.tui.storage.get("lists") or {}).get(self.root or "")
         if cached is not None and not self.archived:      # the last list at once; the service's answer replaces it
             self.draw(cached)
+        else:                                               # as the window's: not "no sessions" before the answer
+            ol = self.query_one("#sv-list", OptionList)
+            ol.clear_options()
+            ol.add_option(Option(Text("Loading the sessions…", style="dim"), disabled=True))
         self.app.call_later(self.load)
 
     def focus_target(self):
@@ -433,17 +437,31 @@ class SessionsView(Vertical):
         self.query_one("#sv-head", Static).update(t)
 
     async def load(self):
+        """The service's sessions: only the latest call's answer is shown; not answering yet (it starts): asked again
+        every 2 s for a minute - as the window's."""
         if not self.is_attached:
             return
         self.root = self.tui.project()
         self._head()
         ol = self.query_one("#sv-list", OptionList)
+        self.loads = n = getattr(self, "loads", 0) + 1
+        if getattr(self, "retry", None):
+            self.retry.stop()
+            self.retry = None
         try:
             r = await self.tui.backend.call("sessions", {"root": self.root, "archived": self.archived})
         except Exception as e:  # noqa: BLE001
+            if n != self.loads or not self.is_attached:
+                return
             ol.clear_options()
             ol.add_option(Option(Text(f"Agents: {e}", style="red"), disabled=True))
+            self.retries = getattr(self, "retries", 0) + 1
+            if self.retries <= 30:
+                self.retry = self.set_timer(2, lambda: self.app.call_later(self.load))
             return
+        if n != self.loads or not self.is_attached:
+            return
+        self.retries = 0
         if not self.archived:
             lists = dict(self.tui.storage.get("lists") or {})
             lists[self.root or ""] = r.get("sessions") or []

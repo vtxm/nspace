@@ -103,11 +103,24 @@ def setup(ctx):
                 v = []
         return list(v or [])
 
+    async def keys(root: str) -> list[str]:
+        """Where a project's connection is kept: its repository's main checkout - one for all its worktrees (the IDE
+        open in a worktree asked to connect again) - and, for a connection made before, the folder itself."""
+        _, main = await asyncio.to_thread(repo_trees, root)
+        return list(dict.fromkeys([os.path.realpath(main), os.path.realpath(root)]))
+
     async def connected(root: str) -> list[str]:
-        return _list((await ctx.store.props("project", os.path.realpath(root))).get(f"{ctx.name}.agents"))
+        out: list[str] = []
+        for k in await keys(root):
+            out += _list((await ctx.store.props("project", k)).get(f"{ctx.name}.agents"))
+        return sorted(set(out))
 
     async def set_connected(root: str, agents: list[str]) -> None:
-        await ctx.store.set_prop("project", os.path.realpath(root), "agents", sorted(set(agents)))
+        ks = await keys(root)
+        await ctx.store.set_prop("project", ks[0], "agents", sorted(set(agents)))
+        for k in ks[1:]:                       # the folder's own, older: the main checkout's holds it now
+            if (await ctx.store.props("project", k)).get(f"{ctx.name}.agents"):
+                await ctx.store.set_prop("project", k, "agents", [])
 
     async def roots() -> list[str]:
         rows = await s.db.aquery("SELECT entity_id, value FROM props WHERE plugin = ? AND entity = 'project' AND name = 'agents'",
@@ -161,6 +174,27 @@ def setup(ctx):
             ctx.log.exception("MCP for %s", root)
         return await asyncio.to_thread(claude_mcp.registered, root)
 
+    mcp_ok: dict = {}                      # project -> nspace's MCP server is registered for it (the last check)
+    busy: dict = {}                        # project -> the task registering it and reading its sessions
+
+    def background(root: str, coro) -> None:
+        """Slow work for a project (`claude mcp add-json` takes seconds, the first read of its transcripts longer) off
+        the panel's way: the list answers at once and reloads when it is done."""
+        if root in busy and not busy[root].done():
+            coro.close()
+            return
+
+        async def run():
+            try:
+                await coro
+            except Exception:  # noqa: BLE001
+                ctx.log.exception("agents: %s", root)
+            await ctx.ui.emit("changed", {"root": root})
+        busy[root] = asyncio.get_running_loop().create_task(run())
+
+    async def check_mcp(root: str) -> None:
+        mcp_ok[root] = await ensure_mcp(root)
+
     @ctx.rpc("agents")
     async def agents(args, call):
         root = args.get("root") or ""
@@ -168,8 +202,9 @@ def setup(ctx):
         if not on:              # the panel offers Connect: which root it asked about, to see why if it was connected
             ctx.log.info("agents: %r (%s) has no agent connected (connected: %s)", root,
                          os.path.realpath(root) if root else "-", await roots())
-        return {"connected": on, "available": AGENTS,
-                "mcp": bool(root) and await ensure_mcp(root)}
+        elif root not in mcp_ok or not mcp_ok[root]:
+            background(root, check_mcp(root))
+        return {"connected": on, "available": AGENTS, "mcp": bool(mcp_ok.get(root))}
 
     @ctx.rpc("connect")
     async def connect(args, call):
@@ -177,18 +212,25 @@ def setup(ctx):
         if agent not in AGENTS:
             raise ValueError(f"no agent {agent} (there is: {', '.join(AGENTS)})")
         await set_connected(root, [*await connected(root), agent])
-        # the agent gets nspace's tools and messages: the MCP server, registered for this project only (no hooks)
+        # the agent gets nspace's tools and messages: the MCP server, registered for this project only (no hooks); and
+        # its sessions are read - both in the background: the panel shows the sessions already known at once
         from nspace.agent import claude_mcp
-        mcp = await asyncio.to_thread(claude_mcp.register, root)
-        ctx.log.info("connect %s: MCP %s", root, mcp)
-        await follow_project(root)
+
+        async def setup():
+            mcp = await asyncio.to_thread(claude_mcp.register, root)
+            ctx.log.info("connect %s: MCP %s", root, mcp)
+            mcp_ok[root] = bool(mcp.get("ok")) if isinstance(mcp, dict) else bool(mcp)
+            await follow_project(root)
+        busy.pop(root, None)
+        background(root, setup())
         await ctx.ui.emit("changed", {"root": root})
-        return {**await agents({"root": root}, call), "mcp": mcp}
+        return await agents({"root": root}, call)
 
     @ctx.rpc("disconnect")
     async def disconnect(args, call):
         root, agent = args["root"], args.get("agent") or "claude"
         await set_connected(root, [a for a in await connected(root) if a != agent])
+        mcp_ok.pop(root, None)
         from nspace.agent import claude_mcp
         await asyncio.to_thread(claude_mcp.unregister, root)
         await ctx.ui.emit("changed", {"root": root})

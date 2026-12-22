@@ -180,16 +180,29 @@ export function activate(ide) {
   const keyOf = (s) => (s ? s.gkey || `${s.id}${s.child ? `/${s.child}` : ''}` : '');
 
   // ------------------------------------------------------------------------------------------- the list (left)
+  // the service's answer: only the latest call's is shown (an older one, slower, put back what was before); until
+  // the first answer the list says it loads (not "no sessions", not Connect); the service not answering yet (it
+  // starts): asked again, every 2 s for a minute
+  let loads = 0, retry = null, retries = 0;
   async function loadList() {
-    const p = mine(), r = root();
+    const p = mine(), r = root(), n = ++loads;
+    clearTimeout(retry);
     if (!r) { p.connected = []; return drawList(); }
+    p.loading = true;
+    if (!p.loaded) drawList();
     try {
       const a = await ide.backend.call('agents', { root: r });
-      p.connected = a.connected; p.available = a.available;
-      p.sessions = a.connected.length ? (await ide.backend.call('sessions', { root: r, archived: st.archived })).sessions : [];
-      p.error = null;
+      const ss = a.connected.length ? (await ide.backend.call('sessions', { root: r, archived: st.archived })).sessions : [];
+      if (n !== loads) return;
+      p.connected = a.connected; p.available = a.available; p.sessions = ss;
+      p.error = null; p.loaded = true; retries = 0;
       if (!st.archived) ide.storage.set(`list:${r}`, { connected: p.connected, available: p.available, sessions: p.sessions });
-    } catch (e) { p.error = String(e.message || e); }
+    } catch (e) {
+      if (n !== loads) return;
+      p.error = String(e.message || e);
+      if (retries++ < 30) retry = setTimeout(loadList, 2000);
+    }
+    p.loading = false;
     if (r === root()) drawList();
   }
   // a session's children: the sessions it started first (each a session of its own), then its subagents' runs in a
@@ -224,14 +237,17 @@ export function activate(ide) {
     head.innerHTML = `<span>${esc(names || 'No agent')}</span><span class="grow"></span>
       <button class="tb" data-a="new" title="A new Claude Code session in this project, run by nspace">＋</button><button class="tb" data-a="refresh" title="Refresh">⟳</button><button class="tb" data-a="menu" title="More">⋯</button>`;
     if (!root()) { list.innerHTML = '<div class="ag-empty">No project</div>'; return; }
-    if (p.connected && !p.connected.length) {
+    if (p.connected && !p.connected.length && p.loaded) {
       list.innerHTML = `<div class="ag-empty">No agent is connected to this project.<br>
         Connected, its sessions in the project's folder are followed: the list here, their chats on the right.<br>
         ${Object.entries(p.available || { claude: 'Claude Code' }).map(([k, v]) => `<button class="btn" data-connect="${esc(k)}">Connect ${esc(v)}</button>`).join(' ')}</div>`;
       return;
     }
     const rs = rows();
-    if (!rs.length) { list.innerHTML = `<div class="ag-empty">${p.error ? esc(p.error) : st.filter ? 'No session with this in its title' : 'No sessions in this project yet'}</div>`; return; }
+    if (!rs.length) {
+      list.innerHTML = `<div class="ag-empty">${p.error ? esc(p.error) : !p.loaded ? 'Loading the sessions…' : st.filter ? 'No session with this in its title' : 'No sessions in this project yet'}</div>`;
+      return;
+    }
     const selKey = keyOf(p.sel);
     list.innerHTML = rs.map((r, i) => `<div class="ag-row ${r.key === selKey ? 'sel' : ''} ${r.s.archived ? 'arch' : ''} ${r.s.group ? 'grp' : ''}" data-i="${i}" style="padding-left:${8 + r.depth * 14}px" title="${esc(r.s.title)}">
       <span class="tw">${r.kids ? (p.open.has(r.key) ? '⌄' : '›') : ''}</span>${r.s.group ? '' : `<span class="dot ${r.s.active ? 'on' : ''}"></span>`}
@@ -286,7 +302,11 @@ export function activate(ide) {
       };
       el.addEventListener('click', async (e) => {
         const b = e.target.closest('[data-connect]');
-        if (b) { await ide.backend.call('connect', { root: root(), agent: b.dataset.connect }); return loadList(); }
+        if (b) {                           // connected at once; the agent's setup and its sessions come after
+          b.disabled = true; b.textContent = 'Connecting…';
+          try { await ide.backend.call('connect', { root: root(), agent: b.dataset.connect }); } catch (err) { ide.ui.toast(String(err.message || err)); }
+          return loadList();
+        }
         const a = e.target.closest('[data-a]');
         if (a?.dataset.a === 'refresh') return loadList();
         if (a?.dataset.a === 'new') return newSession();
