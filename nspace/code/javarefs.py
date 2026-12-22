@@ -24,7 +24,7 @@ methods and other descriptors name them by their index there: a chain of calls i
 """
 from __future__ import annotations
 
-VERSION = 1
+VERSION = 2
 
 PRIM = {"integral_type", "floating_point_type", "boolean_type", "void_type"}
 DECLS = {"class_declaration": "class", "interface_declaration": "interface", "enum_declaration": "enum",
@@ -438,7 +438,7 @@ class _Extractor:
                         k = self.types[ci]["k"] + "$" + str(self._anon())
                         nci = self.add_type("anon", k, ci, [self.types[ci]["k"].rsplit(".", 1)[-1]], c, None, scope.tvars)
                         push += [(b, nci, _Scope(scope), None) for b in c.named_children]
-                    elif c is not name:
+                    elif c != name:
                         push.append((c, ci, scope, None))
                 stack.extend(reversed(push))
                 continue
@@ -457,7 +457,7 @@ class _Extractor:
                             push.append((v, ci, scope, None))
                     elif c.type == "modifiers":
                         push += [(a, ci, scope, None) for a in c.named_children if a.type in ("annotation", "marker_annotation")]
-                    elif c is ty:
+                    elif c == ty:
                         self.type_refs(c, ci, scope)
                 stack.extend(reversed(push))
                 continue
@@ -509,7 +509,7 @@ class _Extractor:
                 for c in n.named_children:
                     if c.type == "modifiers":
                         push += [(a, ci, scope, None) for a in c.named_children if a.type in ("annotation", "marker_annotation")]
-                    elif c.type in ("formal_parameters", "identifier", "type_parameters") or c is name:
+                    elif c.type in ("formal_parameters", "identifier", "type_parameters") or c == name:
                         if c.type == "type_parameters":
                             for tpn in c.named_children:
                                 push += [(b, ci, ms, None) for b in tpn.named_children if b.type == "type_bound"]
@@ -534,7 +534,7 @@ class _Extractor:
                             scope.vars[self.text(cn)] = ["#", "[]"] if dims is not None else (self.type_of(v, scope) if isvar else d)
                         if v is not None:
                             push.append((v, ci, scope, None))
-                    elif c is ty:
+                    elif c == ty:
                         self.type_refs(c, ci, scope)
                     elif c.type == "modifiers":
                         push += [(a, ci, scope, None) for a in c.named_children if a.type in ("annotation", "marker_annotation")]

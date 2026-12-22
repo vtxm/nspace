@@ -211,6 +211,88 @@ class TuiParityTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.2)
             self.assertFalse(any("▌" in "".join(sg.text for sg in ta.render_line(y)) for y in range(ta.size.height)))
 
+    async def test_find_usages_tree_opens_in_two_steps_and_goes_on_a_double_click(self):
+        """Find Usages: a click chooses; a double click / Enter opens a category down to the methods (or the classes),
+        again - to the rows; on a row it goes to its place (a click went there and opened the groups)."""
+        row = lambda n: {"path": "src/A.java", "abs_path": str(self.repo / "src/A.java"), "line": n, "col": 5, "text": f"use {n}"}  # noqa: E731
+        groups = [{"category": "New instances", "count": 3, "files": [
+            {"path": "src/A.java", "containers": [{"container": "A.run", "rows": [row(2), row(3)]},
+                                                  {"container": "A", "rows": [row(4)]}]}]}]
+        app = await self.app()
+        gone = []
+
+        async def code(kind):
+            return {"groups": groups, "query": "A", "source": "refs"}, []
+        async with app.run_test(size=(140, 40)) as pilot:
+            await self.open(app, pilot)
+            app._code = code
+            app._goto = lambda r: gone.append(r["line"])
+            await app.action_usages()
+            await pilot.pause(0.3)
+            bt = app.query_one("#bottom-tree")
+            cat = bt.root.children[0]
+            f = cat.children[0]
+            self.assertFalse(cat.is_expanded)                                   # closed, as the window's
+            bt.focus()
+            bt.move_cursor(cat)
+            region = bt.region
+            await pilot.click("#bottom-tree", offset=(8, 0))                    # a click: chosen, nothing opens
+            await pilot.pause(0.2)
+            self.assertFalse(cat.is_expanded)
+            await pilot.double_click("#bottom-tree", offset=(8, 0))             # first: down to the methods
+            await pilot.pause(0.2)
+            self.assertTrue(cat.is_expanded and f.is_expanded)
+            self.assertFalse(any(c.is_expanded for c in f.children))
+            await pilot.press("enter")                                          # then: to the rows
+            await pilot.pause(0.2)
+            self.assertTrue(all(c.is_expanded for c in f.children))
+            bt.move_cursor(f.children[0].children[1])                           # a row: Enter goes there
+            await pilot.press("enter")
+            await pilot.pause(0.2)
+            self.assertEqual(gone, [3])
+            line = bt.cursor_line
+            await pilot.click("#bottom-tree", offset=(12, line - int(bt.scroll_offset.y)))     # a click: no jump
+            await pilot.pause(0.2)
+            self.assertEqual(gone, [3])
+            await pilot.double_click("#bottom-tree", offset=(12, line - int(bt.scroll_offset.y)))
+            await pilot.pause(0.2)
+            self.assertEqual(gone, [3, 3])
+            bt.move_cursor(cat)
+            await pilot.press("enter")                                          # all open: closed
+            await pilot.pause(0.2)
+            self.assertFalse(cat.is_expanded)
+            self.assertTrue(region.height > 0)
+
+    async def test_find_usages_scope_all_production_tests(self):
+        """A quick filter over Find Usages, as the window's: All, Production, Tests (the service marks the test files);
+        each with its count, the choice kept."""
+        row = lambda n: {"path": "x", "line": n, "col": 1, "text": f"use {n}"}  # noqa: E731
+        groups = [{"category": "Calls", "count": 3, "files": [
+            {"path": "src/main/A.java", "test": False, "containers": [{"container": "A.run", "rows": [row(1), row(2)]}]},
+            {"path": "src/test/ATest.java", "test": True, "containers": [{"container": "ATest.t", "rows": [row(3)]}]}]}]
+        app = await self.app()
+
+        async def code(kind):
+            return {"groups": groups, "query": "run", "source": "refs"}, []
+        async with app.run_test(size=(140, 40)) as pilot:
+            app._code = code
+            await app.action_usages()
+            await pilot.pause(0.3)
+            bar = lambda: str(app.query_one("#usages-scope").render())  # noqa: E731
+            files = lambda: [str(f.label).split()[0] for g in app.query_one("#bottom-tree").root.children for f in g.children]  # noqa: E731
+            self.assertIn("All 3", bar())
+            self.assertIn("Production 2", bar())
+            self.assertIn("Tests 1", bar())
+            self.assertEqual(files(), ["A.java", "ATest.java"])
+            app.action_usages_scope("test")
+            await pilot.pause(0.2)
+            self.assertEqual(files(), ["ATest.java"])
+            self.assertEqual(self.core.state["settings"]["usages_scope"], "test")
+            app.action_usages_scope("prod")
+            await pilot.pause(0.2)
+            self.assertEqual(files(), ["A.java"])
+            self.assertTrue(app.query_one("#usages-scope").display)
+
     async def test_find_replace_comment_bookmarks(self):
         app = await self.app()
         async with app.run_test(size=(140, 40)) as pilot:

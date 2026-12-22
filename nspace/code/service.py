@@ -983,6 +983,22 @@ class CodeService:
         return [], "none", False
 
 
+_TEST_DIR = re.compile(r"(?:^|/)(?:tests?|testing|__tests__|spec|specs|testdata|test-?fixtures|"
+                       r"src/(?:test|it|integration-?test|testFixtures|jmh)\w*)(?:/|$)", re.I)
+_TEST_FILE = re.compile(r"(?:^|/)(?:test_[^/]*\.py|conftest\.py|[^/]*_test\.(?:py|go)|"
+                        r"[^/]*(?:Tests?|TestCase|IT|ITCase|Spec)\.(?:java|kt|scala|groovy|cs)|Test[A-Z][^/]*\.(?:java|kt)|"
+                        r"[^/]*\.(?:test|spec)\.[jt]sx?)$")
+
+
+def is_test_path(path: str) -> bool:
+    """A test file, by its folder (src/test, tests, __tests__, testFixtures...) or name (FooTest.java, FooIT.java,
+    test_foo.py, foo_test.go, foo.spec.ts...): Find Usages' Production / Tests filter."""
+    p = (path or "").replace("\\", "/")
+    if re.search(r"(?:^|/)src/main/", p):          # a production source root: its TestUtils is production code
+        return False
+    return bool(_TEST_DIR.search(p) or _TEST_FILE.search(p))
+
+
 def group_usages(rows: list[dict]) -> list[dict]:
     """category -> file -> container -> locations (the Find Usages tree)."""
     order = ["Declaration", "Calls", "Method references", "Calls through a base type",
@@ -997,7 +1013,8 @@ def group_usages(rows: list[dict]) -> list[dict]:
     for cat in sorted(tree, key=lambda c: (order.index(c) if c in order else len(order), c)):
         files = []
         for path in sorted(tree[cat]):
-            files.append({"path": path, "containers": [{"container": c, "rows": rs} for c, rs in sorted(tree[cat][path].items())]})
+            files.append({"path": path, "test": is_test_path(path),
+                          "containers": [{"container": c, "rows": rs} for c, rs in sorted(tree[cat][path].items())]})
         out.append({"category": cat, "count": sum(len(rs) for f in tree[cat].values() for rs in f.values()), "files": files})
     return out
 

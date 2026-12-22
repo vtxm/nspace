@@ -795,3 +795,10 @@ body.dragging iframe { pointer-events: none; }
 .nw-md p, .nw-md ul, .nw-md ol, .nw-md pre, .nw-md blockquote, .nw-md table { margin: 0 0 .4em; }
 .nw-md h1, .nw-md h2, .nw-md h3 { font-size: 1.05em; margin: .3em 0; border: none; padding: 0; }
 .cn-l2.nw-md { white-space: normal; }
+
+/* Find Usages: the scope (All / Production / Tests) over its tree */
+.usages { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.usages > .tree-split, .usages > .tree, .usages > .empty { flex: 1; min-height: 0; }
+.usages-scope { display: flex; gap: 4px; padding: 3px 6px; border-bottom: 1px solid var(--border); flex: none; }
+.usages-scope .opt { background: none; border: 0; font: inherit; color: var(--mut); cursor: pointer; padding: 1px 8px; border-radius: 4px; }
+.usages-scope .opt.on { color: var(--fg2); background: var(--bg3); }

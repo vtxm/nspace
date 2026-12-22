@@ -1597,9 +1597,21 @@ function listTree(nodes, onOpen, preview) {
     prevEd.reveal({ line: p.line || 1, col: p.col || 1 });
     if (p.line) prevEd.highlight('hit', { line: p.line, col: p.col, end_line: p.line, end_col: p.end_col }, '', 'focus');
   }, 60);
-  // the groups start collapsed: the categories show with their counts, a click / Enter / → opens one
+  // the groups start collapsed: the categories show with their counts. A double click / Enter / → opens one in two
+  // steps at most: first down to the last groups (the methods, or the classes for what is not in a method), then all
+  // of it to the rows; again (Enter, a double click): closed
   const collapsed = new Set(nodes.map((n, i) => (n.group ? i : -1)).filter((i) => i >= 0));
   let sel = 0;
+  const under = (i) => { const out = []; for (let j = i + 1; j < nodes.length && nodes[j].depth > nodes[i].depth; j++) out.push(j); return out; };
+  const kidsOf = (i) => under(i).filter((j) => nodes[j].depth === nodes[i].depth + 1);
+  const step = (i, close = true) => {
+    const gs = [i, ...under(i)].filter((j) => nodes[j].group);
+    if (collapsed.has(i)) {                     // first: down to the groups whose children are the rows
+      for (const j of gs) if (j === i || kidsOf(j).some((k) => nodes[k].group)) collapsed.delete(j);
+      collapsed.delete(i);
+    } else if (gs.some((j) => collapsed.has(j))) gs.forEach((j) => collapsed.delete(j));      // then: all of it
+    else if (close) collapsed.add(i);
+  };
   const draw = () => {
     const vis = [];
     let hideDepth = Infinity;
@@ -1617,23 +1629,23 @@ function listTree(nodes, onOpen, preview) {
     ensureVisible(el.querySelector('.row.sel'));
     showPreview();
   };
+  // a click chooses (the code beside shows it); a double click opens a group (two steps) or goes to the row's place;
+  // the ▸ itself opens and closes at a click
   el.onclick = (e) => {
     const r = e.target.closest('.row'); if (!r) return; sel = +r.dataset.i;
     if (e.detail >= 2 && nodes[sel].row) { onOpen(nodes[sel].row, true); return; }   // the rows are redrawn: no dblclick
-    if (nodes[sel].group) { collapsed.has(sel) ? collapsed.delete(sel) : collapsed.add(sel); }
+    if (nodes[sel].group && (e.detail >= 2 || e.target.closest('.tw'))) step(sel);
     draw(); el.focus();
-    if (nodes[sel].row) onOpen(nodes[sel].row, 'click');                 // a click: the place shows, the focus stays here
   };
-  el.ondblclick = (e) => { const r = e.target.closest('.row'); if (r && nodes[+r.dataset.i].row) onOpen(nodes[+r.dataset.i].row, true); };
   el.onkeydown = (e) => {
     const vis = el._vis, k = vis.indexOf(sel);
     if (e.key === 'ArrowDown') sel = vis[Math.min(vis.length - 1, k + 1)];
     else if (e.key === 'ArrowUp') sel = vis[Math.max(0, k - 1)];
-    else if (e.key === 'ArrowRight' && nodes[sel].group && collapsed.has(sel)) collapsed.delete(sel);
+    else if (e.key === 'ArrowRight' && nodes[sel].group) step(sel, false);
     else if (e.key === 'ArrowLeft' && nodes[sel].group && !collapsed.has(sel)) collapsed.add(sel);
     else if (e.key === 'ArrowLeft') { for (let j = sel - 1; j >= 0; j--) if (nodes[j].depth < nodes[sel].depth) { sel = j; break; } }
     else if (e.key === 'Enter' && nodes[sel].row) { onOpen(nodes[sel].row, true); e.preventDefault(); return; }
-    else if (e.key === 'Enter' && nodes[sel].group) { collapsed.has(sel) ? collapsed.delete(sel) : collapsed.add(sel); }
+    else if (e.key === 'Enter' && nodes[sel].group) step(sel);
     else return;
     e.preventDefault();
     draw();
@@ -2049,30 +2061,58 @@ async function findUsages() {
   if (!h) return;
   status('Find usages…', true);
   const r = await code({ kind: 'usages', file: h.file, line: h.line, col: h.col, project: h.project });
-  const groups = r.groups || [];
-  const nodes = [];
-  for (const g of groups) {
-    nodes.push({ group: true, depth: 0, html: `<span class="nm">${esc(g.category)}</span><span class="cnt">${g.count}</span>` });
-    for (const f of g.files) {
-      nodes.push({ group: true, depth: 1, html: `${ficon(base(f.path))}<span class="nm">${esc(base(f.path))}</span><span class="ex">${esc(f.path)}</span>` });
-      for (const c of f.containers) {
-        const d = c.container ? 3 : 2;
-        if (c.container) nodes.push({ group: true, depth: 2, html: `<span class="nm">${esc(c.container)}</span>` });
-        for (const row of c.rows) nodes.push({ depth: d, row, html: `<span class="ln" style="margin:0 8px 0 0">${row.line}</span><span class="nm mono">${esc(row.text || '')}</span>` });
+  const all = r.groups || [];
+  // the quick filter, as IDEA's scope: the whole project, its production code, its tests (the service tells which
+  // files are tests); kept for the next time
+  const SCOPES = [['all', 'All'], ['prod', 'Production'], ['test', 'Tests']];
+  const inScope = (sc, f) => sc === 'all' || (sc === 'test') === !!f.test;
+  const groupsOf = (sc) => all.map((g) => {
+    const files = g.files.filter((f) => inScope(sc, f));
+    return { ...g, files, count: files.reduce((n, f) => n + f.containers.reduce((m, c) => m + c.rows.length, 0), 0) };
+  }).filter((g) => g.count);
+  const countOf = (sc) => groupsOf(sc).filter((g) => g.category !== 'Declaration').reduce((n, g) => n + g.count, 0);
+  const box = document.createElement('div');
+  box.className = 'usages';
+  const bar = document.createElement('div');
+  bar.className = 'usages-scope';
+  box.appendChild(bar);
+  let scope = S.snap.settings?.usages_scope || 'all';
+  const show = () => {
+    bar.innerHTML = SCOPES.map(([k, t]) => `<button class="opt ${k === scope ? 'on' : ''}" data-sc="${k}">${t} <span class="mut">${countOf(k)}</span></button>`).join('');
+    const groups = groupsOf(scope);
+    const nodes = [];
+    for (const g of groups) {
+      nodes.push({ group: true, depth: 0, html: `<span class="nm">${esc(g.category)}</span><span class="cnt">${g.count}</span>` });
+      for (const f of g.files) {
+        nodes.push({ group: true, depth: 1, html: `${ficon(base(f.path))}<span class="nm">${esc(base(f.path))}</span><span class="ex">${esc(f.path)}</span>` });
+        for (const c of f.containers) {
+          const d = c.container ? 3 : 2;
+          if (c.container) nodes.push({ group: true, depth: 2, html: `<span class="nm">${esc(c.container)}</span>` });
+          for (const row of c.rows) nodes.push({ depth: d, row, html: `<span class="ln" style="margin:0 8px 0 0">${row.line}</span><span class="nm mono">${esc(row.text || '')}</span>` });
+        }
       }
     }
-  }
-  const total = groups.reduce((s, g) => s + g.count, 0);
+    const tree = nodes.length ? listTree(nodes, (row, open) => {
+      if (open === true) return gotoRow(row);                               // Enter, a double click: there
+    }, (row) => ({ path: rowPath(row), line: row.line, col: row.col, end_col: row.end_col }))
+      : Object.assign(document.createElement('div'), { className: 'empty mut', textContent: scope === 'all' ? 'No usages' : `No usages in ${scope === 'test' ? 'tests' : 'production code'}`, style: 'padding:10px' });
+    box.querySelector(':scope > :not(.usages-scope)')?.remove();
+    box.appendChild(tree);
+  };
+  bar.onclick = (e) => {
+    const b = e.target.closest('[data-sc]');
+    if (!b || b.dataset.sc === scope) return;
+    scope = b.dataset.sc;
+    (S.snap.settings ||= {}).usages_scope = scope;
+    call('settings', { usages_scope: scope }).catch(() => {});
+    show();
+    box.querySelector('.tree')?.focus();
+  };
+  show();
+  const total = all.reduce((n, g) => n + g.count, 0);
   const utitle = `Usages of ${r.query || h.word} — ${total} · ${sourceTag(r)}`;
-  const uel = nodes.length ? listTree(nodes, (row, open) => {
-    if (open === true) return gotoRow(row);                                 // Enter, a double click: there
-    if (open === 'click') {                                                // a click: show it, stay in the list
-      S.keepFocus = { el: document.activeElement, t: performance.now() };
-      return gotoRow(row);
-    }
-  }, (row) => ({ path: rowPath(row), line: row.line, col: row.col, end_col: row.end_col })) : Object.assign(document.createElement('div'), { className: 'empty mut', textContent: 'No usages', style: 'padding:10px' });
-  S.lastUsages = { title: utitle, el: uel };                       // Ctrl+Tab, 3 brings it back
-  showBottom(utitle, uel);
+  S.lastUsages = { title: utitle, el: box };                       // Ctrl+Tab, 3 brings it back
+  showBottom(utitle, box);
   status('');
 }
 

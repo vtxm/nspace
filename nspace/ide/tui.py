@@ -25,6 +25,7 @@ from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.message import Message
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, ContentSwitcher, Input, OptionList, Static, TextArea, Tree
@@ -157,6 +158,89 @@ class PickList(OptionList):
         if not self.options[i].disabled:
             self.highlighted = i
             self.action_select()
+
+
+class ResultsTree(Tree):
+    """The bottom panel's tree (Find Usages, a plugin's tree), as the window's: a click chooses; a double click or
+    Enter opens a group in two steps at most - first down to its last groups (the methods, or the classes for what is
+    not in a method), then all of it to the rows; again: closed - and on a row goes to its place; → opens, ← closes."""
+
+    class Open(Message):
+        def __init__(self, tree, node):
+            super().__init__()
+            self.tree, self.node = tree, node
+
+        @property
+        def control(self):
+            return self.tree
+
+    BINDINGS = [Binding("enter", "act", show=False), Binding("right", "deeper", show=False),
+                Binding("left", "shut", show=False)]
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.auto_expand = False
+
+    @staticmethod
+    def step(node, close: bool = True) -> None:
+        groups = []
+
+        def walk(n):
+            if n.children:
+                groups.append(n)
+                for k in n.children:
+                    walk(k)
+        walk(node)
+        if not node.is_expanded:
+            for g in groups:
+                if g is node or any(k.children for k in g.children):
+                    g.expand()
+        elif any(not g.is_expanded for g in groups):
+            for g in groups:
+                g.expand()
+        elif close:
+            node.collapse()
+
+    def act(self, node) -> None:
+        if node is None:
+            return
+        if node.children and not isinstance(node.data, dict):
+            self.step(node)
+        elif node.data is not None:
+            self.post_message(self.Open(self, node))
+        elif node.children:
+            self.step(node)
+
+    def action_act(self):
+        self.act(self.cursor_node)
+
+    def action_deeper(self):
+        n = self.cursor_node
+        if n is not None and n.children:
+            self.step(n, close=False)
+
+    def action_shut(self):
+        n = self.cursor_node
+        if n is None:
+            return
+        if n.children and n.is_expanded:
+            n.collapse()
+        elif n.parent is not None and n.parent is not self.root:
+            self.move_cursor(n.parent)
+
+    async def _on_click(self, event) -> None:
+        event.stop()
+        event.prevent_default()
+        line = event.style.meta.get("line", -1) if event.style else -1
+        if line < 0:
+            line = self.scroll_offset.y + event.y
+        node = self.get_node_at_line(line)
+        if node is None:
+            return
+        self.cursor_line = line
+        self.focus()
+        if event.chain >= 2 or (event.style and event.style.meta.get("toggle")):
+            self.act(node) if event.chain >= 2 else self.step(node)
 
 
 class Picker(ModalScreen):
@@ -559,6 +643,7 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
                                           link-color: $text; link-color-hover: $text; link-background: transparent; }
     #bottom-tree { height: 1fr; }
     #bottom-views { height: 1fr; }
+    #usages-scope { width: auto; padding: 0 1; }
     #statusbar { height: 1; background: $panel; }
     #status { height: 1; width: 1fr; background: $panel; color: auto 75%; padding: 0 1; }
     #status-right { height: 1; width: auto; background: $panel; padding: 0 1 0 0; }
@@ -678,8 +763,9 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
             yield Splitter("#bottom", side="top", min_size=4, on_change=lambda n: self.keep_size("bottom", n))
             with Horizontal(id="bottom-bar"):
                 yield Static("", id="bottom-title")
+                yield Static("", id="usages-scope")
                 yield Static(Text(" × ", style=click("hide_bottom")), id="bottom-close")
-            yield ContentSwitcher(Tree("", id="bottom-tree"), id="bottom-views", initial="bottom-tree")
+            yield ContentSwitcher(ResultsTree("", id="bottom-tree"), id="bottom-views", initial="bottom-tree")
         # the status line as the window's: messages on the left; the microphone, problems, the language and the cursor
         # on the right, the plugins' items (the problems' light) at the very end
         with Horizontal(id="statusbar"):
@@ -1611,22 +1697,51 @@ class IdeTui(CommitMixin, TasksMixin, BranchDiffMixin, NotesMixin, Extra, App):
 
     async def action_usages(self):
         r, rows = await self._code("usages")
-        groups = r.get("groups") if r else None
+        self._usages = (r or {}, (r or {}).get("groups") or [])
+        self.draw_usages()
+
+    USAGE_SCOPES = (("all", "All"), ("prod", "Production"), ("test", "Tests"))
+
+    def _usage_groups(self, scope: str) -> list:
+        """The usages in a scope, as the window's: the whole project, its production code, its tests (the service tells
+        which files are tests)."""
+        out = []
+        for g in self._usages[1]:
+            files = [f for f in g["files"] if scope == "all" or (scope == "test") == bool(f.get("test"))]
+            n = sum(len(c["rows"]) for f in files for c in f["containers"])
+            if n:
+                out.append({**g, "files": files, "count": n})
+        return out
+
+    def action_usages_scope(self, scope: str):
+        self.core.state.setdefault("settings", {})["usages_scope"] = scope
+        self.core.save_soon()
+        self.draw_usages()
+
+    def draw_usages(self):
+        r, _ = self._usages
+        scope = self.core.state.get("settings", {}).get("usages_scope") or "all"
+        bar = Text()
+        for k, t in self.USAGE_SCOPES:
+            n = sum(g["count"] for g in self._usage_groups(k) if g["category"] != "Declaration")
+            bar.append(f" {t} {n} ", style=Style.parse("reverse bold" if k == scope else "dim") + Style(meta={"@click": f"app.usages_scope('{k}')"}))
+            bar.append(" ")
+        self.query_one("#usages-scope", Static).update(bar)
+        groups = self._usage_groups(scope)
         bt = self.query_one("#bottom-tree", Tree)
         bt.clear()
-        total = 0
-        for g in groups or []:
-            gn = bt.root.add(Text.assemble((g["category"], "bold"), (f"  {g['count']}", "dim")), expand=True)
-            total += g["count"]
+        total = sum(g["count"] for g in self._usages[1])
+        for g in groups:
+            gn = bt.root.add(Text.assemble((g["category"], "bold"), (f"  {g['count']}", "dim")))   # closed, as the window's
             for f in g["files"]:
-                fn = gn.add(Text.assemble((os.path.basename(f["path"]), ""), (f"  {f['path']}", "dim")), expand=True)
+                fn = gn.add(Text.assemble((os.path.basename(f["path"]), ""), (f"  {f['path']}", "dim")))
                 for c in f["containers"]:
-                    cn = fn.add(Text(c["container"], style="italic"), expand=True) if c["container"] else fn
+                    cn = fn.add(Text(c["container"], style="italic")) if c["container"] else fn
                     for row in c["rows"]:
                         cn.add_leaf(Text.assemble((f"{row['line']:>5}  ", "dim"), (row.get("text", ""), "")), data=row)
         self.show_results(f"Usages of {r.get('query', '') if r else ''} — {total} · {r.get('source', '') if r else ''}")
 
-    @on(Tree.NodeSelected, "#bottom-tree")
+    @on(ResultsTree.Open, "#bottom-tree")
     def bottom_open(self, ev):
         if isinstance(ev.node.data, dict):
             self._goto(ev.node.data)

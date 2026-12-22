@@ -192,6 +192,8 @@ class RefsTest(unittest.IsolatedAsyncioTestCase):
         cats = {x[2] for x in got if x[0] == U}
         self.assertTrue({"Imports and packages", "Type references", "New instances"} <= cats, cats)
         self.assertIn(("src/a/Sub.java", 3, "Type references"), got)
+        self.assertIn(at("Item item; Other other;", "Type references"), got)          # a field's type
+        self.assertIn(at("for (Item i : items)", "Type references"), got)             # a local's type
 
         # from a reference, not the declaration: the same
         _, got2 = await self.usages(self.repo, U, "items.get(0).name()", "name")
@@ -260,3 +262,15 @@ class RefsBenchmark(unittest.IsolatedAsyncioTestCase):
             self.assertLess(min(times), 300)
         finally:
             await s.stop()
+
+
+class TestPathTest(unittest.TestCase):
+    """Find Usages' Production / Tests filter: which files are tests."""
+
+    def test_test_files(self):
+        from nspace.code.service import is_test_path
+        for p in ("m/src/test/java/a/B.java", "m/src/integrationTest/java/A.java", "m/src/testFixtures/java/A.java",
+                  "a/FooTest.java", "a/FooIT.java", "tests/test_refs.py", "pkg/x_test.go", "web/a.spec.ts", "x/__tests__/a.js"):
+            self.assertTrue(is_test_path(p), p)
+        for p in ("m/src/main/java/TestUtils.java", "nspace/code/service.py", "a/Contest.java", "src/main/java/Latest.java"):
+            self.assertFalse(is_test_path(p), p)

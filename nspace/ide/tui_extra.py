@@ -1034,6 +1034,9 @@ class Extra:
     def render_area_tabs(self, area: str):
         out = Text()
         cur = self._area_cur().get(area)
+        if area == "bottom":                   # Find Usages' scope: while its tree is in front
+            for w in self.query("#usages-scope"):
+                w.display = cur is None and getattr(self, "_usages", None) is not None
         if area == "bottom" and (cur is None or self.query_one("#bottom-tree", Tree).root.children):   # Usages, a tree
             title = getattr(self, "_results_title", "") or "Results"
             out.append(f" {title} ", style=Style.parse("reverse bold" if cur is None else "none") + Style(meta={"@click": "app.results"}))
@@ -1074,6 +1077,7 @@ class Extra:
         """A plugin's tree in the bottom panel: {label, path, line, children, expand}; Enter on a node with a path opens it."""
         bt = self.query_one("#bottom-tree", Tree)
         bt.clear()
+        self._usages = None                    # a plugin's tree: no usages' scope
 
         def add(tn, n):
             lab = n.get("label") or ""
